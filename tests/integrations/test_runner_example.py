@@ -299,7 +299,7 @@ def test_two_batches_share_a_results_folder(tmp_path):
     assert len({row["id"] for row in rows}) == 2 and HR.check_log(rows)["problems"] == []
 
 
-@pytest.mark.parametrize("job", ["a/b", "../outside", "/tmp/absolute", "a\\b", ".", "", "job one"])
+@pytest.mark.parametrize("job", ["a/b", "../outside", "/an/absolute/path", "a\\b", ".", "", "job one"])
 def test_a_result_file_stays_in_the_results_folder_whatever_the_job_is_called(tmp_path, job):
     runner, results = load("runner"), tmp_path / "deep" / "results"
     results.mkdir(parents=True)
@@ -359,6 +359,9 @@ def test_the_loop_adopts_a_clear_gain(walk):
     assert [name for name in answer if name not in ("schema", "ok", "file")] == ["action", "runs", "why", "pairs",
                                                                                 "arms", "gate", "veto"]
     assert answer["schema"] == "loopmath.rows.next/1" and (answer["action"], answer["veto"]) == ("adopt", None)
+    spread = {arm["arm"]: arm["spread"] for arm in answer["arms"]}
+    assert f"{spread['base']:.3f}" == "0.055" and "the base's spread is 0.055 and the\n  candidate gains 0.199" in TEXT
+    assert answer["pairs"] == {"planned": 8, "complete": 8, "scored": 8} and "gain +0.199," in shown[2]
     said = " ".join(TEXT.split())
     assert ("`loopmath.rows.next/1`, with `action`, `runs`, `why`, `pairs`, `arms` (the summaries of `rows check`, "
             "over the comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair) "

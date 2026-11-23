@@ -331,14 +331,14 @@ How it plans, and what follows from it:
   earlier candidate in the same experiment, only the candidate's side is listed.
 - **Stopping and starting is safe.** The answer comes from the log alone, so the loop keeps no state. When a
   run ends before its row is written, the next answer lists it once more. No pair gets a second row.
-- **An unscored pair is not run again.** It counts toward the cap, as in the gate. A config that often leaves
-  runs unscored reaches the cap with few scored pairs, and the answer is then `reject`, or `hold` when no pair
-  at all is scored.
+- **An unscored pair is not run again.** It counts toward the cap, as in the gate, and the gate decides on the
+  pairs that are scored. A config that often leaves runs unscored reaches the cap with fewer of them, so a gain
+  that eight scored pairs would show can end in `reject`. With no scored pair at all the answer is `hold`.
 - **The decision is the gate's.** `rows next` adds no statistics. On the pairs with a row from both arms it asks
   [the gate](#where-the-rows-go-next), under `--rule` (default `score:judge`), and passes its answer on.
-- **Exit codes.** 0 for every action. 1 when the file does not read, and when the comparison's own rows have a
-  problem, which is named as `rows check` names it. A file that does not exist is not read as an empty log:
-  start from an empty file.
+- **Exit codes.** 0 for every action. 1 when the file does not read, when the comparison's own rows have a
+  problem, which is named as `rows check` names it, and when the rule names a score the rows do not hold. A
+  file that does not exist is not read as an empty log: start from an empty file.
 
 ## Judges
 
@@ -367,9 +367,10 @@ The gate decides on the score, so the score must be worth deciding on.
   in the answer of `rows next`. Read them before any gain. A candidate that fails more often, and leaves those
   failures unscored, is compared only on the runs it survived (rule 6).
 - **The base's spread, measured first.** Before the first candidate, run the base twice or more on each task
-  and read `spread` from `rows check`. It is the noise a gain must stand out from: with a spread of 0.05 a gain
-  of 0.2 shows in a few pairs, and a gain of 0.02 needs many. Those runs are not lost, since stored base rows
-  on the planned keys are reused.
+  and read `spread` from `rows check`. It is the noise a gain must stand out from: the larger it is beside the
+  gain you hope for, the more pairs the comparison needs. In the loop above the base's spread is 0.055 and the
+  candidate gains 0.199, and it took all 8 pairs to adopt. Those runs are not lost, since stored base rows on
+  the planned keys are reused.
 - **Both arms of a pair close in time.** Models, tools and the data behind a task drift. Run the two sides of
   a pair together or one after the other, as the loop does. A base row from last month paired with a candidate
   row from today also compares last month with today, so reuse stored base rows only while they are recent
