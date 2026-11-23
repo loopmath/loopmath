@@ -475,6 +475,24 @@ def check_row(row: Any) -> list[str]:
     return problems
 
 
+def usd_of(row: dict[str, Any]) -> float | None:
+    """The row's dollars: its `cost.usd` when that is a complete total, else, for a row with `stages`, the sum of
+    its stages' when every stage has one. None when unknown: an unknown or incomplete cost is never 0, one
+    unpriced stage leaves the whole row unknown (never smaller), and so does a sum past what a float holds."""
+    def complete(cost: Any) -> float | None:
+        known = isinstance(cost, dict) and cost.get("complete") is not False and _number(cost.get("usd"))
+        return float(cost["usd"]) if known else None
+
+    usd, stages = complete(row.get("cost")), row.get("stages")
+    if usd is None and isinstance(stages, list) and stages:
+        parts = [complete(stage.get("cost")) if isinstance(stage, dict) else None for stage in stages]
+        try:
+            return None if None in parts else math.fsum(parts)
+        except OverflowError:
+            return None
+    return usd
+
+
 def row(task_id: str, **fields: Any) -> dict[str, Any]:
     """A checked row with `schema` set. Raises ValueError naming every bad field."""
     out = {"schema": SCHEMA, "task_id": task_id, **fields}

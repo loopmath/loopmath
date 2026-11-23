@@ -650,7 +650,7 @@ def _observe_harness_runs(rec: dict, rule: Any) -> Observation:
     """A `loopmath.harness-runs/0.1` row. Its `outcome` is null until scored, and a null score stays unscored.
     Under a score rule the outcome is the named score (`_row_score`); under an acceptance rule it is
     `outcome.accepted` when the row has a verdict, else unscored."""
-    from ..harness_runs.rows import row_id
+    from ..harness_runs.rows import row_id, usd_of
 
     out = rec.get("outcome") if isinstance(rec.get("outcome"), dict) else {}
     cost = rec.get("cost") if isinstance(rec.get("cost"), dict) else {}
@@ -671,7 +671,7 @@ def _observe_harness_runs(rec: dict, rule: Any) -> Observation:
         if value is None and failed:  # a rollout that did not finish is not accepted, as for OCP runs
             value = False
     return Observation(task=rec.get("task_id"), arm=_text(rec.get("arm")) or _text(gate.get("arm")), outcome=value,
-                       usd=None if cost.get("complete") is False else _number(cost.get("usd")),
+                       usd=usd_of(rec),  # the complete cost, or every stage's summed
                        tokens=_tokens(cost.get("tokens")),
                        token_streams=dict(cost["tokens"]) if isinstance(cost.get("tokens"), dict) else None,
                        harness=harness.get("digest") if isinstance(harness.get("digest"), str) else None,
@@ -717,7 +717,7 @@ def _given(x: Any) -> Iterable[tuple[str, Any, bool]]:
             yield f"attempts[{i}].cost.usd", cost.get("usd"), True
             for k in COST_TOKENS:
                 yield f"attempts[{i}].cost.{k}", cost.get(k), False
-    else:  # a row: its cost, and each stage's (a staged row is read as no dollar cost, but its figures are given)
+    else:  # a row: its cost, and each stage's (a staged row's dollars are its stages' sum, `usd_of`)
         stages = x.get("stages") if isinstance(x.get("stages"), list) else []
         for at, cost in [("cost", x.get("cost"))] + [(f"stages[{i}].cost", s.get("cost")) for i, s in
                                                      enumerate(stages) if isinstance(s, dict)]:

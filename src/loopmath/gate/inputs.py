@@ -107,11 +107,9 @@ def usd_of(x: Any) -> float | None:
     """The run's dollars, or None when not known (never 0 for unknown). A NaN or infinite figure is not known,
     as compare reads it."""
     if is_row(x):
-        cost = x.get("cost") if isinstance(x.get("cost"), dict) else {}
-        if cost.get("complete") is False:
-            return None  # a partial sum is not the run's cost
-        usd = cost.get("usd")
-        usd = float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
+        from ..harness_runs.rows import usd_of as row_usd  # the format's reading: a partial sum is not a cost
+
+        usd = row_usd(x)
     elif is_doc(x):
         from ..store.runs import run_cost
 

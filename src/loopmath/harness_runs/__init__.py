@@ -12,9 +12,9 @@ from __future__ import annotations
 from .check import check_log
 from .costs import price_tokens, rollout_cost
 from .ocp import NS, PAIR_KEY, arms, flow_row_findings, run_id_for, to_ocp, to_ocp_rows
-from .rows import MAX_ITEMS, MAX_KEPT_RUN_ID, SCHEMA, Locked, append, check_row, locked, read, row, row_id
+from .rows import MAX_ITEMS, MAX_KEPT_RUN_ID, SCHEMA, Locked, append, check_row, locked, read, row, row_id, usd_of
 from .streams import rollout_usage
 
 __all__ = ["Locked", "MAX_ITEMS", "MAX_KEPT_RUN_ID", "NS", "PAIR_KEY", "SCHEMA", "append", "arms", "check_log",
            "check_row", "flow_row_findings", "locked", "price_tokens", "read", "rollout_cost", "rollout_usage", "row",
-           "row_id", "run_id_for", "to_ocp", "to_ocp_rows"]
+           "row_id", "run_id_for", "to_ocp", "to_ocp_rows", "usd_of"]

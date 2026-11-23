@@ -16,6 +16,7 @@ The guide tells people how to connect their own agent runner. What it shows is c
 - two batches share a results folder, and the adapter writes a run once however often it meets it;
 - a `json` block is a row of the example log, a `python` block compiles, and each run the guide describes has
   the row it describes;
+- the two runs of a pair start close in time, in the example log and in the loop's, as the guide teaches;
 - the end of every problem the guide lists is one `check_log` gives, and the guide lists every one;
 - every `loopmath` command the guide names parses, and every link lands.
 """
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import types
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -252,6 +254,16 @@ def test_each_run_the_guide_describes_has_the_row_it_describes():
     assert all(len(found) == 1 for found in digests.values()) and digests["base"] != digests["cand"]  # rule 5
 
 
+def test_the_two_runs_of_a_pair_start_close_in_time(walk):
+    assert "**Both arms of a pair close in time.**" in TEXT
+    for log in (EX / "runs.jsonl", walk.work / "out" / "loop.jsonl"):
+        starts: dict[str, list[datetime]] = {}
+        for row in HR.read(log):
+            starts.setdefault(row["pair"], []).append(datetime.fromisoformat(row["started_at"]))
+        assert len(starts) == 8 and all(len(pair) == 2 for pair in starts.values())
+        assert max(abs(a - b) for a, b in starts.values()) <= timedelta(minutes=5)
+
+
 def test_the_digest_covers_the_whole_config():
     adapter = load("adapter")
     result = json.loads((EX / "runs.jsonl").read_text(encoding="utf-8").splitlines()[0])
@@ -357,15 +369,17 @@ def test_the_loop_adopts_a_clear_gain(walk):
     assert shown[0] == "rows next: adopt cand" and "`adopt`" in TEXT
     answer = json.loads(output_of(walk, f"{NEXT} --json"))
     assert [name for name in answer if name not in ("schema", "ok", "file")] == ["action", "runs", "why", "pairs",
-                                                                                "arms", "gate", "veto"]
+                                                                                "arms", "gate", "veto", "margin"]
     assert answer["schema"] == "loopmath.rows.next/1" and (answer["action"], answer["veto"]) == ("adopt", None)
     spread = {arm["arm"]: arm["spread"] for arm in answer["arms"]}
     assert f"{spread['base']:.3f}" == "0.055" and "the base's spread is 0.055 and the\n  candidate gains 0.199" in TEXT
     assert answer["pairs"] == {"planned": 8, "complete": 8, "scored": 8} and "gain +0.199," in shown[2]
     said = " ".join(TEXT.split())
     assert ("`loopmath.rows.next/1`, with `action`, `runs`, `why`, `pairs`, `arms` (the summaries of `rows check`, "
-            "over the comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair) "
-            "and `veto`") in said
+            "over the comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair), "
+            "`veto` and `margin`. It is strict JSON") in said
+    asked = output_of(walk, f"{NEXT} --margin 0.05").splitlines()  # the dearer candidate, under the cost question
+    assert asked[0] == "rows next: reject cand, keep base" and "P(cheaper) is 0.036" in asked[2]
 
 
 def test_the_loop_rejects_a_candidate_that_gains_nothing(walk, tmp_path):

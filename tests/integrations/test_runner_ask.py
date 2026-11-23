@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
+import warnings
 from pathlib import Path
 
 import pytest
@@ -61,11 +63,11 @@ def test_the_module_reaches_the_gate_and_compare_inside_functions_only():
 
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     top = [node.module for node in tree.body if isinstance(node, ast.ImportFrom)]
-    assert sorted(name for name in top if name != "__future__") == ["harness_runs", "harness_runs.check", "pathlib",
-                                                                   "typing"]
+    assert sorted(name for name in top if name != "__future__") == ["harness_runs", "harness_runs.check",
+                                                                   "harness_runs.rows", "pathlib", "typing"]
     inside = {node.module for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
               for node in ast.walk(fn) if isinstance(node, ast.ImportFrom)}
-    assert {"compare", "gate"} <= inside
+    assert {"compare", "gate", "flows.check"} <= inside
 
 
 # ---------------------------------------------------------------- the plan
@@ -75,7 +77,7 @@ def test_the_plan_runs_every_task_once_before_any_twice():
     assert list(plan(["a"], 3)) == ["a#1", "a#2", "a#3"]
 
 
-@pytest.mark.parametrize("tasks", [[], ["a", "a"], ["a", ""], ["a", 3]])
+@pytest.mark.parametrize("tasks", [[], ["a", "a"], ["a", ""], ["a", " "], ["a", 3], ["a", ["b"]]])
 def test_tasks_are_ids_each_once(tasks):
     with pytest.raises(ValueError, match="tasks: one task id or more, each a string, each once"):
         ask([], tasks, "base", "cand")
@@ -86,8 +88,9 @@ def test_an_empty_log_asks_for_the_first_pair():
     answer = ask([], TASKS, "base", "cand")
     assert answer == {"schema": SCHEMA, "action": "run", "runs": [_side("t1", "base"), _side("t1", "cand")],
                       "why": "no pair is scored on both sides under the rule score:judge yet",
-                      "pairs": {"planned": 8, "complete": 0, "scored": 0}, "arms": [], "gate": None, "veto": None}
-    assert json.loads(json.dumps(answer)) == answer and SCHEMA == "loopmath.rows.next/1"
+                      "pairs": {"planned": 8, "complete": 0, "scored": 0}, "arms": [], "gate": None, "veto": None,
+                      "margin": None}
+    assert json.loads(json.dumps(answer, allow_nan=False)) == answer and SCHEMA == "loopmath.rows.next/1"
 
 
 def test_stored_base_rows_are_reused():
@@ -194,6 +197,13 @@ def test_without_an_experiment_the_arms_one_experiment_is_read():
     assert ask(rows, TASKS, "base", "cand", experiment="exp-2")["pairs"]["complete"] == 0  # a new one starts empty
 
 
+def test_a_row_off_the_plan_in_another_experiment_does_not_make_the_experiment_unclear():
+    rows = [_row("t1", "base", experiment="exp-2"), _row("t1", "cand", experiment="exp-2"),
+            _row("elsewhere", "base", experiment="exp-1")]  # an older run of the base, on a task the plan lacks
+    assert ask(rows, TASKS, "base", "cand") == ask(rows, TASKS, "base", "cand", experiment="exp-2")
+    assert ask(rows, TASKS, "base", "cand")["pairs"]["complete"] == 1
+
+
 def test_arms_in_two_experiments_need_one_named():
     rows = [_row("t1", "base", experiment="exp-1"), _row("t1", "cand", experiment="exp-1"), _row("t1", "base")]
     with pytest.raises(ValueError) as refused:
@@ -243,10 +253,102 @@ def test_scores_the_rule_does_not_name_are_refused_and_an_outage_is_not():
     ({"r_max": True}, "r_max must be a whole number of pairs, 2 or more"),
     ({"r_max": 2.5}, "r_max must be a whole number of pairs, 2 or more"),
     ({"cand": "base"}, "base and cand are both 'base': a comparison is of two arms"),
+    ({"base": ""}, "base and cand: each the name of an arm, a non-empty string"),
+    ({"cand": ""}, "base and cand: each the name of an arm, a non-empty string"),
+    ({"base": None}, "base and cand: each the name of an arm, a non-empty string"),
+    ({"experiment": "foo/bar"}, "experiment: 'foo/bar' is a path; give a stable name that is not one"),
+    ({"experiment": "~runs"}, "experiment: '~runs' is a path"),
+    ({"experiment": ""}, "experiment: a name, not empty, or none"),
+    ({"experiment": 3}, "experiment: a name, not empty, or none"),
+    ({"rule": "score:quality:typo"}, "rule 'score:quality:typo': score:NAME, score:NAME:lower or score:NAME:higher"),
+    ({"rule": "score:"}, "rule 'score:': score:NAME"),
+    ({"rule": ""}, "rule: accept, a rule name or short form"),
+    ({"rule": "tests+"}, "bad acceptance rule 'tests\\+'"),
+    ({"veto": [""]}, "veto '': the name of a score, with no colon; it is asked as the rule score:NAME"),
+    ({"veto": ["review:lower"]}, "veto 'review:lower': the name of a score, with no colon"),
+    ({"veto": [3]}, "veto 3: the name of a score, with no colon"),
+    ({"margin": 0.05, "veto": ["judge_a"]}, "margin with a veto: a veto is on the gate's adopt"),
+    ({"margin": 0.05, "rule": "accept"}, "margin goes with a score rule \\(score:NAME\\), and the rule is accept"),
+    ({"margin": 0}, "margin 0: the score loss the candidate may have, a number above 0"),
+    ({"margin": -0.1}, "margin -0.1: the score loss the candidate may have, a number above 0"),
+    ({"margin": float("nan")}, "margin nan: the score loss"),
+    ({"margin": float("inf")}, "margin inf: the score loss"),
+    ({"margin": True}, "margin True: the score loss"),
+    ({"margin": 10 ** 400}, "margin 1000000"),
+    ({"margin": "0.05"}, "margin '0.05': the score loss"),
 ])
-def test_a_plan_that_cannot_be_made_is_refused(kw, message):
+def test_what_cannot_be_asked_is_refused_before_the_first_pair(kw, message):
+    """An arm or an experiment no row can carry, a rule or a veto name that does not parse, a margin that cannot
+    be asked: each would buy runs the comparison can never use."""
     with pytest.raises(ValueError, match=message):
         ask([], TASKS, **{"base": "base", "cand": "cand", **kw})
+
+
+# ---------------------------------------------------------------- the rule, and an outage
+def _verdicts(n, base, cand, **over):
+    """The first `n` planned pairs under the accept rule: each side a verdict, or None for an outage."""
+    def side(task, arm, k, verdict):
+        if verdict is None:
+            return _row(task, arm, k, None, status="failed", **over)
+        return _row(task, arm, k, outcome={"accepted": verdict}, **over)
+
+    return [side(task, arm, int(key.rsplit("#", 1)[1]), verdict)
+            for key, task in list(plan(TASKS, 8).items())[:n] for arm, verdict in (("base", base), ("cand", cand))]
+
+
+@pytest.mark.parametrize("n, action, pairs_asked", [(4, "run", 1), (8, "hold", 0)])
+def test_an_outage_is_not_a_rejection(n, action, pairs_asked):
+    """Every base run failed with no verdict and every candidate run was accepted: no pair holds two verdicts."""
+    answer = ask(_verdicts(n, None, True), TASKS, "base", "cand", rule="accept")
+    assert (answer["action"], len(answer["runs"]), answer["gate"]) == (action, 2 * pairs_asked, None)
+    assert answer["pairs"] == {"planned": 8, "complete": n, "scored": 0}  # each row still fills its planned side
+
+
+def test_an_explicit_false_verdict_is_a_rejection_on_a_failed_run_too():
+    for over in ({}, {"status": "failed"}):
+        answer = ask(_verdicts(8, False, True, **over), TASKS, "base", "cand", rule="accept")
+        assert (answer["action"], answer["pairs"]["scored"]) == ("adopt", 8)
+
+
+def test_the_gate_is_given_outages_as_unscored_runs():
+    rows = _verdicts(4, False, True) + _verdicts(8, None, True)[8:]  # pairs 5 to 8: the base had an outage
+    answer = ask(rows, TASKS, "base", "cand", rule="accept")
+    assert answer["pairs"] == {"planned": 8, "complete": 8, "scored": 4}
+    assert answer["gate"]["inputs"]["base"] == {"n": 8, "scored": 4, "unscored": 4}
+    counts = answer["gate"]["comparison"]["counts"]
+    assert (counts["pairs_scored"], counts["failed"]["base"], counts["cells"]["neither"]) == (4, 4, 0)
+    alone = decide(rows[0::2], rows[1::2], GatePolicy(rule="accept", r_max=8))  # compare's own reading: a rejection
+    assert alone.to_json()["comparison"]["counts"]["pairs_scored"] == 8
+
+
+def test_a_rule_the_rows_cannot_be_read_under_is_refused_with_scored_pairs_too():
+    rows = _verdicts(8, False, True)
+    with pytest.raises(ValueError, match="rule 'mystery-rule' is not a configured rule, and no selected run has its "
+                                         "verdict mystery-rule; the rules that score these runs: accept"):
+        ask(rows, TASKS, "base", "cand", rule="mystery-rule")
+    assert ask(rows, TASKS, "base", "cand", rule="accepted")["action"] == "adopt"  # the verdict's own name is a rule
+    assert ask([], TASKS, "base", "cand", rule="mystery-rule")["action"] == "run"  # no row to read it on yet
+
+
+@pytest.mark.parametrize("n, action", [(3, "run"), (8, "hold")])
+def test_a_score_a_row_declares_and_does_not_have_yet_is_waited_for(n, action):
+    rows = [_row(task, arm, int(key.rsplit("#", 1)[1]), outcome={"score": 0.5, "scores": {"quality": None}})
+            for key, task in list(plan(TASKS, 8).items())[:n] for arm in ("base", "cand")]
+    answer = ask(rows, TASKS, "base", "cand", rule="score:quality")
+    assert (answer["action"], answer["pairs"]["scored"], answer["gate"]) == (action, 0, None)
+    own = [dict(row, outcome={"score": None, "name": "quality"}) for row in rows[:2]] + rows[2:]
+    assert ask(own, TASKS, "base", "cand", rule="score:quality")["action"] == action  # the outcome's own, not in yet
+
+
+def test_the_answer_is_strict_json_when_a_total_is_past_the_largest_float():
+    rows = [_row("t1", arm, 1, score, cost={"usd": 1e308}) for arm, score in (("base", 0.5), ("cand", 0.6))]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # compare's cost model overflows on these dollars
+        answer = ask(rows, TASKS, "base", "cand")
+    assert answer["action"] == "run" and json.loads(json.dumps(answer, allow_nan=False)) == answer
+    cost = answer["gate"]["cost"]
+    assert [cost[name] for name in ("recorded_usd", "pair_usd", "spent_usd", "next_usd")] == [None] * 4
+    assert cost["unrecorded"] == 0 and answer["arms"][0]["mean_usd"] == 1e308  # each run's own cost is known
 
 
 # ---------------------------------------------------------------- the veto
@@ -272,6 +374,18 @@ def test_the_mean_adopts_while_one_judges_gain_is_negative():
     assert ask(rows, TASKS, "base", "cand", veto=["judge_a"])["action"] == "adopt"  # the judge that gains
 
 
+def test_a_judge_that_loses_by_less_than_the_stated_gain_shows_still_vetoes():
+    """The gate states a gain to six places; the veto reads its sign, not the rounded size."""
+    rows = [_row(task, arm, int(key.rsplit("#", 1)[1]),
+                 outcome={"score": (coarse + fine) / 2, "scores": {"coarse": coarse, "fine": fine}})
+            for key, task in plan(TASKS, 8).items() for arm, coarse, fine in (("base", 0.1, 0.5),
+                                                                              ("cand", 0.95, 0.4999999))]
+    assert ask(rows, TASKS, "base", "cand", veto=["coarse"])["action"] == "adopt"
+    held = ask(rows, TASKS, "base", "cand", veto=["coarse", "fine"])
+    assert held["action"] == "hold" and held["veto"]["fine"] == 0 and math.copysign(1, held["veto"]["fine"]) == -1
+    assert held["why"] == "the judges split: the gain is +0.85 on coarse, under 0 by less than 0.000001 on fine"
+
+
 def test_judges_that_agree_leave_the_adopt_with_each_gain():
     answer = ask(_judged(0.3, 0.2), TASKS, "base", "cand", veto=("judge_a", "judge_b"))
     assert answer["action"] == "adopt"
@@ -287,3 +401,94 @@ def test_a_veto_score_no_row_has_holds_and_a_veto_is_asked_on_an_adopt_only():
         answer = ask(rows, TASKS, "base", "cand", veto=("judge_a", "judge_b"))
         assert answer["action"] in ("run", "reject") and answer["veto"] is None
         assert answer == {**ask(rows, TASKS, "base", "cand"), "veto": None}
+
+
+# ---------------------------------------------------------------- the margin
+def _costed(n, cand_score=0.0, cand_usd=0.1, lost=(), staged=False):
+    """The first `n` planned pairs: the base scores about 0.6 at about 20 cents a run, the candidate `cand_score`
+    above it at about `cand_usd`. The candidate's runs on the pairs `lost` have no dollars; `staged` gives its
+    dollars per stage."""
+    rows = []
+    for i, (key, task) in enumerate(list(plan(TASKS, 8).items())[:n]):
+        score = 0.6 + 0.02 * (i % 3)
+        for arm, value, usd in (("base", score, 0.2 + 0.01 * (i % 4)),
+                                ("cand", score + cand_score, cand_usd + 0.01 * (i % 3))):
+            cost = {"cost": None if arm == "cand" and i in lost else {"usd": round(usd, 4)}}
+            if staged and arm == "cand":
+                parts = [None if i in lost else {"usd": round(usd / 4, 4)}, {"usd": round(3 * usd / 4, 4)}]
+                cost = {"cost": None, "stages": [{"role": role, **({"cost": part} if part else {})}
+                                                 for role, part in zip(("planner", "worker"), parts)]}
+            rows.append(_row(task, arm, int(key.rsplit("#", 1)[1]), round(value, 4), **cost))
+    return rows
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["cost", "stages"])
+def test_cheaper_and_equal_adopts_at_the_cap_and_not_before(staged):
+    for n in (2, 4, 7):
+        early = ask(_costed(n, staged=staged), TASKS, "base", "cand", margin=0.05)
+        assert (early["action"], early["margin"]["stop"], early["gate"]) == ("run", None, None)
+    answer = ask(_costed(8, staged=staged), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["gate"], answer["veto"]) == ("adopt", [], None, None)
+    assert answer["margin"] == {"loss": 0.05, "p_no_worse": pytest.approx(1, abs=1e-3),
+                                "p_cheaper": pytest.approx(1, abs=1e-3), "threshold": 0.95, "stop": "decided"}
+    assert answer["why"] == ("P(the score loss is under 0.05) is 1.000 and P(cheaper) is 1.000, on 8 of 8 pairs; "
+                             "both are at least 0.95 at the final look")
+    assert json.loads(json.dumps(answer, allow_nan=False)) == answer
+
+
+def test_cheaper_and_worse_rejects_early():
+    answer = ask(_costed(4, cand_score=-0.3), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["margin"]["stop"]) == ("reject", [], "decided")
+    assert answer["margin"]["p_no_worse"] <= 0.05 and answer["margin"]["p_cheaper"] >= 0.95
+    assert answer["why"].endswith(", on 4 of 8 pairs; one is at most 0.05, a reject at any look")
+
+
+def test_dearer_rejects():
+    answer = ask(_costed(4, cand_usd=0.4), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["margin"]["stop"]) == ("reject", [], "decided")
+    assert answer["margin"]["p_cheaper"] <= 0.05 and answer["margin"]["p_no_worse"] >= 0.95
+
+
+@pytest.mark.parametrize("staged", [False, True], ids=["cost", "stages"])
+def test_an_unpriced_run_rejects_at_the_cap_and_never_adopts(staged):
+    early = ask(_costed(6, lost=(5,), staged=staged), TASKS, "base", "cand", margin=0.05)
+    assert (early["action"], early["margin"]["p_cheaper"]) == ("run", None)
+    answer = ask(_costed(8, lost=(5,), staged=staged), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["margin"]["stop"]) == ("reject", "cost unknown")
+    assert answer["margin"]["p_cheaper"] is None
+    assert answer["why"].endswith("P(cheaper) is not known, on 8 of 8 pairs; a run has no dollar cost, so the "
+                                  "candidate cannot be shown cheaper: keep the base")
+
+
+def test_under_a_margin_more_pairs_come_in_the_gates_batches():
+    asked = {n: len({run["pair"] for run in ask(_costed(n), TASKS, "base", "cand", margin=0.05)["runs"]})
+             for n in (0, 1, 2, 3, 4, 7)}
+    assert asked == {0: 1, 1: 1, 2: 2, 3: 1, 4: 4, 7: 1} and GatePolicy(r_max=8).look_points() == [1, 2, 4, 8]
+
+
+def test_under_a_margin_a_pair_unscored_at_the_cap_holds():
+    rows = _costed(8)
+    rows[3] = _row(rows[3]["task_id"], "cand", 1, None)  # its judge never answered
+    answer = ask(rows, TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["margin"]["stop"]) == ("hold", [], None)
+    assert answer["pairs"]["scored"] == 7 and answer["why"].endswith("; all 8 planned pairs are run")
+
+
+@pytest.mark.parametrize("n, cand_score, cand_usd", [(2, 0.0, 0.1), (4, -0.3, 0.1), (4, 0.0, 0.4), (8, 0.0, 0.1)])
+def test_the_margin_answer_is_the_flow_checks_rule_on_compares(n, cand_score, cand_usd):
+    from loopmath import compare
+    from loopmath.flows import check
+
+    rows = _costed(n, cand_score, cand_usd)
+    c = compare.paired(rows[0::2], rows[1::2], rule="score:judge", loss_margin=0.05, max_pairs=8, lookahead=False)
+    verdict, stop = check.decide(c.p_better, c.p_cheaper, check.look_state(n, 8, 0, False), check.THRESHOLD)
+    answer = ask(rows, TASKS, "base", "cand", margin=0.05)
+    assert answer["action"] == {"more": "run"}.get(verdict, verdict)
+    assert answer["margin"] == {"loss": 0.05, "p_no_worse": c.p_better, "p_cheaper": c.p_cheaper,
+                                "threshold": check.THRESHOLD, "stop": stop}
+
+
+def test_a_margin_of_1_or_more_on_a_fraction_score_is_compares_refusal():
+    rows = [dict(row, outcome={**row["outcome"], "scale": "fraction"}) for row in _costed(2)]
+    with pytest.raises(ValueError, match="loss_margin 1: a fraction score moves by less than 1"):
+        ask(rows, TASKS, "base", "cand", margin=1)

@@ -208,21 +208,26 @@ def test_a_bad_stage_cost_on_a_staged_row_is_refused_by_name(bad, field, why):
     refused("candidate-1", field, why, lambda: gate_core.decide(base, cand))
 
 
-def test_a_valid_staged_row_still_reads_as_no_dollar_cost():
+def test_a_valid_staged_row_reads_its_stages_summed_dollars():
     from loopmath.harness_runs.rows import check_row
 
     base, cand = staged_rows("base"), staged_rows("candidate", 10.0)
     assert all(check_row(r) == [] for r in base + cand)
     c = paired(base, cand, rule="score:judge")
-    assert c.counts["no_cost"] == {"base": 4, "cand": 4} and c.outcomes_only
-    # read as rows with no cost at all, as before; a NaN stage figure is no dollar cost too
-    costless = [{k: v for k, v in r.items() if k != "cost"} for r in rows("base", [None] * 4)]
-    costless_cand = [{k: v for k, v in r.items() if k != "cost"} for r in rows("candidate", [None] * 4, 10.0)]
-    assert c.to_dict() == paired(costless, costless_cand, rule="score:judge").to_dict()
-    nan = staged_rows("candidate", 10.0, bad_at=1, bad={"usd": float("nan")})
-    assert paired(base, nan, rule="score:judge").to_dict() == c.to_dict()
+    assert c.counts["no_cost"] == {"base": 0, "cand": 0}
+    # read as rows whose own cost is the stages' sum, with no token count
+    whole = {"usd": math.fsum([0.01, 0.05])}
+    summed = [{**r, "cost": whole} for r in rows("base", [None] * 4)]
+    summed_cand = [{**r, "cost": whole} for r in rows("candidate", [None] * 4, 10.0)]
+    assert c.to_dict() == paired(summed, summed_cand, rule="score:judge").to_dict()
     d = gate_core.decide(base, cand).to_json()
-    assert d == gate_core.decide(costless, costless_cand).to_json() and d["cost"]["recorded_usd"] in (None, 0.0)
+    assert d == gate_core.decide(summed, summed_cand).to_json()
+    assert d["cost"]["recorded_usd"] == pytest.approx(8 * 0.06) and d["cost"]["unrecorded"] == 0
+    # one stage with no known dollars (here NaN) leaves its whole row with none: unknown, never the smaller sum
+    nan = staged_rows("candidate", 10.0, bad_at=1, bad={"usd": float("nan")})
+    assert compare.observe(nan[1], "score:judge").usd is None and compare.observe(nan[0], "score:judge").usd == whole["usd"]
+    assert paired(base, nan, rule="score:judge").counts["no_cost"] == {"base": 0, "cand": 1}
+    assert gate_core.decide(base, nan).to_json()["cost"]["unrecorded"] == 1
 
 
 # ---------------------------------------------------------------- the gate

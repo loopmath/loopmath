@@ -299,7 +299,7 @@ def test_the_rule_is_one_switch(tmp_path, monkeypatch):
     monkeypatch.setattr(check_mod, "RULE", "one_look_early_reject")
     assert _check(folder, win_docs, win_q).verdict == "more"
     with pytest.raises(ValueError, match="rule 'sometimes'"):
-        check_mod._decide(0.5, 0.5, "open", 0.95, rule="sometimes")
+        check_mod.decide(0.5, 0.5, "open", 0.95, rule="sometimes")
 
 
 @pytest.mark.parametrize("p_quality, p_cost, look, rule, want", [
@@ -315,7 +315,7 @@ def test_the_rule_is_one_switch(tmp_path, monkeypatch):
     (None, 0.99, "open", "one_look_early_reject", ("more", None)),
 ])
 def test_decide(p_quality, p_cost, look, rule, want):
-    assert check_mod._decide(p_quality, p_cost, look, 0.995032 if rule == "every_look" else 0.95, rule=rule) == want
+    assert check_mod.decide(p_quality, p_cost, look, 0.995032 if rule == "every_look" else 0.95, rule=rule) == want
 
 
 # The other objective kinds

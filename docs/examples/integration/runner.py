@@ -58,7 +58,8 @@ def launch(job: str, config: str, repeat: int, results: Path, batch: str = "exam
         scores = {judge: round(min(1.0, max(0.0, level + 0.2 * (_draw(judge, run) - 0.5))), 2) for judge in JUDGES}
         if _draw("silent", run) < 0.06:
             scores["judge_b"] = None                                # this judge gave no score
-    began = DAY + timedelta(seconds=int(_draw("when", run) * 8 * 3600))
+    slot = int(_draw("when", batch, job, repeat) * 8 * 3600)   # one time slot for a job's repeat: the two configs'
+    began = DAY + timedelta(seconds=slot + int(_draw("lag", run) * 300))  # runs of it start within five minutes
     ended = began + timedelta(seconds=60 + int(_draw("long", run) * 240))
     spend = round(PRICE[config] * (0.7 + 0.6 * _draw("cost", run)), 4)
     result = {

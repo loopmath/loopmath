@@ -166,7 +166,7 @@ def check_experiment(folder: FlowFolder, plan: Any, exp: Experiment, docs: Seque
     waiting = sum(1 for _, c, r in kept if outcome[c["run"]["id"]] is None or outcome[r["run"]["id"]] is None)
     cost_needed = kind != "best_under_cost" or flow.objective.cost_cap_usd is not None
     unpriced = cost_needed and any(v is None for v in usd.values())
-    look = _look(pairs, cap, waiting, unpriced)
+    look = look_state(pairs, cap, waiting, unpriced)
     ref_obs, cand_obs = _observations(kept, exp, outcome, usd)
 
     c = None
@@ -190,13 +190,13 @@ def check_experiment(folder: FlowFolder, plan: Any, exp: Experiment, docs: Seque
                                objective="gain", floor=0.0, max_pairs=cap, lookahead=False, seed=plan.seed)
     ranged = _cost_range(c) if cost_needed and not unpriced else None
     if ranged is not None:  # dollars compare's cost model states no range for: the missing-cost path
-        unpriced, look = True, _look(pairs, cap, waiting, True)
+        unpriced, look = True, look_state(pairs, cap, waiting, True)
         if kind == "cost_per_accepted":
             c = None  # with a missing cost compare is not asked, so its answer on the outcomes is not read
     if kind == "cheapest_within_margin":
         if c is not None:
             p_quality, p_cost = c.p_better, c.p_cheaper
-        verdict, stop = _decide(p_quality, p_cost, look, threshold, rule=RULE)
+        verdict, stop = decide(p_quality, p_cost, look, threshold, rule=RULE)
     else:
         verdict, stop = _compared(c, look, kind, flow.objective.cost_cap_usd, unpriced)
         if c is not None:
@@ -454,10 +454,10 @@ def _kind(flow: Flow) -> str:
     return kind
 
 
-# The decision, shared with the threshold study
+# The decision, shared with the threshold study and with `integrations.runner.ask` under a margin
 
 
-def _look(pairs: int, cap: int, waiting: int, unpriced: bool) -> str:
+def look_state(pairs: int, cap: int, waiting: int, unpriced: bool) -> str:
     """open before the cap; at it, cost unknown when a run has no dollars, waiting while a pair has no score,
     else final."""
     if pairs < cap:
@@ -467,10 +467,10 @@ def _look(pairs: int, cap: int, waiting: int, unpriced: bool) -> str:
     return "waiting" if waiting else "final"
 
 
-def _decide(p_quality: float | None, p_cost: float | None, look: str, threshold: float, *,
-            rule: str | None = None) -> tuple[str, str | None]:
-    """(verdict, stop) for cheapest_within_margin at a `_look` under `rule` (`RULE` when None); stop is decided,
-    cap, cost unknown or None."""
+def decide(p_quality: float | None, p_cost: float | None, look: str, threshold: float, *,
+           rule: str | None = None) -> tuple[str, str | None]:
+    """(verdict, stop) for cheapest_within_margin at a `look_state` under `rule` (`RULE` when None); stop is
+    decided, cap, cost unknown or None. The verdict is adopt, reject or more."""
     rule = RULE if rule is None else rule
     if rule not in RULES:
         raise ValueError(f"rule {rule!r}: one of {', '.join(RULES)}")

@@ -869,8 +869,9 @@ def _add_rows(sub) -> None:
                                   "pairs. Rows off the plan, and rows of a third arm or of another experiment, "
                                   "are left out. A stored row is never asked for again, so the loop can stop and "
                                   "start at any point. The decision is the gate's (loopmath gate), on the pairs "
-                                  "with a row from both arms. Exit 0 for every action; exit 1 for a file that does "
-                                  "not read, and for rows the comparison cannot be planned on, which are named.")
+                                  "with a row from both arms; with --margin it is whether the candidate is cheaper "
+                                  "and no worse. Exit 0 for every action; exit 1 for a file that does not read, and "
+                                  "for rows or flags the comparison cannot be planned on, which are named.")
     q.add_argument("file", metavar="FILE", help="the rows file, one loopmath.harness-runs/0.1 row per line; an "
                                                 "empty file is a comparison with no run yet")
     q.add_argument("--base", required=True, metavar="ARM", help="the base arm, as the rows' arm names it")
@@ -889,6 +890,10 @@ def _add_rows(sub) -> None:
                    help="a score in the rows' outcome.scores (one judge's, say) that must not lose: on an adopt the "
                         "gate is asked again under score:NAME, and a gain that is missing or below 0 turns the "
                         "adopt into a hold; repeat for each")
+    q.add_argument("--margin", type=float, default=None, metavar="M",
+                   help="ask the cost question instead of the gate's: is the candidate cheaper, and worse by less than "
+                        "M on the score --rule names? Rejects at any look, adopts only when all --r-max pairs are "
+                        "scored and priced; not with --veto")
     q.add_argument("--json", action="store_true", help="print one JSON object on stdout (loopmath.rows.next/1)")
     q.set_defaults(func=_lazy("loopmath.integrations.runner:rows_next"))
 

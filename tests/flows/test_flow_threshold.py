@@ -6,7 +6,7 @@ sqrt(0.12^2 + 0.10^2 / 2), the assumed run and judge spreads with two judges, so
 plan's sd_pair, 0.19698. Dollars are lognormal with log sd 0.3, median 1.00 for the base and 0.70 for the
 candidate. The check looks after every pair, as runs arrive, and stops at its first verdict that is not more.
 
-The loop runs `check`'s own decision (`_look`, `_decide`) on `compare.paired` with the loss margin, without the
+The loop runs `check`'s own decision (`look_state`, `decide`) on `compare.paired` with the loss margin, without the
 document reading; the first test shows that `check.check` on the same pairs, read from run documents, gives the
 same numbers and verdicts. Lines: with the loss at the margin, at most 6.4% of checks adopt; with no loss, at
 least 75%. 1000 checks per case, one fresh seed each. This file runs in a standard slot, not the quick one.
@@ -57,8 +57,8 @@ def _study_look(pairs: list[tuple[float, float, float, float]], k: int, seed: in
                                         experiment="check"))
     c = compare.paired(ref, cand, rule="score:quality", loss_margin=MARGIN, max_pairs=CAP, lookahead=False,
                        seed=seed)
-    verdict, stop = check_mod._decide(c.p_better, c.p_cheaper, check_mod._look(k, CAP, 0, False),
-                                      check_mod._threshold(check_mod.RULE, CAP))
+    verdict, stop = check_mod.decide(c.p_better, c.p_cheaper, check_mod.look_state(k, CAP, 0, False),
+                                     check_mod._threshold(check_mod.RULE, CAP))
     return c.p_better, c.p_cheaper, verdict, stop
 
 

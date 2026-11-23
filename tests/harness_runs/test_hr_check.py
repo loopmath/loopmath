@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import sys
 from pathlib import Path
 
 import pytest
@@ -222,6 +224,38 @@ def test_priced_counts_complete_dollars_and_an_unknown_cost_is_never_zero():
     assert arm["priced"] == 3 and arm["mean_usd"] == pytest.approx(1 / 3)
 
 
+def _stages(*costs) -> list[dict]:
+    return [{"role": f"role-{n}", **({} if cost is None else {"cost": cost})} for n, cost in enumerate(costs)]
+
+
+@pytest.mark.parametrize("over,usd", [
+    ({"cost": {"usd": 0.75}}, 0.75),
+    ({"cost": {"usd": 0}}, 0.0),
+    ({"cost": {"complete": False, "partial_usd": 9.0}}, None),
+    ({"cost": {"usd": None}}, None),
+    ({}, None),
+    ({"stages": _stages({"usd": 0.25}, {"usd": 0.5})}, 0.75),
+    ({"stages": _stages({"usd": 0.25}, None)}, None),
+    ({"stages": _stages({"usd": 0.25}, {"usd": None})}, None),
+    ({"stages": _stages({"usd": 0.25}, {"complete": False, "partial_usd": 0.5})}, None),
+    ({"stages": _stages({"usd": sys.float_info.max}, {"usd": sys.float_info.max})}, None),
+], ids=["cost", "free", "incomplete", "null", "none", "all-stages-priced", "one-stage-unpriced", "one-stage-null",
+        "one-stage-incomplete", "sum-past-a-float"])
+def test_usd_of_is_the_complete_cost_else_every_stages_sum_and_the_gate_and_compare_read_it(over, usd):
+    from loopmath import compare
+    from loopmath.gate import inputs
+
+    row = _row(**over)
+    assert HR.usd_of(row) == usd and type(HR.usd_of(row)) is type(usd)  # unknown is None, never 0 and never a part
+    assert inputs.usd_of(row) == usd and compare.observe(row).usd == usd
+
+
+def test_a_staged_row_is_priced_when_every_stage_is():
+    arm = _only_arm([_row(stages=_stages({"usd": 0.25}, {"usd": 0.5})), _row(stages=_stages({"usd": 0.25}, None)),
+                     _row(cost={"usd": 0.25})])
+    assert (arm["runs"], arm["priced"], arm["mean_usd"]) == (3, 2, 0.5)
+
+
 def test_mean_usd_is_null_when_no_run_is_priced():
     arm = _only_arm([_row(cost={"complete": False, "partial_usd": 1.0}), _row()])
     assert (arm["priced"], arm["mean_usd"]) == (0, None)
@@ -260,6 +294,15 @@ def test_a_verdict_and_a_score_named_accepted_are_two_measures():
     assert (arm["scored"], arm["spread"], arm["repeated_tasks"]) == (2, None, 0)
 
 
+def test_one_score_name_on_two_scales_is_two_measures():
+    arm = _only_arm([_row(outcome={"score": 0.7, "name": "x", "scale": "fraction"}),
+                     _row(outcome={"score": 20, "name": "x", "scale": "log"})])
+    assert (arm["scored"], arm["spread"], arm["repeated_tasks"]) == (2, None, 0)
+    same = _only_arm([_row(outcome={"score": 1.0, "name": "x"}),   # no scale is linear, as the gate reads it
+                      _row(outcome={"score": 3.0, "name": "x", "scale": "linear"})])
+    assert same["spread"] == pytest.approx(math.sqrt(2)) and same["repeated_tasks"] == 1
+
+
 def test_scores_of_two_names_do_not_pool_and_their_task_is_counted_once():
     rows = [_row(outcome={"score": score, "name": name})
             for name, scores in (("speed", [1.0, 3.0]), ("accuracy", [0.5, 0.75])) for score in scores]
@@ -289,16 +332,34 @@ def test_mean_usd_of_the_largest_costs_is_their_mean():
     assert three["mean_usd"] == pytest.approx(1e308)
 
 
-def test_each_tasks_mean_is_taken_once_however_many_repeats(monkeypatch):
-    """A task run a thousand times costs one sum for its mean and one for the squares, not a sum per run."""
+def test_mean_usd_of_three_costs_at_the_largest_float_is_that_cost():
+    big = sys.float_info.max
+    arm = _only_arm([_row(cost={"usd": big}) for _ in range(3)])
+    assert (arm["priced"], arm["mean_usd"]) == (3, big)
+    assert json.loads(json.dumps(arm, allow_nan=False))["mean_usd"] == big
+
+
+def test_spread_keeps_a_small_difference_beside_a_large_score():
+    arm = _only_arm([_row(outcome={"score": 1e16}), _row(outcome={"score": 1e16 + 2})])
+    assert arm["spread"] == math.sqrt(2)  # their mean, 1e16 + 1, is no float: the sums are exact
+
+
+def test_spread_of_one_task_is_not_lost_beside_a_task_of_large_constant_scores():
+    arm = _only_arm([_row("t1", outcome={"score": 1e200}), _row("t1", outcome={"score": 1e200}),
+                     _row("t2", outcome={"score": 1.0}), _row("t2", outcome={"score": 2.0})])
+    assert (arm["spread"], arm["repeated_tasks"]) == (0.5, 2)
+
+
+def test_each_repeated_task_is_one_pass_however_many_repeats(monkeypatch):
+    """A task run a thousand times costs one variance, not a sum per run."""
     from loopmath.harness_runs import check
 
     rows = [_row(outcome={"score": n % 2}) for n in range(1000)]
-    sums, real = [], math.fsum
-    monkeypatch.setattr(check.math, "fsum", lambda values: sums.append(1) or real(values))
+    calls, real = [], check.statistics.variance
+    monkeypatch.setattr(check.statistics, "variance", lambda values: calls.append(1) or real(values))
     arm = check.check_log(rows)["arms"][0]
     monkeypatch.undo()
-    assert len(sums) == 2 and arm["spread"] == pytest.approx(math.sqrt(250 / 999))
+    assert len(calls) == 1 and arm["spread"] == pytest.approx(math.sqrt(250 / 999))
 
 
 def test_spread_is_zero_when_a_task_always_scores_the_same():

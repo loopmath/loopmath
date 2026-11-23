@@ -112,6 +112,7 @@ with harness_runs.locked(path) as log:       # the file's exclusive flock; other
     log.read(); log.append(row)              # appends in the block (and append(path, row) in this thread) reuse it
 harness_runs.read(path)                      # every row, checked; ValueError("<path>:<line>: ...")
 harness_runs.check_log(rows, places=None)    # what rows must meet together, and each arm's summary (below)
+harness_runs.usd_of(row)                     # the row's dollars, or None when unknown (below)
 harness_runs.rollout_cost(paths, kind, *, model=None)
 harness_runs.rollout_usage(paths, kind)
 harness_runs.to_ocp(row, *, base_dir=None, accept_at=None, observed_default=None, task_type=None, repo=None,
@@ -138,12 +139,14 @@ A row's arm is its `arm`. A row with `flow` has its flow's arm (section 10): `fl
 | `runs`, `failed` | The rows, and those with `status` `failed`. |
 | `scored` | Rows with a score that is not null or a verdict. A row with `flow` also counts by one judge's score. |
 | `failed_unscored` | Failed rows with no score, as an outage leaves them. A failure the configuration caused has a score. |
-| `priced`, `mean_usd` | Rows whose `cost.usd` is a complete total, and its mean over them (null when there is none). An unknown cost is never 0. A row with `stages` has no top-level cost and is not counted here. |
+| `priced`, `mean_usd` | Rows whose dollars are known (`usd_of`, below), and their mean (null when there is none). An unknown cost is never 0. |
 | `harness` | The arm's harness identity, or null when its rows state none or differ. |
-| `repeated_tasks` | The tasks scored twice or more on one measure. A measure is the verdict, or the score of one `name`: a verdict and a score, or two scores of two names, are never one measure, whatever they are called. |
+| `repeated_tasks` | The tasks scored twice or more on one measure. A measure is the verdict, or the score of one `name` on one `scale`: a verdict and a score, two scores of two names, or one name on two scales, are never one measure, whatever they are called. |
 | `spread` | The score's standard deviation within those tasks, pooled. A verdict counts as 1 or 0. Null when no task was scored twice, when the arm's scores are not all one measure (they do not pool), and when the value is past what a float holds. |
 
-`loopmath rows next FILE --base A --cand B --tasks T` (experimental) plans one comparison of two arms over such a file: which runs to launch next, or adopt, reject or hold. It is `loopmath.integrations.runner.ask(rows, tasks, base, cand)` in Python, and [docs/integration.md](../docs/integration.md#the-loop-what-to-run-next) describes its answer.
+`usd_of(row)` is the one reading of a row's dollars, which `check_log`, the gate and `compare` share: `cost.usd` when the cost is a complete total; else, for a row with `stages`, the sum of its stages' `usd` when every stage has a complete one; else None. One stage without dollars leaves the whole row unknown, never smaller. A stage with tokens and no `usd` is priced at import (section 9), not here.
+
+`loopmath rows next FILE --base A --cand B --tasks T` (experimental) plans one comparison of two arms over such a file: which runs to launch next, or adopt, reject or hold. With `--margin M` it asks whether the candidate is cheaper and worse by less than M, in place of the gate's question. It is `loopmath.integrations.runner.ask(rows, tasks, base, cand)` in Python, and [docs/integration.md](../docs/integration.md#the-loop-what-to-run-next) describes its answer.
 
 ## 6. Import
 

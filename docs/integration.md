@@ -18,9 +18,10 @@ it ships. `rows check` and `rows next` are experimental, as the gate is: their o
 7. [Three questions to settle first](#three-questions-to-settle-first)
 8. [What `rows check` refuses, and the fix](#what-rows-check-refuses-and-the-fix)
 9. [The loop: what to run next](#the-loop-what-to-run-next)
-10. [Judges](#judges)
-11. [Before you read a gain](#before-you-read-a-gain)
-12. [Where the rows go next](#where-the-rows-go-next)
+10. [A cheaper candidate](#a-cheaper-candidate)
+11. [Judges](#judges)
+12. [Before you read a gain](#before-you-read-a-gain)
+13. [Where the rows go next](#where-the-rows-go-next)
 
 ## The short version
 
@@ -105,8 +106,8 @@ One row of the example, as the adapter wrote it:
  "outcome": {"name": "judge", "score": 0.86, "judge": "mean of judge_a and judge_b", "scale": "fraction",
              "scores": {"judge_a": 0.84, "judge_b": 0.88}},
  "cost": {"usd": 0.1236},
- "started_at": "2026-01-15T16:36:50+00:00",
- "ended_at": "2026-01-15T16:41:20+00:00",
+ "started_at": "2026-01-15T09:47:34+00:00",
+ "ended_at": "2026-01-15T09:52:04+00:00",
  "tool": {"name": "example-runner", "run_id": "run-0007c6a1f6bda06d"},
  "ext": {"org.example.runner": {"state": "finished", "judges_usd": 0.02}}}
 ```
@@ -306,13 +307,14 @@ why: adopt: gain +0.199, 95% band +0.138 to +0.256 above the floor +0.000, P(bet
 | Action | What it means | What your loop does |
 |---|---|---|
 | `run` | The comparison needs more runs. `runs` lists them, each with its `task_id`, its `arm` and the `pair` key to write on its row. | Launch each, append its row, ask again. |
-| `adopt` | The candidate is better, by the gate's rule. | Stop, and switch to the candidate. |
-| `reject` | The candidate is not shown to be better within the planned pairs. | Stop, and keep the base. |
+| `adopt` | The candidate is better, by the gate's rule. With `--margin` ([below](#a-cheaper-candidate)): it is cheaper and no worse. | Stop, and switch to the candidate. |
+| `reject` | The candidate is not shown to be so within the planned pairs. | Stop, and keep the base. |
 | `hold` | Nothing is decided and no run is left to launch: the judges split ([below](#judges)), or every planned pair is run and none is scored. | Stop. A person looks. |
 
 A loop in another language needs only this command and its JSON. `--json` prints one object,
 `loopmath.rows.next/1`, with `action`, `runs`, `why`, `pairs`, `arms` (the summaries of `rows check`, over the
-comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair) and `veto`:
+comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair), `veto` and `margin`.
+It is strict JSON: a total past what a number holds is null, never `Infinity`.
 
 ```sh
 loopmath rows next out/loop.jsonl --base base --cand cand --tasks tasks.jsonl --json
@@ -334,11 +336,51 @@ How it plans, and what follows from it:
 - **An unscored pair is not run again.** It counts toward the cap, as in the gate, and the gate decides on the
   pairs that are scored. A config that often leaves runs unscored reaches the cap with fewer of them, so a gain
   that eight scored pairs would show can end in `reject`. With no scored pair at all the answer is `hold`.
+- **An outage is not a rejection.** Under a rule that reads a verdict (`--rule accept`), a failed run counts as
+  rejected only when its row says so, with `outcome.accepted` false. A failed run with no verdict is unscored
+  ([rule 6](#seven-rules)).
 - **The decision is the gate's.** `rows next` adds no statistics. On the pairs with a row from both arms it asks
   [the gate](#where-the-rows-go-next), under `--rule` (default `score:judge`), and passes its answer on.
 - **Exit codes.** 0 for every action. 1 when the file does not read, when the comparison's own rows have a
-  problem, which is named as `rows check` names it, and when the rule names a score the rows do not hold. A
-  file that does not exist is not read as an empty log: start from an empty file.
+  problem, which is named as `rows check` names it, and when the comparison cannot be asked. A rule that does
+  not parse, and an arm, an experiment or a `--veto` name that no row could carry, are refused before the first
+  run is bought. A rule the scored rows cannot be read under is refused as `loopmath gate` refuses it, and a
+  score the rows declare with a null value is waited for. A file that does not exist is not read as an empty
+  log: start from an empty file.
+
+## A cheaper candidate
+
+The gate asks whether the candidate is better. A candidate meant to cost less (a smaller model, fewer turns, a
+shorter prompt) needs another question: is it cheaper, and no worse? `--margin M` asks that one, where `M` is
+the score loss you accept, above 0 and in the score's units. On the loop's log:
+
+```sh
+loopmath rows next out/loop.jsonl --base base --cand cand --tasks tasks.jsonl --margin 0.05
+```
+
+<!-- output -->
+```text
+rows next: reject cand, keep base
+pairs: 8 planned, 8 complete, 8 scored on both sides
+why: P(the score loss is under 0.05) is 1.000 and P(cheaper) is 0.036, on 8 of 8 pairs; one is at most 0.05, a reject at any look
+```
+
+The example's candidate scores higher and costs more per run, so it fails this question. The plan, the batches
+and your loop stay as they are (in Python, `ask(..., margin=0.05)`). What differs:
+
+- **Two probabilities, one rule.** On the scored pairs it reads `compare`'s P(the candidate's score is less than
+  `M` below the base's) and P(its mean cost per run is lower). It rejects at any look where one of them is at
+  most 0.05. It adopts only when both are at least 0.95 at the final look: all `--r-max` pairs run, scored and
+  priced. A final look that does not adopt rejects. This is the rule `loopmath flow check` decides with, and
+  `rows next` adds no statistics here either.
+- **No adopt without dollars.** When a run of either arm has no complete cost, P(cheaper) is not known. The
+  loop runs to the cap and the answer is `reject` ([rule 2](#seven-rules) at work). A row with `stages` is priced
+  when every stage is.
+- **A pair unscored at the cap.** It can still reject. Otherwise the answer is `hold`.
+- **It needs a score, and takes no veto.** `--rule` must be `score:NAME`. `--veto` is on the gate's adopt, so
+  the two together are refused.
+- **The answer** has `gate` null and `margin` set: `loss`, `p_no_worse`, `p_cheaper`, `threshold` and `stop`
+  (`decided`, `cap`, `cost unknown`, or null while it runs).
 
 ## Judges
 
