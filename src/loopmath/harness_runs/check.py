@@ -42,15 +42,24 @@ def harness_identity(row: dict[str, Any]) -> str | None:
     return _text(harness.get("digest")) if isinstance(harness, dict) else _text(harness)
 
 
-def _score(row: dict[str, Any]) -> tuple[str, float] | None:
-    """(the name, the value) of the row's own score, a verdict being `accepted` 1 or 0; None without one."""
+def arm_of(row: dict[str, Any]) -> str | None:
+    """The arm a row ran: its `arm`, or None. A row that names a flow ran the flow's `arm`, else its own, else
+    `base` (spec section 10)."""
+    if names_flow(row):
+        return _text(row["flow"].get("arm")) or _text(row.get("arm")) or "base"
+    return _text(row.get("arm"))
+
+
+def _score(row: dict[str, Any]) -> tuple[tuple[str, str], float] | None:
+    """(what the row's own outcome measures, its value): `("verdict", "accepted")` with 1 or 0, or `("score",
+    NAME)` with the score. None without one. A verdict and a score named `accepted` are two measures."""
     out = row.get("outcome")
     if not isinstance(out, dict):
         return None
     if isinstance(out.get("accepted"), bool):
-        return "accepted", float(out["accepted"])
+        return ("verdict", "accepted"), float(out["accepted"])
     if _number(out.get("score")):
-        return _text(out.get("name")) or "judge", float(out["score"])
+        return ("score", _text(out.get("name")) or "judge"), float(out["score"])
     return None
 
 
@@ -71,49 +80,75 @@ def _usd(row: dict[str, Any]) -> float | None:
     return float(cost["usd"])
 
 
-def _spread(by_task: dict[Any, list[float]]) -> tuple[float | None, int]:
-    """(the score's standard deviation within tasks, pooled over the tasks scored twice or more; those tasks)."""
-    repeated = [values for values in by_task.values() if len(values) >= 2]
+def _mean(values: list[float]) -> float:
+    """The mean. When the sum is past what a float holds it is taken in parts: 1e308 twice has the mean 1e308."""
+    try:
+        return math.fsum(values) / len(values)
+    except OverflowError:
+        return math.fsum(x / len(values) for x in values)
+
+
+def _spread(groups: Iterable[list[float]]) -> float | None:
+    """The standard deviation within the groups of two or more values, pooled. None when there is no such group,
+    and when the result is past what a float holds. The values are scaled by a power of two first, which is
+    exact, so that no square overflows or vanishes: scores near 1e200 and near 1e-200 both have a spread."""
+    repeated = [values for values in groups if len(values) >= 2]
     if not repeated:
-        return None, 0
-    squares = math.fsum((x - math.fsum(values) / len(values)) ** 2 for values in repeated for x in values)
-    return math.sqrt(squares / (sum(map(len, repeated)) - len(repeated))), len(repeated)
+        return None
+    exponent = math.frexp(max(abs(x) for values in repeated for x in values))[1]
+    squares: list[float] = []
+    for values in repeated:
+        scaled = [math.ldexp(x, -exponent) for x in values]
+        mean = math.fsum(scaled) / len(scaled)
+        squares += [(x - mean) ** 2 for x in scaled]
+    try:
+        return math.ldexp(math.sqrt(math.fsum(squares) / (len(squares) - len(repeated))), exponent)
+    except OverflowError:
+        return None
 
 
 def _arm(experiment: str | None, arm: str | None, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """One arm's summary. `harness` is its identity when its rows give one and the same, else null."""
+    """One arm's summary. `harness` is its identity when its rows give one and the same, else null. `spread` is
+    of one measure: when the arm's rows hold a verdict and a score, or scores of two names, they do not pool
+    and it is null."""
     failed = [row for row in rows if row.get("status") == "failed"]
     usd = [u for u in map(_usd, rows) if u is not None]
-    by_task: dict[Any, list[float]] = {}
+    measured: dict[tuple[str, str], dict[Any, list[float]]] = {}
     for row in rows:
         score = _score(row)
-        if score is not None:  # one task's scores of one name: a verdict and a score never mix
-            by_task.setdefault((row.get("task_id"), score[0]), []).append(score[1])
-    spread, repeated = _spread(by_task)
+        if score is not None:
+            measured.setdefault(score[0], {}).setdefault(row.get("task_id"), []).append(score[1])
+    repeated = {task for by_task in measured.values() for task, values in by_task.items() if len(values) >= 2}
     identities = {harness_identity(row) for row in rows}
     return {"experiment": experiment, "arm": arm, "runs": len(rows), "failed": len(failed),
             "scored": sum(map(_scored, rows)), "failed_unscored": sum(not _scored(row) for row in failed),
-            "priced": len(usd), "mean_usd": math.fsum(usd) / len(usd) if usd else None,
+            "priced": len(usd), "mean_usd": _mean(usd) if usd else None,
             "harness": identities.pop() if len(identities) == 1 else None,
-            "spread": spread, "repeated_tasks": repeated}
+            "spread": _spread(next(iter(measured.values())).values()) if len(measured) == 1 else None,
+            "repeated_tasks": len(repeated)}
 
 
-def check_log(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+def check_log(rows: Iterable[dict[str, Any]], places: Iterable[int] | None = None) -> dict[str, Any]:
     """`{"rows": N, "problems": [...], "arms": [...]}` for the rows of one log, each a checked row as `read` and
     `row` give them.
 
-    A problem is a sentence that names its rows by their place in `rows`, from 1:
+    A problem is a sentence that names its rows by their place in `rows`, from 1 (by `places`, one per row, when
+    `rows` is a selection from a longer log):
 
     - two rows with one row id (`row_id`): a run is written once;
     - an arm of one experiment with two harness identities, or with one on only some of its rows;
     - two rows of one arm on one pair of one experiment;
     - one pair key on two tasks.
 
+    A row's arm is `arm_of` it: a row that names a flow has its flow's arm, `base` when it states none.
+
     `arms` has one summary per experiment and arm, in the order they first appear; rows without an arm are the
     arm null. Each gives `runs`, `failed`, `scored`, `failed_unscored` (failed runs with no score, as an outage
-    leaves them), `priced` (runs whose dollars are a complete total), `mean_usd` over those, `harness` and
-    `spread`: the score's standard deviation within tasks, pooled over the `repeated_tasks` scored twice or more,
-    null when there is none. A verdict counts as the score 1 or 0.
+    leaves them), `priced` (runs whose dollars are a complete total), `mean_usd` over those, `harness`,
+    `repeated_tasks` (the tasks scored twice or more on one measure) and `spread`: the score's standard
+    deviation within those tasks, pooled. A verdict counts as the score 1 or 0. `spread` is null when no task
+    was scored twice, when the arm's scores are not all one measure (a verdict and a score, or scores of two
+    names, do not pool), and when it is past what a float holds.
     """
     rows = list(rows)
     ids: dict[str, list[int]] = {}
@@ -121,8 +156,8 @@ def check_log(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     harnesses: dict[tuple[str | None, str], dict[str | None, list[int]]] = {}
     sides: dict[tuple[str | None, str, str], list[int]] = {}
     tasks: dict[tuple[str | None, str], dict[Any, list[int]]] = {}
-    for n, row in enumerate(rows, 1):
-        experiment, arm, pair = _text(row.get("experiment")), _text(row.get("arm")), _text(row.get("pair"))
+    for n, row in zip(range(1, len(rows) + 1) if places is None else places, rows, strict=True):
+        experiment, arm, pair = _text(row.get("experiment")), arm_of(row), _text(row.get("pair"))
         ids.setdefault(row_id(row), []).append(n)
         arms.setdefault((experiment, arm), []).append(row)
         if arm:

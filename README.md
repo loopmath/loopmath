@@ -146,7 +146,7 @@ The workflow builder is the one page that is served: `loopmath builder --type bu
 | Plan | `task-types`, `workflows` (list, show, validate, diff), `recommend`, `builder` |
 | Record | `run` (start, record, import, attempt, artifact, finish, sessions), `outcome`, `budget`, `config` (get, set, unset) |
 | Flows | `flow` (init, show, export, import, plan, next, record, score, status, check) |
-| Your own runner | `rows` (check) (experimental) |
+| Your own runner | `rows` (check, next) (experimental) |
 | Frontier | `frontier` (init, next, record, report) (experimental) |
 | Rubric scores | `eval` (scores, simulate, fit, judges, rubric check, value, steps, labels next) (experimental) |
 | Learn | `fit`, `onboard`, `share`, `prior` |
@@ -354,7 +354,7 @@ loopmath graph --workspace NAME --format html --out graph.html
 ## More
 
 - [OCP, the run format](spec/OCP.md): the normative note that goes with the [schemas](spec/), and the [versioning promise](spec/VERSIONING.md)
-- [Connecting your own agent runner](docs/integration.md): the row your runner writes for each finished run, `rows check`, and a worked example with made-up data
+- [Connecting your own agent runner](docs/integration.md): the row your runner writes for each finished run, `rows check`, the loop that asks `rows next` what to run, and a worked example with made-up data
 - [DSPy's GEPA and MIPROv2](docs/dspy.md): `loopmath.integrations.dspy`, the gate at their accept step
 - [Plugin eval results](docs/plugin-eval.md): `adapt plugin-eval`
 - [OpenEvolve and ShinkaEvolve runs](docs/adapters.md#openevolve-and-shinkaevolve): `adapt openevolve`, `adapt shinkaevolve` and `recommend --role`, which model to give an evolution loop's mutator

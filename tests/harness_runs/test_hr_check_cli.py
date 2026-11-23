@@ -82,6 +82,30 @@ def test_json_is_one_object_with_the_report(capsys, tmp_path):
                                                                                          ("cand", 1, 0, None)]
 
 
+def test_the_ends_of_the_float_range_keep_the_summary_and_standard_json(capsys, tmp_path):
+    """Scores near 1e200, costs of 1e308 and a spread no float holds: the summary is given, as standard JSON."""
+    def refuse(name):
+        raise AssertionError(f"not standard JSON: {name}")
+
+    path = _log(tmp_path, [_row("t1", "base", 1, outcome={"score": 1e200}, cost={"usd": 1e308}),
+                           _row("t1", "base", 2, outcome={"score": 2e200}, cost={"usd": 1e308}),
+                           _row("t1", "cand", 1, outcome={"score": 1.7e308}),
+                           _row("t1", "cand", 2, outcome={"score": -1.7e308}),
+                           _row("t2", "tiny", 1, outcome={"score": 1e-200}),
+                           _row("t2", "tiny", 2, outcome={"score": 2e-200})])
+    code, out, err = _run(capsys, "rows", "check", str(path), "--json")
+    assert (code, err) == (0, "")
+    base, cand, tiny = json.loads(out, parse_constant=refuse)["arms"]
+    assert base["mean_usd"] == 1e308 and base["spread"] == pytest.approx(1e200 * 0.5 ** 0.5)
+    assert (cand["spread"], cand["repeated_tasks"]) == (None, 1)
+    assert tiny["spread"] == pytest.approx(1e-200 * 0.5 ** 0.5, rel=1e-12, abs=0)
+    code, out, err = _run(capsys, "rows", "check", str(path))
+    assert (code, err) == (0, "") and len(out.splitlines()) == 4
+    assert "spread 7.07e+199 within 1 task scored twice or more" in out.splitlines()[1]
+    assert "no one spread within 1 task scored twice or more" in out.splitlines()[2]
+    assert "spread 7.07e-201 within 1 task scored twice or more" in out.splitlines()[3]
+
+
 def test_an_arm_with_two_digests_exits_1_and_names_the_rows(capsys, tmp_path):
     path = _log(tmp_path, [_row("t1", "base", 1, harness=_record(DIGEST_A)),
                            _row("t2", "base", 1, harness=_record(DIGEST_B))])
@@ -155,6 +179,6 @@ def test_help_says_experimental_as_the_gate_does(capsys):
 
 def test_the_readme_lists_the_command_as_experimental():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "| Your own runner | `rows` (check) (experimental) |" in text
+    assert "| Your own runner | `rows` (check, next) (experimental) |" in text
     listed = text.split("These are experimental: ", 1)[1].split(". ", 1)[0]
     assert "`rows`" in listed

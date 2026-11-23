@@ -400,11 +400,12 @@ def _arm_line(arm: dict[str, Any]) -> str:
     harness = arm["harness"] or ""
     if harness.startswith("sha256:"):
         harness = harness[:19]  # a digest by its first 12 hex digits, enough to tell two apart
+    spread = "no one spread" if arm["spread"] is None else f"spread {arm['spread']:.3g}"  # none: the scores do not pool
     parts = [_counted(arm["runs"], "run"), f"{arm['scored']} scored",
              f"{arm['failed']} failed" + (f" ({arm['failed_unscored']} unscored)" if arm["failed"] else ""),
              f"{arm['priced']} priced" + (f" (mean {fmt_usd(arm['mean_usd'])})" if arm["priced"] else ""),
-             "no task scored twice" if arm["spread"] is None else
-             f"spread {arm['spread']:.3g} within {_counted(arm['repeated_tasks'], 'task')} scored twice or more",
+             f"{spread} within {_counted(arm['repeated_tasks'], 'task')} scored twice or more"
+             if arm["repeated_tasks"] else "no task scored twice",
              f"harness {harness}" if harness else "no harness stated"]
     of = f" of experiment {arm['experiment']}" if arm["experiment"] else ""
     return f"{name}{of}: " + ", ".join(parts)

@@ -4,9 +4,10 @@ The cross-version proof (this tree against the previous release on a fresh store
 copy of a real store, every `recommend --json` and `posterior --json` leaf) is a release
 driver run outside the suite; its commands and results are in the report. The tests here
 hold the two properties that make that proof true by construction: nothing on the model path
-imports `loopmath.gate`, and `gate` never writes to a store. Two modules outside the gate import it,
-each by named lines inside functions. `loopmath.integrations.dspy` has two such lines, and nothing in
-the package imports an integration, so only a caller's own `import` reaches it.
+imports `loopmath.gate`, and `gate` never writes to a store. Three modules outside the gate import it,
+each by named lines inside functions. `loopmath.integrations.dspy` has two such lines and
+`loopmath.integrations.runner` one, and nothing in the package imports an integration, except the CLI
+registry's lazy handler string for `rows next`, so only that command or a caller's own `import` reaches one.
 `loopmath.harness.tune.engine` has one, for its `gate` delivery rule. Nothing outside `harness/tune/`
 imports the tune package, except the CLI registry's lazy handler strings, so only the `harness`
 command or a caller's own `import` reaches it.
@@ -49,6 +50,7 @@ IMPORTS_AN_INTEGRATION = re.compile(
 INTEGRATION_IMPORTS = {
     ("integrations/dspy.py", "from loopmath.gate import GatePolicy"),
     ("integrations/dspy.py", "from loopmath.gate import decide as gate_decide"),
+    ("integrations/runner.py", "from ..gate import GatePolicy, decide"),
 }
 
 # The tune engine's `gate` delivery rule calls the gate from inside `gate_decide`. The tune package is reached
@@ -149,6 +151,10 @@ def test_nothing_in_the_package_imports_an_integration():
         if rel.startswith("integrations/"):
             continue
         for line in p.read_text(encoding="utf-8").splitlines():
+            # The registry names the `rows next` handler as a lazy string only.
+            if (rel == "cli_registry.py"
+                    and line.strip() == 'q.set_defaults(func=_lazy("loopmath.integrations.runner:rows_next"))'):
+                continue
             if IMPORTS_AN_INTEGRATION.search(line):
                 offenders.append(f"{rel}: {line.strip()}")
     assert offenders == []

@@ -3,10 +3,11 @@
 You have a system that runs agents on tasks. It takes a task and a config, works for a while, and ends with a
 result and a bill. This guide calls it your runner. To let loopmath read its runs, your runner writes one line
 per finished run into a file, the run log. `loopmath rows check` says whether the log is one a decision can
-rest on, and `loopmath gate` and the store read the same file.
+rest on, `loopmath rows next` tells your loop which runs to launch next, and `loopmath gate` and the store read
+the same file.
 
 Nothing here depends on a framework. The line is the row of [spec/harness-runs.md](../spec/harness-runs.md), as
-it ships. `rows check` is experimental, as the gate is: its output may change.
+it ships. `rows check` and `rows next` are experimental, as the gate is: their output may change.
 
 1. [The short version](#the-short-version)
 2. [The example, start to end](#the-example-start-to-end)
@@ -16,7 +17,10 @@ it ships. `rows check` is experimental, as the gate is: its output may change.
 6. [What your runner must provide](#what-your-runner-must-provide)
 7. [Three questions to settle first](#three-questions-to-settle-first)
 8. [What `rows check` refuses, and the fix](#what-rows-check-refuses-and-the-fix)
-9. [Where the rows go next](#where-the-rows-go-next)
+9. [The loop: what to run next](#the-loop-what-to-run-next)
+10. [Judges](#judges)
+11. [Before you read a gain](#before-you-read-a-gain)
+12. [Where the rows go next](#where-the-rows-go-next)
 
 ## The short version
 
@@ -25,6 +29,8 @@ it ships. `rows check` is experimental, as the gate is: its output may change.
 2. Append one row per run to `runs.jsonl`, once, when the run has ended.
 3. Run `loopmath rows check runs.jsonl` and fix what it names.
 4. Give the file to a reader, for example `loopmath gate --runs runs.jsonl --base arm:base --cand arm:cand`.
+5. To let loopmath plan a comparison, ask `loopmath rows next` before each batch of runs, as
+   [`loop.py`](examples/integration/loop.py) does in about 20 lines.
 
 ## The example, start to end
 
@@ -35,6 +41,7 @@ a model or costs money.
 |---|---|
 | `runner.py` | A made-up runner that stands in for yours. It writes one result file per run, in its own words (`job`, `state`, `spend`). Its scores, costs and failures come from a fixed seed. |
 | `adapter.py` | The adapter: a result file in, a row out. |
+| `loop.py` | The loop: it asks what to run next, launches the runs and logs them ([below](#the-loop-what-to-run-next)). |
 | `tasks.jsonl` | Four made-up tasks. |
 | `runs.jsonl` | The run log the commands below write: 16 rows. |
 
@@ -50,22 +57,23 @@ loopmath rows check out/runs.jsonl
 <!-- output -->
 ```text
 out/runs.jsonl: 16 rows, no problem
-  arm base of experiment example-1: 8 runs, 7 scored, 2 failed (1 unscored), 6 priced (mean $0.12), spread 0.247 within 3 tasks scored twice or more, harness sha256:bf6ff3c2c15d
-  arm cand of experiment example-1: 8 runs, 7 scored, 0 failed, 8 priced (mean $0.14), spread 0.0388 within 3 tasks scored twice or more, harness sha256:5102de44bab6
+  arm cand of experiment example-1: 8 runs, 7 scored, 0 failed, 7 priced (mean $0.13), spread 0.0147 within 3 tasks scored twice or more, harness sha256:5102de44bab6
+  arm base of experiment example-1: 8 runs, 7 scored, 2 failed (1 unscored), 7 priced (mean $0.12), spread 0.188 within 3 tasks scored twice or more, harness sha256:bf6ff3c2c15d
 ```
 
 `out/runs.jsonl` is then the same file as `runs.jsonl`, byte for byte. Running the adapter again adds nothing: a
 run that is already in the log is skipped.
 
 The check exits 0 when the log has no problem and 1 when it has one. Below the first line there is one line
-per arm. Read it before any comparison:
+per arm, in the order the arms first appear in the log. Read it before any comparison. The figures here are the
+base's:
 
 | Figure | What it tells you |
 |---|---|
 | `8 runs, 7 scored` | A run without a score cannot be compared. Here one base run crashed, and one judge gave no score to one candidate run. |
 | `2 failed (1 unscored)` | Failed runs, and those of them left without a score. An unscored failure should be an outage ([rule 6](#seven-rules)). An arm that leaves the failures its config caused unscored looks better than it is. |
-| `6 priced (mean $0.12)` | Runs with a complete dollar total, and their mean. When this is below the runs, the gate decides on the outcomes alone and says so. |
-| `spread 0.247 within 3 tasks scored twice or more` | How far the score moves between repeats of one task (the standard deviation within tasks). When it is large beside the gain you hope for, plan more repeats. |
+| `7 priced (mean $0.12)` | Runs with a complete dollar total, and their mean. When this is below the runs, the gate decides on the outcomes alone and says so. |
+| `spread 0.188 within 3 tasks scored twice or more` | How far the score moves between repeats of one task (the standard deviation within tasks). When it is large beside the gain you hope for, plan more repeats. When an arm's rows hold more than one kind of score, the line says `no one spread`: they do not pool. |
 | `harness sha256:bf6ff3c2c15d` | The start of the arm's one config digest ([rule 5](#seven-rules)). |
 
 `loopmath rows check out/runs.jsonl --json` prints the same as one object, `loopmath.rows.check/1`, with `file`,
@@ -84,7 +92,7 @@ One row of the example, as the adapter wrote it:
 ```json
 {"schema": "loopmath.harness-runs/0.1",
  "task_id": "invoice-match",
- "id": "invoice-match.cand.1",
+ "id": "run-0007c6a1f6bda06d",
  "experiment": "example-1",
  "arm": "cand",
  "pair": "invoice-match#1",
@@ -94,12 +102,12 @@ One row of the example, as the adapter wrote it:
              "source": "example-runner", "factors": []},
  "agent": "example-runner",
  "model": "example-model-1",
- "outcome": {"name": "judge", "score": 0.595, "judge": "mean of judge_a and judge_b", "scale": "fraction",
-             "scores": {"judge_a": 0.61, "judge_b": 0.58}},
- "cost": {"usd": 0.1378},
- "started_at": "2026-01-15T09:17:30+00:00",
- "ended_at": "2026-01-15T09:22:15+00:00",
- "tool": {"name": "example-runner", "run_id": "invoice-match.cand.1"},
+ "outcome": {"name": "judge", "score": 0.86, "judge": "mean of judge_a and judge_b", "scale": "fraction",
+             "scores": {"judge_a": 0.84, "judge_b": 0.88}},
+ "cost": {"usd": 0.1236},
+ "started_at": "2026-01-15T16:36:50+00:00",
+ "ended_at": "2026-01-15T16:41:20+00:00",
+ "tool": {"name": "example-runner", "run_id": "run-0007c6a1f6bda06d"},
  "ext": {"org.example.runner": {"state": "finished", "judges_usd": 0.02}}}
 ```
 
@@ -108,7 +116,7 @@ The format requires only `schema` and `task_id`. A comparison needs more:
 | Field | What to put in it |
 |---|---|
 | `task_id` | Your id of the task. It must be fixed: the same id is the same task next month. |
-| `id` | Your run id: one per run, the same across pauses and resumes. |
+| `id` | Your run id: one per run, the same across pauses and resumes, and never used again by another batch. |
 | `experiment` | The comparison these runs belong to. A stable name, never a path. |
 | `arm` | The name of the config the run used, for example `base` or `cand`. |
 | `pair` | Which repeat of the task this is: `<task_id>#<j>`. The base run and the candidate run with one key are compared with each other. |
@@ -134,13 +142,14 @@ The format cannot tell a careful log from a careless one. These rules can. Each 
    inside it. Its row is written once, when the run has ended. A row written at each pause counts one run
    several times.
 2. **Dollars are a complete total or null.** When part of the spend is unknown, write
-   `{"complete": false, "partial_usd": 0.0869}` with the known part, and no `usd`. Never write 0 for unknown:
+   `{"complete": false, "partial_usd": 0.1288}` with the known part, and no `usd`. Never write 0 for unknown:
    a run that looks free makes its arm look cheap.
 3. **Test equipment is not the run's cost.** A simulated user and the judges exist only because this is a
    test. Their dollars go in `ext`, so `cost` is what the run would cost in production.
 4. **The outcome is one score or one verdict.** Each judge's score sits beside it in `outcome.scores`. There is
-   no score until every judge has scored: `score` is null, and the scores that exist stay in `scores`. A mean
-   over the judges that happened to answer is a different measure on each run.
+   no score until every judge has scored: `score` is null, and the scores that exist stay in `scores`. A judge
+   that sent nothing counts as one that gave no score. A mean over the judges that happened to answer is a
+   different measure on each run.
 5. **An arm names one config.** `harness.digest` covers everything that changes what a run does: models,
    prompts, tool lists, the flow, the build revision. An arm never changes digest. A changed config is a new
    arm.
@@ -160,10 +169,10 @@ The example holds one run of each kind an adapter must get right:
 
 | Run | What happened | The row |
 |---|---|---|
-| `refund-policy.base.1` | The runner crashed: an outage. | `status` `failed`, `outcome` null, and the cost is partial. |
-| `ledger-reconcile.base.2` | The config used up its turns. | `status` `failed`, score 0 from both judges, and the cost is complete. |
-| `ledger-reconcile.base.1` | A usage record was lost on the way. | The score stands. The cost is `{"complete": false, "partial_usd": 0.1274}`. |
-| `payroll-audit.cand.1` | One judge gave no score. | `score` null, with `scores` `{"judge_a": 0.85, "judge_b": null}`. |
+| `base` on `ledger-reconcile#1` | The runner crashed: an outage. | `status` `failed`, `outcome` null, and the cost is partial. |
+| `base` on `payroll-audit#1` | The config used up its turns. | `status` `failed`, score 0 from both judges, and the cost is complete. |
+| `cand` on `refund-policy#1` | A usage record was lost on the way. | The score stands. The cost is `{"complete": false, "partial_usd": 0.1196}`. |
+| `cand` on `refund-policy#2` | One judge gave no score. | `score` null, with `scores` `{"judge_a": 0.67, "judge_b": null}`. |
 
 ## Two ways to make a row
 
@@ -212,8 +221,10 @@ def run_and_log(my_runner, task_id, config, pair, log="runs.jsonl"):
 ## Three questions to settle first
 
 1. **Can one build be held for a whole comparison?** When the runner is redeployed between the base's runs and
-   the candidate's, the two arms differ by more than the change you are testing. Hold one build, and put the
-   build revision in the digest, so that a comparison across two builds is refused instead of read.
+   the candidate's, the two arms differ by more than the change you are testing. Holding one build for both
+   arms is yours to do: the two arms have two digests anyway, so no check can see that they also ran on two
+   builds. Put the build revision in the digest all the same. `rows check` then catches a build that changes
+   within an arm.
 2. **Do production runs use the same launch path?** When test runs are launched another way than production
    runs, with another entry point or other defaults, the comparison answers a question about the test path.
 3. **How many runs will the change serve?** Count the runs your runner does in the time you would keep the
@@ -223,8 +234,8 @@ def run_and_log(my_runner, task_id, config, pair, log="runs.jsonl"):
 ## What `rows check` refuses, and the fix
 
 First each line is read as a row. The first bad line is named with its line number and what is wrong, and
-nothing else is checked. Then the rows are checked together. A problem names its rows by their line in the
-log:
+nothing else is checked. Then the rows are checked together. A problem names its rows by their place among the
+log's rows, from 1. Blank lines are not counted, so in a file that has them a row's place is not its line number:
 
 | The problem ends with | Usual cause | Fix |
 |---|---|---|
@@ -239,8 +250,130 @@ For example, when one base run of the example is made on a build `r42` instead o
 <!-- stderr: a build that changed -->
 ```text
 error: out/runs.jsonl: 1 problem in 16 rows
-  arm 'base' of experiment 'example-1': 2 harness identities, 'sha256:bf6ff3c2c15d1867fe8c13d58171d6fd407d7c30d2edf4a5694b1b1cddf6af0c' (rows 1, 2, 5, 6, 9 and 2 more), 'sha256:f26366fdf98a02fea60b2c20e958fb09c52912f44aae6f56638af13a1cedf20d' (row 10); an arm is one config and keeps one harness
+  arm 'base' of experiment 'example-1': 2 harness identities, 'sha256:bf6ff3c2c15d1867fe8c13d58171d6fd407d7c30d2edf4a5694b1b1cddf6af0c' (rows 7, 8, 9, 10, 11 and 2 more), 'sha256:f26366fdf98a02fea60b2c20e958fb09c52912f44aae6f56638af13a1cedf20d' (row 15); an arm is one config and keeps one harness
 ```
+
+## The loop: what to run next
+
+`rows check` reads a log that is already there. `loopmath rows next` plans one. You name two arms and your
+tasks, and it says which runs to launch now, or that the comparison is over. Your loop is four steps: ask,
+launch each run the answer lists, append a row for each, ask again. In Python:
+
+```python
+from loopmath import harness_runs
+from loopmath.integrations.runner import ask
+
+while True:
+    answer = ask(harness_runs.read(log), tasks, "base", "cand", veto=("judge_a", "judge_b"))
+    if answer["action"] != "run":                # adopt, reject or hold: the comparison is over
+        break
+    for run in answer["runs"]:                   # each {"task_id": ..., "arm": ..., "pair": ...}
+        result = launch(run["task_id"], run["arm"])                  # your runner: it returns when the run ends
+        harness_runs.append(log, to_row(result, pair=run["pair"]))   # your adapter, with the pair key as given
+```
+
+[`loop.py`](examples/integration/loop.py) is this loop round the made-up runner. It starts from an empty log:
+
+```sh
+python loop.py tasks.jsonl out/loop-results out/loop.jsonl
+```
+
+<!-- output -->
+```text
+run: base on ledger-reconcile#1, cand on ledger-reconcile#1
+run: base on invoice-match#1, cand on invoice-match#1
+run: base on refund-policy#1, cand on refund-policy#1, base on payroll-audit#1, cand on payroll-audit#1
+run: base on ledger-reconcile#2, cand on ledger-reconcile#2, base on invoice-match#2, cand on invoice-match#2, base on refund-policy#2, cand on refund-policy#2, base on payroll-audit#2, cand on payroll-audit#2
+adopt, after 8 pairs
+```
+
+It asked for one pair, one more, two more and then four more. Those are the gate's looks, at 1, 2, 4 and 8
+pairs: between two looks nothing is decided, so the runs up to the next look come as one batch. The same
+question from the command line, on the log the loop left:
+
+```sh
+loopmath rows next out/loop.jsonl --base base --cand cand --tasks tasks.jsonl --veto judge_a --veto judge_b
+```
+
+<!-- output -->
+```text
+rows next: adopt cand
+pairs: 8 planned, 8 complete, 8 scored on both sides
+why: adopt: gain +0.199, 95% band +0.138 to +0.256 above the floor +0.000, P(better) 1.000 at least 0.99671, after 8 pairs
+  threshold: P(better) 0.99671, compare's, calibrated for looks up to 8 pairs (false adopts at most 0.025 on its null families)
+```
+
+| Action | What it means | What your loop does |
+|---|---|---|
+| `run` | The comparison needs more runs. `runs` lists them, each with its `task_id`, its `arm` and the `pair` key to write on its row. | Launch each, append its row, ask again. |
+| `adopt` | The candidate is better, by the gate's rule. | Stop, and switch to the candidate. |
+| `reject` | The candidate is not shown to be better within the planned pairs. | Stop, and keep the base. |
+| `hold` | Nothing is decided and no run is left to launch: the judges split ([below](#judges)), or every planned pair is run and none is scored. | Stop. A person looks. |
+
+A loop in another language needs only this command and its JSON. `--json` prints one object,
+`loopmath.rows.next/1`, with `action`, `runs`, `why`, `pairs`, `arms` (the summaries of `rows check`, over the
+comparison's rows), `gate` (the gate's whole answer, or null before the first scored pair) and `veto`:
+
+```sh
+loopmath rows next out/loop.jsonl --base base --cand cand --tasks tasks.jsonl --json
+```
+
+How it plans, and what follows from it:
+
+- **The plan is fixed by the tasks.** Pair `i`, from 0, is on task `i mod T` of your `T` tasks, and its key is
+  `<task_id>#<i // T + 1>`. So every task is run once before any is run twice, up to `--r-max` pairs (default
+  8). `--tasks` is a file of JSON lines, each a task id or an object with an `id`. Keep its order: it is the
+  plan's.
+- **The comparison's rows are those of the two arms on a planned key.** Every other row is left out: a third
+  arm's, another experiment's, a run off the plan. One log can hold everything your runner does. `--experiment NAME`
+  names the comparison's experiment. Without it the two arms' rows must all be in one, and that one is read.
+- **A stored row is never asked for again.** When the base already has rows on the planned keys, from an
+  earlier candidate in the same experiment, only the candidate's side is listed.
+- **Stopping and starting is safe.** The answer comes from the log alone, so the loop keeps no state. When a
+  run ends before its row is written, the next answer lists it once more. No pair gets a second row.
+- **An unscored pair is not run again.** It counts toward the cap, as in the gate. A config that often leaves
+  runs unscored reaches the cap with few scored pairs, and the answer is then `reject`, or `hold` when no pair
+  at all is scored.
+- **The decision is the gate's.** `rows next` adds no statistics. On the pairs with a row from both arms it asks
+  [the gate](#where-the-rows-go-next), under `--rule` (default `score:judge`), and passes its answer on.
+- **Exit codes.** 0 for every action. 1 when the file does not read, and when the comparison's own rows have a
+  problem, which is named as `rows check` names it. A file that does not exist is not read as an empty log:
+  start from an empty file.
+
+## Judges
+
+The gate decides on the score, so the score must be worth deciding on.
+
+- **Freeze the protocol before the first run.** The judges' prompts, their models, what they check and how
+  their scores combine are fixed before the comparison's first run and stay fixed until its last. A judge that
+  changes halfway makes the early pairs and the late pairs two measures. Name the protocol and its version in
+  `outcome.judge`.
+- **Score in code, from true or false statements.** Ask a judge for statements it can answer with true or
+  false ("the total equals the ledger's", "every refund names a policy clause"), and compute the score in
+  code, for example as the share that is true. A judge asked for a number from 1 to 10 uses the scale
+  differently from run to run.
+- **Use two judges from two model families, with `--veto`.** Write each judge's score in `outcome.scores` and
+  their mean as the `score` (rule 4). With `--veto judge_a --veto judge_b` the answer is `adopt` only when the
+  mean gains and neither judge's own mean gain is below 0. When they split, the answer is `hold`, `why` gives
+  each judge's gain, and a person reads some runs.
+- **Keep the first candidate in the base's model family.** A judge can favour writing from its own model
+  family. When a candidate swaps the model for one of a judge's family, some of the gain can be the judge's
+  taste. Start with changes that keep the family: a prompt, a tool, a flow. When you do test another family,
+  read each judge's gain on its own.
+
+## Before you read a gain
+
+- **Failures per arm.** `rows check` gives each arm's failed runs and the unscored among them, and so does `arms`
+  in the answer of `rows next`. Read them before any gain. A candidate that fails more often, and leaves those
+  failures unscored, is compared only on the runs it survived (rule 6).
+- **The base's spread, measured first.** Before the first candidate, run the base twice or more on each task
+  and read `spread` from `rows check`. It is the noise a gain must stand out from: with a spread of 0.05 a gain
+  of 0.2 shows in a few pairs, and a gain of 0.02 needs many. Those runs are not lost, since stored base rows
+  on the planned keys are reused.
+- **Both arms of a pair close in time.** Models, tools and the data behind a task drift. Run the two sides of
+  a pair together or one after the other, as the loop does. A base row from last month paired with a candidate
+  row from today also compares last month with today, so reuse stored base rows only while they are recent
+  and from the same build.
 
 ## Where the rows go next
 
@@ -254,7 +387,8 @@ loopmath gate --runs out/runs.jsonl --base arm:base --cand arm:cand --rule score
 On the example the first command prints `gate: reject the candidate, keep the base`. A pair needs a score on
 both sides, so the crash and the missing judge each cost one, and the 6 pairs left do not decide it. It also
 says `2 of 16 runs have no dollar cost, so the gate decides on the outcomes alone`: rule 2 at work. The second
-command compares on one judge's score, read from `outcome.scores`. That judge scored 7 pairs.
+command compares on one judge's score, read from `outcome.scores`. That judge scored 7 pairs. The gate reads a
+batch that is already run. [`rows next`](#the-loop-what-to-run-next) asks it before each batch instead.
 
 **The store** keeps the runs for `loopmath recommend`, `fit` and `report`:
 

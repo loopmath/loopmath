@@ -843,11 +843,12 @@ def _add_gate_winner(gate: argparse.ArgumentParser) -> None:
 
 
 def _add_rows(sub) -> None:
-    p = sub.add_parser("rows", help="experimental: check the run log your own runner writes",
+    p = sub.add_parser("rows", help="experimental: check the run log your own runner writes, and ask what to run "
+                                    "next",
                        description="Experimental: work on a run log, a file of loopmath.harness-runs/0.1 rows "
                                    "(spec/harness-runs.md) that your own runner's adapter writes, one row per "
                                    "finished run (docs/integration.md).")
-    rs = p.add_subparsers(dest="rows_command", required=True, metavar="{check}")
+    rs = p.add_subparsers(dest="rows_command", required=True, metavar="{check,next}")
     q = rs.add_parser("check", help="is the log valid, and what is in it: each arm's runs, scores and cost",
                       description="Experimental: read every row of FILE, refusing the file at its first bad line, "
                                   "then check what the rows must meet together: one row per run, one harness per "
@@ -857,6 +858,39 @@ def _add_rows(sub) -> None:
     q.add_argument("file", metavar="FILE", help="the rows file, one loopmath.harness-runs/0.1 row per line")
     q.add_argument("--json", action="store_true", help="print one JSON object on stdout (loopmath.rows.check/1)")
     q.set_defaults(func=_lazy("loopmath.harness_runs.commands:rows_check"))
+    q = rs.add_parser("next", help="what to run next in a comparison of two arms: the runs to launch, or adopt, "
+                                   "reject or hold",
+                      description="Experimental: for your runner's own loop. From the rows of FILE, what to do next "
+                                  "in the comparison of the arms --base and --cand on the tasks of --tasks: run "
+                                  "(with the runs to launch, each a task, an arm and a pair key to write on its "
+                                  "row), adopt the candidate, reject it and keep the base, or hold (nothing is "
+                                  "decided and no run is left: a person looks). Planned pair i, from 0, is on task "
+                                  "i mod T of the T tasks, with the key <task_id>#<i // T + 1>, up to --r-max "
+                                  "pairs. Rows off the plan, and rows of a third arm or of another experiment, "
+                                  "are left out. A stored row is never asked for again, so the loop can stop and "
+                                  "start at any point. The decision is the gate's (loopmath gate), on the pairs "
+                                  "with a row from both arms. Exit 0 for every action; exit 1 for a file that does "
+                                  "not read, and for rows the comparison cannot be planned on, which are named.")
+    q.add_argument("file", metavar="FILE", help="the rows file, one loopmath.harness-runs/0.1 row per line; an "
+                                                "empty file is a comparison with no run yet")
+    q.add_argument("--base", required=True, metavar="ARM", help="the base arm, as the rows' arm names it")
+    q.add_argument("--cand", required=True, metavar="ARM", help="the candidate arm")
+    q.add_argument("--tasks", required=True, metavar="FILE",
+                   help="the tasks, in the order the plan runs them: JSON lines, each a task id or an object with "
+                        "an id")
+    q.add_argument("--rule", default="score:judge", metavar="R",
+                   help="what counts as better, as in loopmath gate: score:NAME (higher is better), "
+                        "score:NAME:lower, or an acceptance rule such as accept (default score:judge)")
+    q.add_argument("--r-max", type=int, default=8, metavar="N", help="most pairs, 2 or more (default 8)")
+    q.add_argument("--experiment", default=None, metavar="NAME",
+                   help="the comparison's experiment, as the rows name it; needed when the two arms have rows in "
+                        "more than one")
+    q.add_argument("--veto", action="append", default=None, metavar="NAME",
+                   help="a score in the rows' outcome.scores (one judge's, say) that must not lose: on an adopt the "
+                        "gate is asked again under score:NAME, and a gain that is missing or below 0 turns the "
+                        "adopt into a hold; repeat for each")
+    q.add_argument("--json", action="store_true", help="print one JSON object on stdout (loopmath.rows.next/1)")
+    q.set_defaults(func=_lazy("loopmath.integrations.runner:rows_next"))
 
 
 def _add_tasks(sub) -> None:

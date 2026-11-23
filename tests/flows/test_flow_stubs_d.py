@@ -45,7 +45,8 @@ EVAL = ((",harness,flow}", ",harness,flow,eval}"), (", harness, flow\n", ", harn
 # `loopmath rows` came after `eval`: it joins the lists after `gate`, which moves `flow` to the wrapped list's last
 # line, and its help entry precedes tasks's.
 TASKS_ENTRY = "    tasks               experimental: score a candidate on fewer tasks: the\n"
-ROWS_ENTRY = "    rows                experimental: check the run log your own runner writes\n"
+ROWS_ENTRY = ("    rows                experimental: check the run log your own runner\n"
+              "                        writes, and ask what to run next\n")
 ROWS = ((", gate, tasks, harness, flow,\n  eval\n", ", gate, rows, tasks, harness,\n  flow, eval\n"),
         (", gate, tasks", ", gate, rows, tasks"), (",gate,tasks,", ",gate,rows,tasks,"),
         ("'gate', 'tasks'", "'gate', 'rows', 'tasks'"), (TASKS_ENTRY, ROWS_ENTRY + TASKS_ENTRY))

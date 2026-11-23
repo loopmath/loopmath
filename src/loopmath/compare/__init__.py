@@ -635,15 +635,15 @@ def _tokens(v: Any) -> int | None:
 
 
 def _row_score(out: dict, name: str) -> tuple[float | None, str | None]:
-    """(the score NAME from a row's outcome, its direction): `scores[NAME]` (no direction), else `score` when
-    the outcome's `name` (default `judge`) is NAME, with its `better` (default higher). `_one_direction`
-    refuses a direction that disagrees with the rule's, never flipping it."""
+    """(the score NAME from a row's outcome, its direction): `score` when the outcome's `name` (default `judge`)
+    is NAME, with its `better` (default higher), else `scores[NAME]`, which states no direction. A row may
+    repeat its own score in `scores`, with the same value (`check_row`); the outcome's own is the one read, so
+    the repeat never drops its direction. `_one_direction` refuses a direction that disagrees with the rule's,
+    never flipping it."""
+    if "score" in out and (out.get("name") or "judge") == name:
+        return _number(out.get("score")), _way(out.get("better") or "higher", name)
     scores = out.get("scores") if isinstance(out.get("scores"), dict) else {}
-    if name in scores:
-        return _number(scores[name]), None
-    if "score" not in out or (out.get("name") or "judge") != name:
-        return None, None
-    return _number(out.get("score")), _way(out.get("better") or "higher", name)
+    return _number(scores.get(name)), None
 
 
 def _observe_harness_runs(rec: dict, rule: Any) -> Observation:

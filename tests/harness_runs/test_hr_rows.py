@@ -192,6 +192,47 @@ def test_named_scores_beside_a_verdict_are_an_unknown_member():
     assert HR.check_row(row) == [] and not _schema_problems(row)
 
 
+def _latency_log(tmp_path: Path, repeat: bool) -> Path:
+    """Eight pairs at equal cost, the candidate slower: latency 1 for the base and 9 for the candidate, lower
+    being better. With `repeat` each row also gives its own score under `scores`."""
+    path = tmp_path / f"latency-{repeat}.jsonl"
+    for n in range(1, 9):
+        for arm, value in (("base", 1), ("cand", 9)):
+            outcome = {"name": "latency", "score": value, "better": "lower"}
+            HR.append(path, HR.row(f"t{n}", arm=arm, pair=f"t{n}#1", cost={"usd": 1.0},
+                                   outcome={**outcome, "scores": {"latency": value}} if repeat else outcome))
+    return path
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["score-alone", "score-repeated-in-scores"])
+def test_repeating_the_score_in_scores_keeps_its_direction(tmp_path, capsys, repeat):
+    """A row that repeats its own score under `scores` is read as the row without the repeat: the rule that
+    takes the wrong direction is refused, never read as a gain, and the right one rejects the slower arm."""
+    from loopmath.cli import main
+    from loopmath.compare import _row_score
+
+    path = _latency_log(tmp_path, repeat)
+    arms = ["gate", "--runs", str(path), "--base", "arm:base", "--cand", "arm:cand"]
+    capsys.readouterr()
+    assert main([*arms, "--rule", "score:latency"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "use the rule score:latency:lower" in err
+    assert main([*arms, "--rule", "score:latency:lower"]) == 0
+    out, err = capsys.readouterr()
+    assert out.splitlines()[0] == "gate: reject the candidate, keep the base"
+    for row in HR.read(path):
+        assert _row_score(row["outcome"], "latency") == (float(row["outcome"]["score"]), "lower")
+
+
+def test_a_named_score_that_is_not_the_outcomes_own_takes_the_rules_direction():
+    from loopmath.compare import _row_score
+
+    out = {"name": "latency", "score": 3, "better": "lower", "scores": {"latency": 3, "judge_a": 0.5, "judge_b": None}}
+    assert _row_score(out, "judge_a") == (0.5, None) and _row_score(out, "judge_b") == (None, None)
+    assert _row_score(out, "judge_c") == (None, None)
+    assert _row_score({"accepted": True, "scores": {"judge_a": 0.5}}, "judge_a") == (0.5, None)
+
+
 def test_unknown_fields_are_kept_not_refused():
     row = _good(stage_notes="kept", ext={"x.y": {"z": 1}})
     assert HR.check_row(row) == []

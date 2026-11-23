@@ -64,7 +64,7 @@ Exactly one of these shapes, or null. A row with `flow` may add `judges` to a sc
   - `score` is required as a key. **null means the judge ran but gave no score.** It is never 0, and it imports as a declared signal with value null.
   - `name` defaults to `judge`, `scale` to `linear` and `better` to `higher`. Name the `judge`: the model or program that scored.
   - A `fraction` score lies in [0, 1]; a reader refuses one outside it.
-  - `scores` (optional) holds named scores beside the score: `{"<name>": <number or null>, ...}`, for example each judge's score beside their mean. null means that scorer gave no score. A named score has no `scale` or `better` of its own: it is read as linear, and the rule gives the direction. The map need not repeat the outcome's own `name`; when it does, the value equals `score`, and a reader refuses a row where the two differ, at `outcome.scores.<name>`.
+  - `scores` (optional) holds named scores beside the score: `{"<name>": <number or null>, ...}`, for example each judge's score beside their mean. null means that scorer gave no score. A named score has no `scale` or `better` of its own: it is read as linear, and the rule gives the direction. The map need not repeat the outcome's own `name`; when it does, the value equals `score`, and a reader refuses a row where the two differ, at `outcome.scores.<name>`. A name that a rule is to address has no colon in it: the rule `score:<name>` ends the name at the next colon.
   - Other members (`n_passed`, `n_criteria`, `all_pass`) are kept in the signal's ext.
 - **A verdict:** `{"accepted": true | false, "by": "<who decided>", "observed_at": "<RFC 3339>"}`.
 - **Judges' scores** (a row with `flow`, section 10): `{"judges": [{"id": "<a judge of the flow>", "score": <number or null>, "observed_at": "<RFC 3339>"}, ...], "observed_at": "<RFC 3339>"}`, one item per score. Each item needs `id` and `score`; its other members are kept in its signal's ext.
@@ -74,7 +74,7 @@ Exactly one of these shapes, or null. A row with `flow` may add `judges` to a sc
 
 In the store a score is an OCP score signal named `name`, with `source {kind: "judge", ref: <judge>}` and tier `reported`; compare reads it with the rule `score:<name>` (`score:<name>:lower` when lower is better). A verdict is the signal `accepted` with value `accept` or `reject`, under an acceptance rule that requires it. `--accept-at X` turns a score into an acceptance rule: accepted when the score reaches X.
 
-The named scores are read from the rows file: `loopmath gate --runs FILE --rule score:<name>` compares one of them (`score:<name>:lower` when lower is better). On import the `scores` map is kept in the score signal's ext, not as signals of its own, so a rule that names one finds no score in the store's runs.
+The named scores are read from the rows file: `loopmath gate --runs FILE --rule score:<name>` compares one of them (`score:<name>:lower` when lower is better). Under the outcome's own `name` the rule reads `score`, with its `better`, whether or not `scores` repeats it, so a rule whose direction disagrees with `better` is refused either way. On import the `scores` map is kept in the score signal's ext, not as signals of its own, so a rule that names one finds no score in the store's runs.
 
 ## 4. `cost`
 
@@ -111,7 +111,7 @@ harness_runs.append(path, row)               # one line, one checked os.write on
 with harness_runs.locked(path) as log:       # the file's exclusive flock; other appends wait until the block ends
     log.read(); log.append(row)              # appends in the block (and append(path, row) in this thread) reuse it
 harness_runs.read(path)                      # every row, checked; ValueError("<path>:<line>: ...")
-harness_runs.check_log(rows)                 # what rows must meet together, and each arm's summary (below)
+harness_runs.check_log(rows, places=None)    # what rows must meet together, and each arm's summary (below)
 harness_runs.rollout_cost(paths, kind, *, model=None)
 harness_runs.rollout_usage(paths, kind)
 harness_runs.to_ocp(row, *, base_dir=None, accept_at=None, observed_default=None, task_type=None, repo=None,
@@ -121,14 +121,16 @@ harness_runs.run_id_for(row)               # the run id to_ocp gives the row
 harness_runs.flow_row_findings(row, flow)  # stage check ids the flow's arm lacks, one line each (section 10)
 ```
 
-`check_log(rows)` gives `{"rows": N, "problems": [...], "arms": [...]}`, and `loopmath rows check FILE` (experimental) prints it for a file. `check_row` sees one row; these four rules need the others. Each problem is a sentence naming its rows by their place in the log, from 1:
+`check_log(rows)` gives `{"rows": N, "problems": [...], "arms": [...]}`, and `loopmath rows check FILE` (experimental) prints it for a file. `check_row` sees one row; these four rules need the others. Each problem is a sentence naming its rows by their place in the log, from 1 (a blank line is no row, so a place is not always a line number). When `rows` is a selection from a longer log, `places` gives each row's place in that log, and the problems use those.
 
 - two rows with one row id: a run is written once, as one row;
 - an arm of one experiment with two harness identities (a record's `digest`, else the string), or with one on only some of its rows;
 - two rows of one arm on one `(experiment, pair)`;
 - one pair key on two tasks.
 
-`arms` has one summary per experiment and arm, in the order they first appear (rows without an arm are the arm null):
+A row's arm is its `arm`. A row with `flow` has its flow's arm (section 10): `flow.arm`, else its `arm`, else `base`. So the rules and the summaries above and below group such a row with its flow's arm.
+
+`arms` has one summary per experiment and arm, in the order they first appear (rows without an arm, and without a flow, are the arm null):
 
 | member | meaning |
 |---|---|
@@ -138,7 +140,10 @@ harness_runs.flow_row_findings(row, flow)  # stage check ids the flow's arm lack
 | `failed_unscored` | Failed rows with no score, as an outage leaves them. A failure the configuration caused has a score. |
 | `priced`, `mean_usd` | Rows whose `cost.usd` is a complete total, and its mean over them (null when there is none). An unknown cost is never 0. A row with `stages` has no top-level cost and is not counted here. |
 | `harness` | The arm's harness identity, or null when its rows state none or differ. |
-| `spread`, `repeated_tasks` | The score's standard deviation within tasks, pooled over the tasks scored twice or more, and how many those are. Null when no task was scored twice. A verdict counts as 1 or 0. |
+| `repeated_tasks` | The tasks scored twice or more on one measure. A measure is the verdict, or the score of one `name`: a verdict and a score, or two scores of two names, are never one measure, whatever they are called. |
+| `spread` | The score's standard deviation within those tasks, pooled. A verdict counts as 1 or 0. Null when no task was scored twice, when the arm's scores are not all one measure (they do not pool), and when the value is past what a float holds. |
+
+`loopmath rows next FILE --base A --cand B --tasks T` (experimental) plans one comparison of two arms over such a file: which runs to launch next, or adopt, reject or hold. It is `loopmath.integrations.runner.ask(rows, tasks, base, cand)` in Python, and [docs/integration.md](../docs/integration.md#the-loop-what-to-run-next) describes its answer.
 
 ## 6. Import
 
@@ -180,6 +185,7 @@ Each file in [`examples/harness-runs/`](examples/harness-runs/) imports with `lo
 
 - A reader refuses any `schema` other than `loopmath.harness-runs/0.1`, by name.
 - Changes inside 0.1 are additive only: a new optional field or a new value. Readers keep unknown fields.
+- One exception: `outcome.scores` beside a `score`. Readers once kept anything there as an unknown member. It is now the map of section 3, and a row with any other value there (a list, or a map with a value that is no number or null) is refused. A producer that kept other data under that name keeps it under `ext` instead, where readers leave it alone.
 
 ## 9. Stages
 

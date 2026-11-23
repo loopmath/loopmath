@@ -16,18 +16,19 @@ from pathlib import Path
 from loopmath import harness_runs
 
 NS = "org.example.runner"  # your own reverse-domain name: where fields loopmath does not read are kept
+JUDGES = ("judge_a", "judge_b")  # the judges every scored run needs
 
 
 def to_row(result: dict) -> dict:
     config, state, spend = result["config"], result["state"], result["spend"]
-    judges = dict(result["judges"])
-    if state == "out_of_turns":  # rule 6: a failure the config caused scores the floor from every judge
-        judges = {"judge_a": 0.0, "judge_b": 0.0}
+    # rule 6: a failure the config caused scores the floor from every judge
+    judges = dict.fromkeys(JUDGES, 0.0) if state == "out_of_turns" else result["judges"]
     outcome = None  # rule 6: an outage stays unscored
     if judges:  # rule 4: one score, each judge's beside it, and no score until every judge has scored
-        scored = None not in judges.values()
-        outcome = {"name": "judge", "score": round(sum(judges.values()) / len(judges), 4) if scored else None,
-                   "judge": "mean of judge_a and judge_b", "scale": "fraction", "scores": judges}
+        scores = {judge: judges.get(judge) for judge in JUDGES}  # a judge that sent nothing gave no score
+        scored = None not in scores.values()
+        outcome = {"name": "judge", "score": round(sum(scores.values()) / len(JUDGES), 4) if scored else None,
+                   "judge": "mean of judge_a and judge_b", "scale": "fraction", "scores": scores}
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode("utf-8")).hexdigest()  # rule 5: all of it
     return harness_runs.row(
         result["job"], id=result["run"], experiment=result["batch"], arm=config["name"],
@@ -42,11 +43,12 @@ def to_row(result: dict) -> dict:
 
 def main(results: str, log: str) -> None:
     with harness_runs.locked(log) as rows:  # rule 1: a run is one row, written once
-        seen = {row["id"] for row in rows.read()}
+        seen = {harness_runs.row_id(row) for row in rows.read()}
         for path in sorted(Path(results).glob("*.json")):
-            result = json.loads(path.read_text(encoding="utf-8"))
-            if result["run"] not in seen:
-                rows.append(to_row(result))
+            row = to_row(json.loads(path.read_text(encoding="utf-8")))
+            if harness_runs.row_id(row) not in seen:
+                seen.add(harness_runs.row_id(row))
+                rows.append(row)
 
 
 if __name__ == "__main__":
