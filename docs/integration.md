@@ -374,8 +374,8 @@ and your loop stay as they are (in Python, `ask(..., margin=0.05)`). What differ
   final look: all `--r-max` pairs run, scored and priced. A final look that does not adopt rejects. This is the
   rule `loopmath flow check` decides with by default, and `rows next` adds no statistics here either.
 - **The dollars do not wait for the scores.** A candidate that clearly costs more is rejected while its scores
-  are still out. A cheaper one is not adopted on dollars: with no pair scored yet the loop asks for one more
-  pair at a time, and at the cap the answer is `hold`.
+  are still out. A cheaper one is not adopted on dollars: the loop goes on in its batches, and at the cap,
+  with no pair scored, the answer is `hold`.
 - **No adopt without dollars.** When a run of either arm has no complete cost, P(cheaper) is not known. The
   loop runs to the cap and the answer is `reject` ([rule 2](#seven-rules) at work). A row with `stages` is priced
   when every stage is. The same holds when every run is priced and `compare` states no cost range for the

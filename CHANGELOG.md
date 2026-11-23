@@ -19,6 +19,7 @@ Known limits:
 - **`rows next` plans one fixed order of pairs.** Every task once, then every task again, up to `--r-max` pairs. It does not choose tasks. It asks "is the candidate better", under the gate's rule, or with `--margin` "is it cheaper and no worse".
 - **`--margin` adopts only with a dollar cost on every run.** One run of either arm without a complete cost, and the answer at the cap is `reject`. So it is when every run is priced and `compare` states no cost range for the dollars, as for one free run among paid ones.
 - **`loopmath gate --runs` reads an outage as a rejection under a verdict rule.** A failed run with no `outcome.accepted` counts as rejected there. `rows next` leaves it unscored.
+- **A study imported before keeps the old cost.** `eval scores import` leaves the rows a study already has as they are, so a run imported earlier with an unpriced stage keeps the priced stages' sum as its `cost_usd`. To correct it, import the sources into a fresh directory.
 - **A stage with tokens and no dollars is priced at import only.** Read from the file, its row has no dollar cost.
 - **`rows next` reads a file that exists.** Start a comparison from an empty file.
 - **A score name with a colon cannot be named in a rule.** `score:<name>` ends the name at the next colon.

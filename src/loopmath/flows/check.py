@@ -514,8 +514,9 @@ def _compared(c: Any, look: str, kind: str, cost_cap: float | None, unpriced: bo
 
 def cost_range(c: Any) -> str | None:
     """Compare's reason when, every run priced, its cost model states no cost range (the answer is on the
-    outcomes alone), else None. Compare's own reason ends `NO_RANGE`, as its outcomes-alone line does not."""
-    if c is None or not c.outcomes_only:
+    outcomes alone), else None: a run with no dollars is a missing cost, not a missing range. Compare's own
+    reason ends `NO_RANGE`, as its outcomes-alone line does not."""
+    if c is None or not c.outcomes_only or any(c.counts["no_cost"].values()):
         return None
     return next((line for line in c.reasons if line.endswith(NO_RANGE)), "the cost model states no cost range")
 

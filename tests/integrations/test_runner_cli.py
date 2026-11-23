@@ -313,7 +313,7 @@ def test_a_margin_reads_the_dollars_while_every_score_is_still_out(capsys, files
     assert (answer["action"], answer["margin"]) == ("reject", {**answer["margin"], "p_cheaper": None,
                                                               "stop": "cost unknown"})
     code, out, err = _run(capsys, *write(cheap[:8]), "--margin", "0.05")
-    assert (code, err) == (0, "") and out.splitlines()[:3] == ["rows next: run 2 runs, for 1 more pair",
+    assert (code, err) == (0, "") and out.splitlines()[:3] == ["rows next: run 8 runs, for 4 more pairs",
                                                                "  task t1, arm base, pair t1#2",
                                                                "  task t1, arm cand, pair t1#2"]
     code, out, err = _run(capsys, *write(cheap), "--margin", "0.05")

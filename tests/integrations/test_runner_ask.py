@@ -520,12 +520,12 @@ def test_with_no_score_yet_a_run_with_no_dollars_rejects_at_the_cap_only():
                                   "cannot be shown cheaper: keep the base")
 
 
-def test_a_cheaper_candidate_with_no_score_yet_is_waited_for_one_pair_at_a_time():
-    """Cheap is not enough: with every score still out nothing adopts and nothing rejects. More pairs come one at a
-    time, as they do without a margin while no pair is scored, and the cap ends in a hold."""
-    for n in (0, 1, 2, 4, 7):
+def test_a_cheaper_candidate_with_no_score_yet_is_waited_for_in_the_gates_batches():
+    """Cheap is not enough: with every score still out nothing adopts and nothing rejects. More pairs come in the
+    batches a scored comparison gets, up to the gate's next look, and the cap ends in a hold."""
+    for n, batch in {0: 1, 1: 1, 2: 2, 3: 1, 4: 4, 7: 1}.items():
         answer = ask(_unscored(_costed(n)), TASKS, "base", "cand", margin=0.05)
-        assert (answer["action"], len({run["pair"] for run in answer["runs"]})) == ("run", 1)
+        assert (answer["action"], len({run["pair"] for run in answer["runs"]})) == ("run", batch)
         assert answer["margin"] == (None if n == 0 else {"loss": 0.05, "p_no_worse": None, "threshold": 0.95,
                                                          "p_cheaper": answer["margin"]["p_cheaper"], "stop": None})
     lone = ask(_unscored(_costed(1))[:1], TASKS, "base", "cand", margin=0.05)  # one side of a pair: no cost question
@@ -535,6 +535,37 @@ def test_a_cheaper_candidate_with_no_score_yet_is_waited_for_one_pair_at_a_time(
     assert answer["margin"]["p_no_worse"] is None and answer["margin"]["p_cheaper"] >= 0.95
     assert answer["why"].endswith(", on 8 of 8 pairs, 0 of them scored; the candidate is adopted only at the final "
                                   "look, all 8 pairs scored and priced; all 8 planned pairs are run")
+
+
+def _late_saving(n):
+    """The first `n` planned pairs, every score still out: the base at $1.00 a run, the candidate at $1.60 on its
+    first three runs and $0.50 from the fourth on. Three pairs alone look dear; four do not."""
+    return [_row(task, arm, int(key.rsplit("#", 1)[1]), outcome={"score": None}, cost={"usd": usd})
+            for i, (key, task) in enumerate(list(plan(TASKS, 8).items())[:n])
+            for arm, usd in (("base", 1.0), ("cand", 1.6 if i < 3 else 0.5))]
+
+
+def test_with_no_score_yet_the_margin_is_asked_at_the_gates_looks_only():
+    """The looks are at 1, 2, 4 and 8 complete pairs. After pair 2 both missing pairs are asked for, so the loop
+    never decides on three: there P(cheaper) dips under 0.05, and the fourth pair lifts it again."""
+    after_two = ask(_late_saving(2), TASKS, "base", "cand", margin=0.05)
+    assert (after_two["action"], after_two["runs"]) == ("run", [_side("t3", "base"), _side("t3", "cand"),
+                                                                _side("t4", "base"), _side("t4", "cand")])
+    after_four = ask(_late_saving(4), TASKS, "base", "cand", margin=0.05)
+    assert (after_four["action"], after_four["margin"]["stop"]) == ("run", None)
+    assert after_four["margin"]["p_cheaper"] > 0.05
+    assert [run["pair"] for run in after_four["runs"][::2]] == ["t1#2", "t2#2", "t3#2", "t4#2"]
+    off_plan = ask(_late_saving(3), TASKS, "base", "cand", margin=0.05)  # the look a full batch never stops at
+    assert (off_plan["action"], off_plan["margin"]["stop"]) == ("reject", "decided")
+    rows, looks = [], []
+    for _ in range(9):  # the loop itself: launch what is asked, write the rows, ask again
+        answer = ask(rows, TASKS, "base", "cand", margin=0.05)
+        looks.append(answer["pairs"]["complete"])
+        if answer["action"] != "run":
+            break
+        wanted = {(run["pair"], run["arm"]) for run in answer["runs"]}
+        rows += [row for row in _late_saving(8) if (row["pair"], row["arm"]) in wanted]
+    assert looks == [0, 1, 2, 4, 8] and (answer["action"], answer["pairs"]["scored"]) == ("hold", 0)
 
 
 @pytest.mark.parametrize("ambient", ["one_look_early_reject", "one_look", "every_look"])
@@ -560,6 +591,14 @@ def test_priced_runs_with_no_cost_range_are_not_called_unpriced():
     rows[7] = _row(rows[7]["task_id"], "cand", 1, rows[7]["outcome"]["score"], cost={"usd": 0.0})
     answer = ask(rows, TASKS, "base", "cand", margin=0.05)
     assert [arm["priced"] for arm in answer["arms"]] == [8, 8]
+    from loopmath import compare
+    from loopmath.flows import check
+
+    how = {"rule": "score:judge", "loss_margin": 0.05, "max_pairs": 8, "lookahead": False}
+    lost = _costed(8, lost=(5,))  # the helper's own contract: a run with no dollars is not a missing cost range
+    unpriced, ranged = compare.paired(lost[0::2], lost[1::2], **how), compare.paired(rows[0::2], rows[1::2], **how)
+    assert unpriced.outcomes_only and unpriced.counts["no_cost"] == {"base": 0, "cand": 1}
+    assert check.cost_range(unpriced) is None and check.cost_range(ranged).endswith(check.NO_RANGE)
     assert (answer["action"], answer["margin"]["stop"]) == ("reject", "cost unknown")
     assert answer["margin"]["p_cheaper"] is None and "no dollar cost" not in answer["why"]
     assert answer["why"].endswith(
