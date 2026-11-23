@@ -689,6 +689,19 @@
                 "lower"
               ]
             },
+            "scores": {
+              "description": "Named scores beside the score (section 3). Under the outcome's own name the value equals score, which check_row checks and this schema cannot state.",
+              "type": "object",
+              "propertyNames": {
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
             "observed_at": {
               "type": "string",
               "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
@@ -788,6 +801,19 @@
                 "higher",
                 "lower"
               ]
+            },
+            "scores": {
+              "description": "Named scores beside the score (section 3). Under the outcome's own name the value equals score, which check_row checks and this schema cannot state.",
+              "type": "object",
+              "propertyNames": {
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
             },
             "observed_at": {
               "type": "string",

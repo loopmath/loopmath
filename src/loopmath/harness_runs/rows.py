@@ -125,6 +125,8 @@ def _check_outcome(out: Any, problems: list[str], flow_row: bool) -> None:
             problems.append(f"outcome.score: a fraction lies in [0, 1], got {out['score']!r}")
         if "better" in out and out["better"] not in BETTER:
             problems.append(f"outcome.better: one of {', '.join(BETTER)}, got {out['better']!r}")
+        if "scores" in out:
+            _check_scores(out, problems)
     elif has_verdict:
         if not isinstance(out["accepted"], bool):
             problems.append("outcome.accepted: true or false")
@@ -132,6 +134,26 @@ def _check_outcome(out: Any, problems: list[str], flow_row: bool) -> None:
             problems.append("outcome.by: a string")
     if "observed_at" in out and not (isinstance(out["observed_at"], str) and TIMESTAMP.match(out["observed_at"])):
         problems.append("outcome.observed_at: an RFC 3339 time with an offset")
+
+
+def _check_scores(out: dict, problems: list[str]) -> None:
+    """`outcome.scores`, the named scores beside a score: each a number or null. The outcome's own name (default
+    `judge`) may be one of them only with the value of `score`, so a reader finds one value under that name."""
+    scores = out["scores"]
+    if not isinstance(scores, dict):
+        problems.append("outcome.scores: an object of named scores, each a number or null")
+        return
+    for name, value in scores.items():
+        if not (isinstance(name, str) and name):
+            problems.append(f"outcome.scores: each name a non-empty string, got {name!r}")
+        elif value is not None and not _number(value):
+            problems.append(_not_number(value, f"outcome.scores.{name}", "a number or null"))
+    own = out.get("name") or "judge"
+    if isinstance(own, str) and own in scores:
+        named, score = scores[own], out["score"]
+        if all(v is None or _number(v) for v in (named, score)) and named != score:
+            problems.append(f"outcome.scores.{own}: equal to outcome.score, the score of that name ({score!r}), "
+                            f"got {named!r}")
 
 
 def _check_judges(judges: Any, problems: list[str]) -> None:

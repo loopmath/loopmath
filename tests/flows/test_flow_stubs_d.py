@@ -1,7 +1,7 @@
 """The `loopmath flow` command group: its arguments, its handlers, and its place on the command list. No other
 CLI output moves: the stored outputs from before the group gain only `flow` (in the command lists, the usage line
 and one help entry), `loopmath --version` is pinned, and the unknown-command error gains only `'flow'`. The later
-`frontier` group is added to the stored outputs the same way first."""
+`frontier` group is added to the stored outputs the same way first, and the later `eval` and `rows` groups last."""
 
 from __future__ import annotations
 
@@ -42,6 +42,13 @@ EVAL_ENTRY = ("    eval                experimental: read rubric scores from jud
 EVAL = ((",harness,flow}", ",harness,flow,eval}"), (", harness, flow\n", ", harness, flow,\n  eval\n"),
         (', harness, flow",', ', harness, flow, eval",'), ("'harness', 'flow'", "'harness', 'flow', 'eval'"),
         (FLOW_ENTRY, FLOW_ENTRY + EVAL_ENTRY))
+# `loopmath rows` came after `eval`: it joins the lists after `gate`, which moves `flow` to the wrapped list's last
+# line, and its help entry precedes tasks's.
+TASKS_ENTRY = "    tasks               experimental: score a candidate on fewer tasks: the\n"
+ROWS_ENTRY = "    rows                experimental: check the run log your own runner writes\n"
+ROWS = ((", gate, tasks, harness, flow,\n  eval\n", ", gate, rows, tasks, harness,\n  flow, eval\n"),
+        (", gate, tasks", ", gate, rows, tasks"), (",gate,tasks,", ",gate,rows,tasks,"),
+        ("'gate', 'tasks'", "'gate', 'rows', 'tasks'"), (TASKS_ENTRY, ROWS_ENTRY + TASKS_ENTRY))
 DROP = ("PYTHONPATH", "COLUMNS", "LINES", "FORCE_COLOR", "PYTHON_COLORS", "NO_COLOR")
 
 
@@ -178,10 +185,11 @@ def _with_frontier(stored: dict) -> dict:
 
 
 def _with_eval(expected: dict) -> dict:
-    """The expected output with `eval` added after `flow`, once per command list it should join."""
+    """The expected output with `eval` added after `flow` and then `rows` after `gate`, once per command list each
+    should join."""
     out = dict(expected)
     for name in ("stdout", "stderr"):
-        for old, new in EVAL:
+        for old, new in EVAL + ROWS:
             out[name] = out[name].replace(old, new)
     return out
 

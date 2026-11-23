@@ -5,6 +5,8 @@ docs/plugin-eval.md).
 Each reads rows, turn each into one OCP v0.3 run, and write `<run id>.ocp.json` files into `--out DIR` (or JSON
 lines to stdout). Nothing is written until every row has made a run that passes strict OCP validation, so
 a refusal leaves no partial output. `loopmath run import DIR --finish` then stores the runs.
+
+`loopmath rows check FILE` (docs/integration.md) reads a rows file and prints `check_log` over it.
 """
 
 from __future__ import annotations
@@ -20,8 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from ..ocp.emit import validate_strict
+from .check import check_log
 from .ocp import NS, to_ocp
-from .rows import SCHEMA, experiment_problem, read_numbered, task_type_problem
+from .rows import SCHEMA, experiment_problem, read, read_numbered, task_type_problem
 
 IMPORTERS = ("harness2", "harness-runs", "plugin-eval", "openevolve", "shinkaevolve")
 # The evolution importers' own flags, and which of them each takes (docs/adapters.md, OpenEvolve and ShinkaEvolve).
@@ -383,3 +386,50 @@ def adapt_runs(args: argparse.Namespace) -> int:
     stream = sys.stdout if out is not None else sys.stderr
     print(json.dumps(summary, indent=1, ensure_ascii=False) if args.json else _text(summary), file=stream)
     return 0
+
+
+# ================================================================ rows check
+LISTED = 20  # the most problems, and the most arms, the text lists; --json gives every one
+
+
+def _arm_line(arm: dict[str, Any]) -> str:
+    """One arm of `check_log`'s summary, as a line."""
+    from ..output import fmt_usd
+
+    name = f"arm {arm['arm']}" if arm["arm"] else "no arm"
+    harness = arm["harness"] or ""
+    if harness.startswith("sha256:"):
+        harness = harness[:19]  # a digest by its first 12 hex digits, enough to tell two apart
+    parts = [_counted(arm["runs"], "run"), f"{arm['scored']} scored",
+             f"{arm['failed']} failed" + (f" ({arm['failed_unscored']} unscored)" if arm["failed"] else ""),
+             f"{arm['priced']} priced" + (f" (mean {fmt_usd(arm['mean_usd'])})" if arm["priced"] else ""),
+             "no task scored twice" if arm["spread"] is None else
+             f"spread {arm['spread']:.3g} within {_counted(arm['repeated_tasks'], 'task')} scored twice or more",
+             f"harness {harness}" if harness else "no harness stated"]
+    of = f" of experiment {arm['experiment']}" if arm["experiment"] else ""
+    return f"{name}{of}: " + ", ".join(parts)
+
+
+def _listed(lines: list[str], what: str) -> list[str]:
+    """`lines` indented, the first LISTED of them, then how many more --json gives."""
+    more = [f"  and {len(lines) - LISTED} more: --json lists every {what}"] if len(lines) > LISTED else []
+    return [f"  {line}" for line in lines[:LISTED]] + more
+
+
+def rows_check(args: argparse.Namespace) -> int:
+    """`loopmath rows check FILE`: read the rows, each checked, then `check_log` over them. Exit 0 with the
+    summary; exit 1 for a file that does not read (its first bad line is named) and for a problem across rows."""
+    from ..store.commands import _error, _out
+
+    path = Path(args.file).expanduser()
+    try:
+        report = {"file": str(path), **check_log(read(path))}
+    except ValueError as exc:
+        return _error(args, "rows.check", str(exc), 1, file=str(path))
+    rows, problems = _counted(report["rows"], "row"), report["problems"]
+    if problems:
+        code = _error(args, "rows.check", f"{path}: {_counted(len(problems), 'problem')} in {rows}", 1, **report)
+        print("\n".join(_listed(problems, "problem")), file=sys.stderr)
+        return code
+    return _out(args, "rows.check", {"ok": True, **report},
+                [f"{path}: {rows}, no problem", *_listed([_arm_line(arm) for arm in report["arms"]], "arm")])

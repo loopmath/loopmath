@@ -842,6 +842,23 @@ def _add_gate_winner(gate: argparse.ArgumentParser) -> None:
     p.set_defaults(func=_lazy("loopmath.gate.winner_cli:gate_winner"))
 
 
+def _add_rows(sub) -> None:
+    p = sub.add_parser("rows", help="experimental: check the run log your own runner writes",
+                       description="Experimental: work on a run log, a file of loopmath.harness-runs/0.1 rows "
+                                   "(spec/harness-runs.md) that your own runner's adapter writes, one row per "
+                                   "finished run (docs/integration.md).")
+    rs = p.add_subparsers(dest="rows_command", required=True, metavar="{check}")
+    q = rs.add_parser("check", help="is the log valid, and what is in it: each arm's runs, scores and cost",
+                      description="Experimental: read every row of FILE, refusing the file at its first bad line, "
+                                  "then check what the rows must meet together: one row per run, one harness per "
+                                  "arm, one run of each arm per pair, and one task per pair. With no problem it "
+                                  "prints each arm's runs, scores, failures, cost and the score's spread within "
+                                  "tasks, and exits 0; with one it names the rows and exits 1.")
+    q.add_argument("file", metavar="FILE", help="the rows file, one loopmath.harness-runs/0.1 row per line")
+    q.add_argument("--json", action="store_true", help="print one JSON object on stdout (loopmath.rows.check/1)")
+    q.set_defaults(func=_lazy("loopmath.harness_runs.commands:rows_check"))
+
+
 def _add_tasks(sub) -> None:
     p = sub.add_parser("tasks", help="experimental: score a candidate on fewer tasks: the next task, an estimate, "
                                      "stop or continue",
@@ -1250,6 +1267,7 @@ def register(sub) -> None:
     _add_frontier(sub)
     importlib.import_module("loopmath.builder.cli").add(sub)  # `builder` (0.2.1)
     _add_gate(sub)
+    _add_rows(sub)
     _add_tasks(sub)
     _add_harness(sub)
     _add_flow(sub)

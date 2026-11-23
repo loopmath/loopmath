@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Connecting your own agent runner (experimental)
+
+What changes for you:
+
+- **A guide and a worked example.** [docs/integration.md](docs/integration.md) says how a system that runs agents on tasks writes one row of the run log for each finished run: the fields to fill, seven rules a careful log keeps, two ways to make a row, and what the runner must provide. `docs/examples/integration/` holds a made-up runner, a 30-line adapter and the log they write. It calls no model.
+- **`loopmath rows check FILE`.** It reads a run log and checks what its rows must meet together: no run written twice, one config per arm, one run of each arm on a pair, and one task per pair. A problem names its rows and the command exits 1. Otherwise it prints one line per arm: the runs, the scored ones, the failed ones and those of them left unscored, the runs with a complete dollar total and their mean, the score's spread between repeats of a task, and the config's digest. `--json` prints one `loopmath.rows.check/1` object. In Python it is `harness_runs.check_log(rows)`.
+- **Named scores beside the score.** In a row, `outcome.scores` may hold a score per name, for example each judge's score beside their mean. `loopmath gate --runs FILE --rule score:<name>` compares on one of them. Under the outcome's own name the value must equal `score`.
+
+Known limits:
+
+- **A row is refused where it was accepted before** in one case: `outcome.scores` beside a score that is not a map of names to numbers or null, or that gives another value than `score` under the outcome's own name.
+- **Named scores are read from the rows file only.** On import they are kept with the run, and a rule that names one finds no score in the store.
+- **`rows check` counts no dollars for a row with `stages`.** Such a row has no top-level cost, so it is not among the priced runs.
+
 ## 0.4.6 (2026-11-19)
 
 ### `loopmath frontier` (experimental)

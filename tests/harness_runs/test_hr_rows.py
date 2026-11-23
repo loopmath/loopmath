@@ -65,6 +65,10 @@ BAD = [
     ({"outcome": {"score": 1, "better": "up"}}, "outcome.better"),
     ({"outcome": {"score": 1.5, "judge": "j", "scale": "fraction"}}, "outcome.score"),   # a fraction is in [0, 1]
     ({"outcome": {"score": -0.1, "judge": "j", "scale": "fraction"}}, "outcome.score"),
+    ({"outcome": {"score": 1, "scores": [0.5]}}, "outcome.scores"),                       # a map, not a list
+    ({"outcome": {"score": 1, "scores": {"judge_a": "high"}}}, "outcome.scores.judge_a"),  # a number or null
+    ({"outcome": {"score": 1, "scores": {"judge_a": True}}}, "outcome.scores.judge_a"),
+    ({"outcome": {"score": 1, "scores": {"": 0.5}}}, "outcome.scores"),                    # a name is not empty
     ({"cost": {"usd": -1}}, "cost.usd"),
     ({"cost": {"tokens": {"input": -3}}}, "cost.tokens.input"),
     ({"cost": {"tokens": {"prompt": 3}}}, "cost.tokens.prompt"),
@@ -150,6 +154,42 @@ def test_read_numbered_gives_each_row_its_line(tmp_path):
 def test_only_a_fraction_is_bounded():
     for scale, score in (("linear", 1.5), ("log", -2.0), ("fraction", 0.0), ("fraction", 1), ("fraction", None)):
         assert HR.check_row(_good(outcome={"score": score, "judge": "j", "scale": scale})) == [], (scale, score)
+
+
+def _schema_problems(row: dict) -> list:
+    validator = jsonschema.Draft202012Validator(json.loads(SCHEMA_FILE.read_text(encoding="utf-8")))
+    return list(validator.iter_errors(row))
+
+
+def test_named_scores_sit_beside_the_score():
+    """`outcome.scores`: each judge's score beside the one score, a number or null."""
+    for outcome in ({"score": 0.7, "scores": {"judge_a": 0.8, "judge_b": 0.6}},
+                    {"score": 0.7, "scores": {"judge_a": 1, "judge_b": None}},       # one judge gave no score
+                    {"score": None, "scores": {"judge_a": None}},
+                    {"score": 0.7, "scores": {}},
+                    {"score": 0.7, "scores": {"judge": 0.7, "judge_a": 0.8}},        # its own name, the same value
+                    {"score": 3, "name": "quality", "scores": {"quality": 3.0, "judge": 9}},
+                    {"score": None, "name": "quality", "scores": {"quality": None}}):
+        row = _good(outcome=outcome)
+        assert HR.check_row(row) == [], outcome
+        assert not _schema_problems(row), outcome
+
+
+@pytest.mark.parametrize("outcome,name", [
+    ({"score": 0.7, "scores": {"judge": 0.9}}, "judge"),                    # the default name
+    ({"score": 0.7, "name": "quality", "scores": {"quality": 0.9}}, "quality"),
+    ({"score": None, "scores": {"judge": 0}}, "judge"),                     # no score is not the score 0
+    ({"score": 0, "scores": {"judge": None}}, "judge"),
+], ids=["default-name", "own-name", "null-against-zero", "zero-against-null"])
+def test_a_named_score_under_the_outcomes_own_name_equals_the_score(outcome, name):
+    problems = HR.check_row(_good(outcome=outcome))
+    assert len(problems) == 1 and problems[0].startswith(f"outcome.scores.{name}: equal to outcome.score"), problems
+    assert repr(outcome["score"]) in problems[0] and repr(outcome["scores"][name]) in problems[0]
+
+
+def test_named_scores_beside_a_verdict_are_an_unknown_member():
+    row = _good(outcome={"accepted": True, "scores": "kept as given"})
+    assert HR.check_row(row) == [] and not _schema_problems(row)
 
 
 def test_unknown_fields_are_kept_not_refused():
@@ -334,7 +374,7 @@ def test_the_spec_names_every_field():
     schema = json.loads(SCHEMA_FILE.read_text(encoding="utf-8"))
     for name in schema["properties"]:
         assert f"`{name}`" in text, name
-    for name in ("score", "accepted", "judge", "recovered", "usd_source", "cache_read", "cache_write"):
+    for name in ("score", "accepted", "judge", "scores", "recovered", "usd_source", "cache_read", "cache_write"):
         assert f"`{name}`" in text, name
 
 
