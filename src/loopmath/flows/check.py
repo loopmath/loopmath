@@ -188,7 +188,7 @@ def check_experiment(folder: FlowFolder, plan: Any, exp: Experiment, docs: Seque
         elif kept and kind == "best_under_cost":
             c = compare.paired(ref_obs, cand_obs, rule=f"score:{flow.objective.score or 'quality'}",
                                objective="gain", floor=0.0, max_pairs=cap, lookahead=False, seed=plan.seed)
-    ranged = _cost_range(c) if cost_needed and not unpriced else None
+    ranged = cost_range(c) if cost_needed and not unpriced else None
     if ranged is not None:  # dollars compare's cost model states no range for: the missing-cost path
         unpriced, look = True, look_state(pairs, cap, waiting, True)
         if kind == "cost_per_accepted":
@@ -512,7 +512,7 @@ def _compared(c: Any, look: str, kind: str, cost_cap: float | None, unpriced: bo
     return verdict, stop
 
 
-def _cost_range(c: Any) -> str | None:
+def cost_range(c: Any) -> str | None:
     """Compare's reason when, every run priced, its cost model states no cost range (the answer is on the
     outcomes alone), else None. Compare's own reason ends `NO_RANGE`, as its outcomes-alone line does not."""
     if c is None or not c.outcomes_only:

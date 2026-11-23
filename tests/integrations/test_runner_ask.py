@@ -481,11 +481,115 @@ def test_the_margin_answer_is_the_flow_checks_rule_on_compares(n, cand_score, ca
 
     rows = _costed(n, cand_score, cand_usd)
     c = compare.paired(rows[0::2], rows[1::2], rule="score:judge", loss_margin=0.05, max_pairs=8, lookahead=False)
-    verdict, stop = check.decide(c.p_better, c.p_cheaper, check.look_state(n, 8, 0, False), check.THRESHOLD)
+    verdict, stop = check.decide(c.p_better, c.p_cheaper, check.look_state(n, 8, 0, False), check.THRESHOLD,
+                                 rule="one_look_early_reject")
     answer = ask(rows, TASKS, "base", "cand", margin=0.05)
     assert answer["action"] == {"more": "run"}.get(verdict, verdict)
     assert answer["margin"] == {"loss": 0.05, "p_no_worse": c.p_better, "p_cheaper": c.p_cheaper,
                                 "threshold": check.THRESHOLD, "stop": stop}
+
+
+def _unscored(rows):
+    """The same runs, each with its judge's score declared and not in yet."""
+    return [dict(row, outcome={"score": None}) for row in rows]
+
+
+@pytest.mark.parametrize("n", [4, 8], ids=["early", "at-the-cap"])
+def test_a_dearer_candidate_is_rejected_while_its_scores_are_out(n):
+    """The dollars are read on every complete pair, scored or not: a candidate at four times the base's cost is
+    rejected on them, as the flow check's rule does on compare's P(cheaper), with no score to wait for."""
+    rows = _unscored(_costed(n, cand_usd=0.8))
+    answer = ask(rows, TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["gate"]) == ("reject", [], None)
+    assert answer["pairs"] == {"planned": 8, "complete": n, "scored": 0}
+    assert answer["margin"]["p_no_worse"] is None and answer["margin"]["p_cheaper"] <= 0.001
+    assert answer["margin"]["stop"] == "decided"
+    assert answer["why"].startswith("P(the score loss is under 0.05) is not known and P(cheaper) is 0.00")
+    assert answer["why"].endswith(f", on {n} of 8 pairs, 0 of them scored; one is at most 0.05, a reject at any look")
+    plain = ask(rows, TASKS, "base", "cand")  # without a margin an unscored pair is waited for, as before
+    assert (plain["action"], plain["margin"]) == ("run" if n < 8 else "hold", None)
+    assert plain["why"].startswith("no pair is scored on both sides under the rule score:judge yet")
+
+
+def test_with_no_score_yet_a_run_with_no_dollars_rejects_at_the_cap_only():
+    early = ask(_unscored(_costed(6, cand_usd=0.8, lost=(5,))), TASKS, "base", "cand", margin=0.05)
+    assert (early["action"], early["margin"]["p_cheaper"], early["margin"]["stop"]) == ("run", None, None)
+    answer = ask(_unscored(_costed(8, cand_usd=0.8, lost=(5,))), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["margin"]["stop"]) == ("reject", [], "cost unknown")
+    assert answer["why"].endswith(", on 8 of 8 pairs, 0 of them scored; a run has no dollar cost, so the candidate "
+                                  "cannot be shown cheaper: keep the base")
+
+
+def test_a_cheaper_candidate_with_no_score_yet_is_waited_for_one_pair_at_a_time():
+    """Cheap is not enough: with every score still out nothing adopts and nothing rejects. More pairs come one at a
+    time, as they do without a margin while no pair is scored, and the cap ends in a hold."""
+    for n in (0, 1, 2, 4, 7):
+        answer = ask(_unscored(_costed(n)), TASKS, "base", "cand", margin=0.05)
+        assert (answer["action"], len({run["pair"] for run in answer["runs"]})) == ("run", 1)
+        assert answer["margin"] == (None if n == 0 else {"loss": 0.05, "p_no_worse": None, "threshold": 0.95,
+                                                         "p_cheaper": answer["margin"]["p_cheaper"], "stop": None})
+    lone = ask(_unscored(_costed(1))[:1], TASKS, "base", "cand", margin=0.05)  # one side of a pair: no cost question
+    assert (lone["action"], lone["runs"], lone["margin"]) == ("run", [_side("t1", "cand")], None)
+    answer = ask(_unscored(_costed(8)), TASKS, "base", "cand", margin=0.05)
+    assert (answer["action"], answer["runs"], answer["margin"]["stop"]) == ("hold", [], None)
+    assert answer["margin"]["p_no_worse"] is None and answer["margin"]["p_cheaper"] >= 0.95
+    assert answer["why"].endswith(", on 8 of 8 pairs, 0 of them scored; the candidate is adopted only at the final "
+                                  "look, all 8 pairs scored and priced; all 8 planned pairs are run")
+
+
+@pytest.mark.parametrize("ambient", ["one_look_early_reject", "one_look", "every_look"])
+def test_the_margin_rule_is_one_rule_whatever_the_flow_check_is_set_to(monkeypatch, ambient):
+    """`ask` names its rule: early reject, adopt at the final look only. The flow module's own setting, which a
+    flow check reads, moves neither: no adopt at two of eight pairs, and a dearer candidate still goes early."""
+    from loopmath.flows import check
+
+    monkeypatch.setattr(check, "RULE", ambient)
+    early = ask(_costed(2, cand_usd=0.02), TASKS, "base", "cand", margin=0.05)
+    assert early["margin"]["p_no_worse"] >= 0.95 and early["margin"]["p_cheaper"] >= 0.95  # every_look would adopt
+    assert (early["action"], early["margin"]["stop"]) == ("run", None)
+    assert len({run["pair"] for run in early["runs"]}) == 2
+    dear = ask(_costed(4, cand_usd=0.8), TASKS, "base", "cand", margin=0.05)
+    assert dear["margin"]["p_cheaper"] <= 0.05  # one_look would wait for the cap
+    assert (dear["action"], dear["runs"], dear["margin"]["stop"]) == ("reject", [], "decided")
+
+
+def test_priced_runs_with_no_cost_range_are_not_called_unpriced():
+    """One free run among the candidate's paid ones: every run has dollars, and compare states no cost range for
+    them. The answer is the same reject, and `why` gives compare's reason, not a missing cost."""
+    rows = _costed(8)
+    rows[7] = _row(rows[7]["task_id"], "cand", 1, rows[7]["outcome"]["score"], cost={"usd": 0.0})
+    answer = ask(rows, TASKS, "base", "cand", margin=0.05)
+    assert [arm["priced"] for arm in answer["arms"]] == [8, 8]
+    assert (answer["action"], answer["margin"]["stop"]) == ("reject", "cost unknown")
+    assert answer["margin"]["p_cheaper"] is None and "no dollar cost" not in answer["why"]
+    assert answer["why"].endswith(
+        "P(cheaper) is not known, on 8 of 8 pairs; every run has a dollar cost, but the candidate's recorded costs "
+        "mix $0 and priced runs (1 of 8 at $0); a $0 run among priced ones spreads the log costs far outside what "
+        "the cost model reads, so no cost range is stated, and the candidate cannot be shown cheaper: keep the base")
+
+
+def _two_scales(gain=0.3):
+    """Eight pairs whose own scores are on two scales, the base's a fraction and the candidate's in points, each
+    with one score of the same name beside it, `shared`, which rises from 0.2 to 0.9 on the base."""
+    rows = []
+    for i, (key, task) in enumerate(plan(TASKS, 8).items()):
+        shared = round(0.2 + 0.1 * i, 1)
+        for arm, own in (("base", {"score": 0.5, "scale": "fraction", "scores": {"shared": shared}}),
+                         ("cand", {"score": 50.0, "scores": {"shared": round(shared + gain, 1)}})):
+            rows.append(_row(task, arm, int(key.rsplit("#", 1)[1]), outcome=own))
+    return rows
+
+
+def test_a_named_score_is_asked_in_its_own_linear_units():
+    """`outcome.scale` is the scale of the outcome's own score. A score in `outcome.scores` is linear, so the gate
+    compares on it whatever the own scores' scales are, and the own scores on two scales are still refused."""
+    answer = ask(_two_scales(), TASKS, "base", "cand", rule="score:shared")
+    assert (answer["action"], answer["gate"]["unit"], answer["pairs"]["scored"]) == ("adopt", "linear", 8)
+    assert answer["gate"]["comparison"]["gain"]["mean"] == pytest.approx(0.3, abs=0.01)
+    assert ask(_two_scales(), TASKS, "base", "cand", rule="score:shared", margin=0.05)["margin"]["p_no_worse"] >= 0.95
+    with pytest.raises(ValueError, match=r"mix score scales \(fraction: 8 base and 0 candidate runs; linear: 0 base "
+                                         r"and 8 candidate runs\)"):
+        ask(_two_scales(), TASKS, "base", "cand", rule="score:judge")
 
 
 def test_a_margin_of_1_or_more_on_a_fraction_score_is_compares_refusal():

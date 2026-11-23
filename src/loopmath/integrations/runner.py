@@ -88,7 +88,8 @@ def ask(rows: Iterable[dict[str, Any]], tasks: Sequence[str], base: str, cand: s
     A run is read as compare reads it, but for an outage: a failed run with no verdict of its own
     (`outcome.accepted`) is unscored under every rule, never a rejection. Its row still fills its planned side.
 
-    - No complete pair is scored on both sides under `rule`: one more pair.
+    - No complete pair is scored on both sides under `rule`: one more pair. (Under a `margin` the complete
+      pairs' dollars are asked about first, see below.)
     - Else `gate.decide` on the rows of the complete pairs, under `GatePolicy(rule=rule, r_max=r_max)`. Its
       `replicate` asks for `n_more` pairs; its `adopt` and `reject` pass through.
     - `veto` names scores in `outcome.scores` (one judge each, say). On an adopt the gate is asked again, on the
@@ -96,9 +97,11 @@ def ask(rows: Iterable[dict[str, Any]], tasks: Sequence[str], base: str, cand: s
     - `margin` asks the cost question instead, which the gate cannot (its floor is 0 or more): is the candidate
       cheaper, and worse by less than `margin` on the score `rule` names? `compare.paired` gives P(candidate
       minus base > -margin) and P(cheaper) on the complete pairs, and the flow check's rule decides
-      (`flows.check.decide`): reject at any look when either is at most 0.05; adopt only at the final look, all
-      `r_max` pairs scored and priced, when both are at least 0.95, else reject there. A run with no dollars
-      never adopts. More pairs come in the gate's batches (`GatePolicy.look_points`).
+      (`flows.check.decide`, always as `one_look_early_reject`): reject at any look when either is at most 0.05;
+      adopt only at the final look, all `r_max` pairs scored and priced, when both are at least 0.95, else
+      reject there. Dollars are read on every complete pair, scored or not, so a dearer candidate is rejected
+      while its scores are still out. A run with no dollars never adopts, nor do dollars compare states no
+      cost range for. More pairs come in the gate's batches (`GatePolicy.look_points`).
 
     The answer, JSON-ready: `schema`; `action`; `runs`, the missing sides of the next incomplete planned pairs,
     in order, each `{"task_id", "arm", "pair"}` (a stored row is never asked for again, and a run that ended
@@ -187,31 +190,35 @@ def ask(rows: Iterable[dict[str, Any]], tasks: Sequence[str], base: str, cand: s
 
     n_scored = sum(scored(sides[key, base]) and scored(sides[key, cand]) for key in complete)
     gate, gains, cost, more = None, None, None, 0
-    if not n_scored:
+    if not (n_scored if margin is None else complete):
         action, more, why = "run", 1, f"no pair is scored on both sides under the rule {rule} yet"
     elif margin is None:
         decision = decide(base_rows, cand_rows, policy, compare=compare, observe=seen)
         gate, why = decision.to_json(), "; ".join(decision.reasons)
         action, more = ("run", decision.n_more) if decision.action == "replicate" else (decision.action, 0)
     else:
-        from ..flows.check import REJECT_AT, THRESHOLD, look_state
+        from ..flows.check import REJECT_AT, THRESHOLD, cost_range, look_state
         from ..flows.check import decide as within_margin
 
         c = compare(base_rows, cand_rows, rule=rule, loss_margin=margin, max_pairs=r_max, lookahead=False)
         look = look_state(len(complete), r_max, len(complete) - n_scored, c.outcomes_only)
-        action, stop = within_margin(c.p_better, c.p_cheaper, look, THRESHOLD)
+        action, stop = within_margin(c.p_better, c.p_cheaper, look, THRESHOLD, rule="one_look_early_reject")
+        ranged = None if any(c.counts["no_cost"].values()) else cost_range(c)  # priced, and compare states no range
+        unknown = f"every run has a dollar cost, but {ranged}, and" if ranged else "a run has no dollar cost, so"
         said = {"cap": f"the final look, and not both are at least {THRESHOLD:g}",
-                "cost unknown": "a run has no dollar cost, so the candidate cannot be shown cheaper: keep the base",
+                "cost unknown": f"{unknown} the candidate cannot be shown cheaper: keep the base",
                 None: f"the candidate is adopted only at the final look, all {r_max} pairs scored and priced",
                 "decided": f"both are at least {THRESHOLD:g} at the final look" if action == "adopt" else
                 f"one is at most {REJECT_AT:g}, a reject at any look"}[stop]
+        some = f", {n_scored} of them scored" if n_scored < len(complete) else ""
         why = (f"P(the score loss is under {margin:g}) is {_p(c.p_better)} and P(cheaper) is {_p(c.p_cheaper)}, on "
-               f"{n_scored} of {r_max} pairs; {said}")
+               f"{len(complete)} of {r_max} pairs{some}; {said}")
         cost = {"loss": margin, "p_no_worse": c.p_better, "p_cheaper": c.p_cheaper, "threshold": THRESHOLD,
                 "stop": stop}
         if action == "more":
-            action = "run"
+            action = "run"  # with no pair scored yet, one pair at a time, as without a margin
             more = next((n for n in policy.look_points() if n > len(complete)), len(complete)) - len(complete)
+            more = more if n_scored else 1
     if action == "adopt" and veto:
         gains = {name: _gain(decide(base_rows, cand_rows, GatePolicy(rule=f"score:{name}", r_max=r_max),
                                     compare=compare, observe=seen).to_json()) for name in veto}

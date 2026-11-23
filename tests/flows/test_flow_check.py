@@ -739,7 +739,7 @@ def test_compares_default_objective_is_cpar_until_it_states_no_cost_range(tmp_pa
         base, priced = obs[:len(ref)], obs[len(ref):]
         c = compare.paired(base, priced, rule=compare.ACCEPT, max_pairs=CAP, lookahead=True, seed=folder.plan.seed)
         assert c.outcomes_only and c.cost_base is None and c.cost_cand is None
-        assert check_mod._cost_range(c) == _ranged_why(case, k)
+        assert check_mod.cost_range(c) == _ranged_why(case, k)
         with pytest.raises(ValueError, match="objective cpar, the cost per accepted result, needs every run's cost"):
             compare.paired(base, priced, rule=compare.ACCEPT, objective="cpar", max_pairs=CAP, lookahead=True,
                            seed=folder.plan.seed)

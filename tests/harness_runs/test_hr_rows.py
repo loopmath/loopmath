@@ -233,6 +233,37 @@ def test_a_named_score_that_is_not_the_outcomes_own_takes_the_rules_direction():
     assert _row_score({"accepted": True, "scores": {"judge_a": 0.5}}, "judge_a") == (0.5, None)
 
 
+def test_the_gate_reads_a_named_score_as_linear_and_the_outcomes_own_on_its_scale(tmp_path, capsys):
+    """`outcome.scale` is the scale of the outcome's own score (section 3). One arm's own score is a fraction and
+    the other's is in points; a score of one name sits beside both. The gate compares on the named one, in linear
+    units, as compare reads it, and still refuses the two own scores, which are on two scales."""
+    from loopmath.cli import main
+    from loopmath.gate import inputs
+
+    path = tmp_path / "two-scales.jsonl"
+    for n in range(1, 9):
+        shared = round(0.1 + 0.1 * n, 1)
+        for arm, own in (("base", {"score": 0.5, "scale": "fraction", "scores": {"shared": shared}}),
+                         ("cand", {"name": "points", "score": 50.0, "scores": {"shared": round(shared + 0.3, 1)}})):
+            HR.append(path, HR.row(f"t{n}", arm=arm, pair=f"t{n}#1", cost={"usd": 1.0}, outcome=own))
+    base, cand = HR.read(path)[:2]
+    assert [inputs.scale_of(row, "score:shared") for row in (base, cand)] == ["linear", "linear"]
+    assert inputs.scale_of(base, "score:judge") == "fraction" and inputs.scale_of(cand, "score:points") == "linear"
+    assert inputs.scale_of(dict(cand, outcome={**cand["outcome"], "scale": "log"}), "score:points") == "log"
+    assert inputs.scale_of(base, "accept") is None
+    arms = ["gate", "--runs", str(path), "--base", "arm:base", "--cand", "arm:cand"]
+    capsys.readouterr()
+    assert main([*arms, "--rule", "score:shared", "--json"]) == 0
+    decision = json.loads(capsys.readouterr().out)
+    assert (decision["action"], decision["unit"], decision["inputs"]["base"]["scored"]) == ("adopt", "linear", 8)
+    for row in HR.read(path):  # a genuine mix of the own scores' scales is still refused
+        HR.append(tmp_path / "own.jsonl", {**row, "outcome": {**row["outcome"], "name": "judge"}})
+    assert main(["gate", "--runs", str(tmp_path / "own.jsonl"), "--base", "arm:base", "--cand", "arm:cand"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and ("the scored runs mix score scales (fraction: 8 base and 0 candidate runs; linear: 0 base "
+                          "and 8 candidate runs)") in err
+
+
 def test_unknown_fields_are_kept_not_refused():
     row = _good(stage_notes="kept", ext={"x.y": {"z": 1}})
     assert HR.check_row(row) == []

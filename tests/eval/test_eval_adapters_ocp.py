@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 import pytest
 
+from loopmath import harness_runs as HR
 from loopmath.eval import contracts as C
 from loopmath.eval.adapters import ocp as A
 from loopmath.ocp.conformance import SIMULATE_KEY, validate_doc
@@ -511,6 +512,32 @@ def test_harness_rows_give_runs_and_readings(tmp_path):
     assert batch.source[("runs", name)] == "rows.jsonl line 1"
     assert A.read_rows(path).scores and all(  # without a rubric only the readings that name theirs are read
         row["rubric"] == "brief@1" for row in A.read_rows(path).scores)
+
+
+def test_a_harness_rows_cost_is_its_whole_total_never_the_priced_part(tmp_path):
+    """A row's dollars are read once, by `harness_runs.usd_of`: every stage priced, their sum; one stage with
+    an incomplete cost or none, no `cost_usd` at all. The priced stages' sum is never written as the run's cost."""
+    def staged(task, *costs):
+        return harness_row(task_id=task, cost=None, stages=[
+            {"role": f"step-{n}", **({} if cost is None else {"cost": cost})} for n, cost in enumerate(costs)])
+
+    rows = [staged("case-01", {"usd": 1.0}, {"usd": 0.5}, {"usd": 0.25}, {"usd": 0.2}),
+            staged("case-02", {"usd": 0.5}, {"usd": None, "complete": False, "partial_usd": 0.4}, {"usd": 0.25},
+                   {"usd": 0.2}),
+            staged("case-03", {"usd": 0.5}, None, {"usd": 0.25}, {"usd": 0.2}),
+            harness_row(task_id="case-04", cost={"usd": None, "complete": False, "partial_usd": 0.1}),
+            harness_row(task_id="case-05")]
+    assert [HR.check_row(row) for row in rows] == [[]] * 5
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    runs = A.read_rows(path).runs
+    assert [(row["input"], row.get("cost_usd")) for row in runs] == [
+        ("case-01", 1.95), ("case-02", None), ("case-03", None), ("case-04", None), ("case-05", 0.2)]
+    assert [row.get("cost_usd") for row in runs] == [HR.usd_of(row) for row in rows]
+    assert ["cost_usd" in row for row in runs] == [True, False, False, False, True]  # unknown: the member is left out
+    assert [len(row["steps"]) for row in runs] == [4, 4, 4, 1, 1]
+    for row in runs:
+        C.validate_run({**row, "schema": C.SCHEMA_RUNS}, "runs.jsonl", "")
 
 
 def test_a_harness_row_that_breaks_its_format_or_names_no_arm_is_refused(tmp_path):

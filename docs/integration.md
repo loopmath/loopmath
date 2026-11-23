@@ -368,14 +368,18 @@ why: P(the score loss is under 0.05) is 1.000 and P(cheaper) is 0.036, on 8 of 8
 The example's candidate scores higher and costs more per run, so it fails this question. The plan, the batches
 and your loop stay as they are (in Python, `ask(..., margin=0.05)`). What differs:
 
-- **Two probabilities, one rule.** On the scored pairs it reads `compare`'s P(the candidate's score is less than
-  `M` below the base's) and P(its mean cost per run is lower). It rejects at any look where one of them is at
-  most 0.05. It adopts only when both are at least 0.95 at the final look: all `--r-max` pairs run, scored and
-  priced. A final look that does not adopt rejects. This is the rule `loopmath flow check` decides with, and
-  `rows next` adds no statistics here either.
+- **Two probabilities, one rule.** It reads `compare`'s P(the candidate's score is less than `M` below the
+  base's), on the scored pairs, and P(its mean cost per run is lower), on every pair with a row from both arms.
+  It rejects at any look where one of them is at most 0.05. It adopts only when both are at least 0.95 at the
+  final look: all `--r-max` pairs run, scored and priced. A final look that does not adopt rejects. This is the
+  rule `loopmath flow check` decides with by default, and `rows next` adds no statistics here either.
+- **The dollars do not wait for the scores.** A candidate that clearly costs more is rejected while its scores
+  are still out. A cheaper one is not adopted on dollars: with no pair scored yet the loop asks for one more
+  pair at a time, and at the cap the answer is `hold`.
 - **No adopt without dollars.** When a run of either arm has no complete cost, P(cheaper) is not known. The
   loop runs to the cap and the answer is `reject` ([rule 2](#seven-rules) at work). A row with `stages` is priced
-  when every stage is.
+  when every stage is. The same holds when every run is priced and `compare` states no cost range for the
+  dollars, as for one free run among paid ones: `why` then gives its reason.
 - **A pair unscored at the cap.** It can still reject. Otherwise the answer is `hold`.
 - **It needs a score, and takes no veto.** `--rule` must be `score:NAME`. `--veto` is on the gate's adopt, so
   the two together are refused.
@@ -432,6 +436,11 @@ both sides, so the crash and the missing judge each cost one, and the 6 pairs le
 says `2 of 16 runs have no dollar cost, so the gate decides on the outcomes alone`: rule 2 at work. The second
 command compares on one judge's score, read from `outcome.scores`. That judge scored 7 pairs. The gate reads a
 batch that is already run. [`rows next`](#the-loop-what-to-run-next) asks it before each batch instead.
+
+The two read a failed run differently under a rule that reads a verdict (`--rule accept`). The gate on its
+own counts a failed run with no `outcome.accepted` as rejected, so an outage in one arm reads as that arm
+doing worse. `rows next` leaves such a run unscored ([rule 6](#seven-rules)). Where outages must not move a
+comparison of verdicts, ask `rows next`.
 
 **The store** keeps the runs for `loopmath recommend`, `fit` and `report`:
 

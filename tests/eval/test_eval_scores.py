@@ -362,6 +362,15 @@ def test_import_rows_reads_harness_runs_rows(tmp_path, capsys):
         ("overall", "judge-strong", 6, "final")}
     code, report = scores_json(capsys, "import", "--rows", path, "--rubric", RUBRIC, "--out", out)
     assert code == 0 and report["runs"]["unchanged"] == 2 and report["readings"]["unchanged"] == 2
+    staged = dict(row, cost=None, stages=[{"role": "plan", "cost": {"usd": 0.5}}, {"role": "write"}])
+    whole = dict(staged, arm="strong", stages=[{"role": "plan", "cost": {"usd": 0.5}},
+                                               {"role": "write", "cost": {"usd": 0.25}}])
+    path.write_text(json.dumps(staged) + "\n" + json.dumps(whole) + "\n", encoding="utf-8")
+    code, report = scores_json(capsys, "import", "--rows", path, "--rubric", RUBRIC, "--out", tmp_path / "staged")
+    assert code == 0 and report["runs"]["new"] == 2 and report["readings"]["new"] == 2
+    # a stage with no dollars: the run's cost is unknown, never the priced stage's 0.5
+    assert [(r["arm"], r.get("cost_usd")) for r in C.read_study(tmp_path / "staged").runs] == [
+        ("baseline", None), ("strong", 0.75)]
     path.write_text(json.dumps({"schema": "loopmath.harness-runs/0.1"}) + "\n", encoding="utf-8")
     code, _, err = scores(capsys, "import", "--rows", path, "--out", tmp_path / "none")
     assert code == 1 and err.startswith("error: rows.jsonl: line 1: ") and not (tmp_path / "none").exists()

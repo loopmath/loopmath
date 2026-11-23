@@ -157,14 +157,16 @@ def scale_of(x: Any, rule: Any) -> str | None:
     """The scale a scored run's outcome is on (`linear` unless it says), None under an acceptance rule.
 
     harness2 scores are fractions from 0 to 1 (`scale: "fraction"`); other tools write points or any
-    linear score. The gate works in the runs' own unit and prints it.
+    linear score. The gate works in the runs' own unit and prints it. A row's `outcome.scale` is its own
+    score's (`outcome.name`, default `judge`); a score the rule reads from `outcome.scores` is linear, as
+    compare reads it.
     """
     name = _score_name(rule)
     if name is None:
         return None
     if is_row(x):
         out = x.get("outcome") if isinstance(x.get("outcome"), dict) else {}
-        return out.get("scale") or "linear"
+        return ((out.get("name") or "judge") == name and out.get("scale")) or "linear"
     if is_doc(x):
         from ..compare import last_score_signal
 

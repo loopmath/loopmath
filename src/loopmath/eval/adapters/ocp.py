@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from ...harness_runs.rows import read_numbered, run_id_for, stage_piece
+from ...harness_runs.rows import read_numbered, run_id_for, stage_piece, usd_of
 from ...ocp.conformance import SIMULATE_KEY, validate_doc
 from .. import contracts as C
 
@@ -427,10 +427,12 @@ def read_rows(path: Any, *, rubric: dict | None = None) -> Batch:
     """Runs and readings of a harness-runs file. A row that breaks its format is a refusal by line.
 
     The run's `input` is `task_id`, its `arm` is `flow.arm` or `arm`, its steps are the stages (the last
-    stage of each piece), else one step `final` with the row's model. Each `outcome.judges` item is a
-    reading: `ext["dev.loopmath.eval"]` on the item states `component` and the members a signal holds. An item
-    without it is read on the rubric's overall component, or its only component. The row's own
-    `outcome.score` is a reading when the row names its `judge` and its `name` is a component."""
+    stage of each piece), else one step `final` with the row's model. Its `cost_usd` is the row's dollars
+    (`harness_runs.usd_of`), left out when they are unknown: a stage with no complete cost leaves no total.
+    Each `outcome.judges` item is a reading: `ext["dev.loopmath.eval"]` on the item states `component` and the
+    members a signal holds. An item without it is read on the rubric's overall component, or its only
+    component. The row's own `outcome.score` is a reading when the row names its `judge` and its `name` is a
+    component."""
     file = Path(path).name
     try:
         rows = read_numbered(path)
@@ -455,20 +457,18 @@ def read_rows(path: Any, *, rubric: dict | None = None) -> Batch:
         if not isinstance(arm, str) or not arm:
             raise C.ContractError(file, f"line {line}", "the row names no arm", "state arm, or flow.arm", "no_arm")
         steps: dict[str, dict] = {}
-        costs = [_obj(row.get("cost")).get("usd")]
         for stage in row.get("stages") or []:
             piece = _ident(stage_piece(stage)[0])
             steps.pop(piece, None)
             steps[piece] = _step(piece, stage.get("model") or row.get("model") or "unknown",
                                  stage.get("effort") or row.get("effort"), stage.get("ext"))
-            costs.append(_obj(stage.get("cost")).get("usd"))
         if not steps:
             steps[C.FINAL] = _step(C.FINAL, row.get("model") or "unknown", row.get("effort"), row.get("ext"))
         out: dict = {"run": run_id, "input": row["task_id"], "arm": arm}
         if isinstance(flow.get("split"), str) and flow["split"]:
             out["split"] = flow["split"]
         out["steps"] = list(steps.values())
-        cost = _total(costs)
+        cost = usd_of(row)  # the run log's one reading: a partly priced run has no total, never a smaller one
         if cost is not None:
             out["cost_usd"] = cost
         out["simulated"] = isinstance(_obj(row.get("ext")).get(SIMULATE_KEY), dict)

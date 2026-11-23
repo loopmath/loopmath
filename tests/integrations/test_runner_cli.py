@@ -218,6 +218,21 @@ def test_base_outages_are_not_rejections(capsys, files):
     assert (code, err) == (0, "") and out.splitlines()[0] == "rows next: run 2 runs, for 1 more pair"
 
 
+def test_the_guide_says_the_gate_on_its_own_reads_an_outage_as_a_rejection(capsys, files):
+    """Eight base outages and eight accepted candidate runs: the gate on its own adopts, and `rows next` holds.
+    The guide's section on where the rows go says so, and which of the two to ask."""
+    write, log = files
+    flags = write(_verdicts(8, base=None))
+    code, out, _ = _run(capsys, "gate", "--runs", str(log), "--base", "arm:base", "--cand", "arm:cand", "--rule",
+                        "accept")
+    assert (code, out.splitlines()[0]) == (0, "gate: adopt the candidate")
+    assert _run(capsys, *flags, "--rule", "accept")[1].splitlines()[0].startswith("rows next: hold")
+    guide = (Path(__file__).parents[2] / "docs" / "integration.md").read_text(encoding="utf-8")
+    section = " ".join(guide.split("## Where the rows go next")[1].split())
+    assert "The gate on its own counts a failed run with no `outcome.accepted` as rejected" in section
+    assert "`rows next` leaves such a run unscored" in section and "ask `rows next`" in section
+
+
 def _strict(text: str) -> dict:
     """`text` as strict JSON: Infinity and NaN are not JSON."""
     def refuse(name: str):
@@ -274,6 +289,52 @@ def test_a_margin_with_a_run_that_has_no_dollars_rejects_at_the_cap(capsys, file
     assert (code, err, answer["action"]) == (0, "", "reject")
     assert (answer["margin"]["p_cheaper"], answer["margin"]["stop"]) == (None, "cost unknown")
     assert answer["why"].endswith("a run has no dollar cost, so the candidate cannot be shown cheaper: keep the base")
+
+
+def test_a_margin_reads_the_dollars_while_every_score_is_still_out(capsys, files):
+    """Each row declares its score with no value yet. A candidate at three times the base's cost is rejected on
+    the dollars alone, before the cap and at it; a cheaper one is waited for, and held at the cap."""
+    write, _ = files
+    blank = [dict(row, outcome={"score": None}) for row in _pairs(8)]
+    dear, cheap = _priced(blank, 0.24, 0.8), _priced(blank, 0.8, 0.24)
+    code, out, err = _run(capsys, *write(dear[:8]), "--margin", "0.05")
+    assert (code, err) == (0, "") and out.splitlines()[:2] == [
+        "rows next: reject cand, keep base", "pairs: 8 planned, 4 complete, 0 scored on both sides"]
+    assert out.splitlines()[2].startswith("why: P(the score loss is under 0.05) is not known and P(cheaper) is 0.00")
+    assert out.splitlines()[2].endswith(", on 4 of 8 pairs, 0 of them scored; one is at most 0.05, a reject at any "
+                                        "look")
+    code, out, err = _run(capsys, *write(dear), "--margin", "0.05", "--json")
+    answer = _strict(out)
+    assert (code, err, answer["action"], answer["runs"]) == (0, "", "reject", [])
+    assert answer["margin"] == {"loss": 0.05, "p_no_worse": None, "p_cheaper": pytest.approx(0, abs=1e-3),
+                                "threshold": 0.95, "stop": "decided"}
+    lost = [*dear[:5], dict(dear[5], cost={"complete": False, "partial_usd": 0.04}), *dear[6:]]
+    answer = _strict(_run(capsys, *write(lost), "--margin", "0.05", "--json")[1])
+    assert (answer["action"], answer["margin"]) == ("reject", {**answer["margin"], "p_cheaper": None,
+                                                              "stop": "cost unknown"})
+    code, out, err = _run(capsys, *write(cheap[:8]), "--margin", "0.05")
+    assert (code, err) == (0, "") and out.splitlines()[:3] == ["rows next: run 2 runs, for 1 more pair",
+                                                               "  task t1, arm base, pair t1#2",
+                                                               "  task t1, arm cand, pair t1#2"]
+    code, out, err = _run(capsys, *write(cheap), "--margin", "0.05")
+    assert (code, err) == (0, "") and out.splitlines()[0].startswith("rows next: hold")
+    assert out.splitlines()[-1].endswith("; all 8 planned pairs are run")
+    code, out, err = _run(capsys, *write(dear))  # without a margin the scores are waited for, as before
+    assert (code, err) == (0, "") and out.splitlines()[-1] == (
+        "why: no pair is scored on both sides under the rule score:judge yet; all 8 planned pairs are run")
+
+
+def test_a_named_score_is_asked_whatever_scales_the_arms_own_scores_are_on(capsys, files):
+    """One arm's own score is a fraction, the other's is in points, and both carry `judge_a`. `--rule score:judge_a`
+    is answered by the gate in linear units; the own scores, on two scales, are refused as the gate refuses them."""
+    write, _ = files
+    rows = [dict(row, outcome={**row["outcome"], **({"scale": "fraction"} if row["arm"] == "base" else {})})
+            for row in _pairs(8)]
+    code, out, err = _run(capsys, *write(rows), "--rule", "score:judge_a", "--json")
+    answer = _strict(out)
+    assert (code, err) == (0, "") and (answer["action"], answer["gate"]["unit"]) == ("adopt", "linear")
+    code, out, err = _run(capsys, *write(rows))
+    assert (code, out) == (1, "") and "the scored runs mix score scales (fraction: 8 base and 0 candidate runs; " in err
 
 
 # ---------------------------------------------------------------- the tasks file and the flags
