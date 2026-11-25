@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any
 
 from ..contracts import answers, goals, warnings
 from ..contracts import state as st
@@ -19,6 +20,7 @@ from ..contracts.canon import digest
 from ..contracts.experiment import Experiment
 
 BATCH = 4  # the blocks of a batch
+NUMBER = re.compile("[1-9][0-9]{0,17}")  # the repeat in the name of a block; no row gets to a longer one
 
 Block = list[st.Key]
 
@@ -67,21 +69,24 @@ class _Place:
 
 
 def _place(experiment: Experiment, engine: Any, state: st.LoopState) -> _Place:
-    """A key that failed as often as it is tried counts as there: no run of it comes any more. When the budget closed a
-    batch, no new batch is begun. One that was begun already is still completed where that fits."""
-    nth, done, short, row = 1, 0, [], _blocks(experiment)
-    for n in itertools.count(1):
-        batch = [next(row) for _ in range(BATCH)]
+    """A key that failed as often as it is tried counts as there: no run of it comes any more. The batches that were
+    begun are looked at in their order, with the first new one in its place. When the budget closed a batch before it,
+    the new one is not begun. One beyond it that was begun already is still completed where that fits."""
+    tasks = sorted(experiment.tasks, key=lambda task: (digest([experiment.seed, task]), task))
+    begun = _begun(experiment, state, tasks)
+    new = next(n for n in itertools.count(1) if n not in begun)
+    nth, done, short = 1, 0, []
+    for n in sorted({*begun, new}):
+        if short and n == new:
+            continue
+        nth = n if n in begun else nth
+        batch = _batch(experiment, tasks, n)
         words = {key: state.status(key) for block in batch for key in block}
-        begun = any(word != "open" or key in state.keys for key, word in words.items())
-        if short and not begun:
-            break
-        nth = n if begun else nth
         done += sum(all(words[key] in ("filled", "failed") for key in block) for block in batch)
         missing = [keys for keys in ([key for key in block if words[key] == "open"] for block in batch) if keys]
         fit = _fitting(experiment, engine, state, missing)
         if fit or "taken" in words.values():
-            return _Place(nth, done, begun, fit, fit[0] if fit else [])
+            return _Place(nth, done, n in begun, fit, fit[0] if fit else [])
         short = short or (missing[0] if missing else [])
     return _Place(nth, done, False, [], short)
 
@@ -95,14 +100,23 @@ def _fitting(experiment: Experiment, engine: Any, state: st.LoopState, missing: 
     return out
 
 
-def _blocks(experiment: Experiment) -> Iterator[Block]:
-    """The keys of each block of the row, without end."""
-    tasks = sorted(experiment.tasks, key=lambda task: (digest([experiment.seed, task]), task))
-    j = 0
-    while True:
-        j += 1
-        for task in tasks:
-            yield [(name, task, st.block_name(task, j)) for name in experiment.names]
+def _batch(experiment: Experiment, tasks: list[str], n: int) -> list[Block]:
+    """The keys of each block of a batch of the row."""
+    out = []
+    for k in range(BATCH * (n - 1), BATCH * n):
+        task, j = tasks[k % len(tasks)], k // len(tasks) + 1
+        out.append([(name, task, st.block_name(task, j)) for name in experiment.names])
+    return out
+
+
+def _begun(experiment: Experiment, state: st.LoopState, tasks: list[str]) -> set[int]:
+    """The batches of the row where a key has a run or is taken. A block that has another name is not in the row."""
+    out, at = set(), {task: i for i, task in enumerate(tasks)}
+    for name, task, block in (*state.keys, *state.outstanding()):
+        said = NUMBER.fullmatch(block.rpartition("#")[2])
+        if name in experiment.names and task in at and said and block == st.block_name(task, int(said[0])):
+            out.add(((int(said[0]) - 1) * len(tasks) + at[task]) // BATCH + 1)
+    return out
 
 
 def _wait(state: st.LoopState) -> dict[str, Any] | None:

@@ -141,6 +141,14 @@ def test_a_taken_key_is_waited_for_and_not_handed_out():
     assert found.ask()["action"] == "run"
 
 
+def test_the_rest_of_a_batch_that_is_taken_in_part_is_handed_out():
+    found = Loop(plan=LONG)
+    answer = found.ask()
+    line = answers.take_line(answer, by="ana", at=testing.AT, now=answer["as_of"], writer="one")
+    found.put({**line, "runs": line["runs"][:2]})
+    assert found.ask()["runs"] == answer["runs"][2:]
+
+
 def test_a_batch_that_is_taken_is_waited_for_before_a_later_one():
     found = Loop(plan=LONG)
     answer = found.ask()
@@ -302,6 +310,53 @@ def test_a_block_of_a_later_batch_that_was_begun_is_completed_too():
     answer = found.ask()
     assert answer["action"] == "stop" and "does not hold one more block" in answer["stop"]["grounds"]
     assert answer["budget"]["usd_left"] == pytest.approx(0.5)
+
+
+def row(found):
+    """The blocks of the row, (task, name), from the answers of an experiment with room for them."""
+    wide = Loop(found.truth, builders.Plan(budget={"runs": 400}, more=NEVER))
+    out = []
+    while len(out) < 40:
+        runs = wide.ask()["runs"]
+        out += [(run["task_id"], run["pair"]) for run in runs if run["arm"] == "old"]
+        wide.make(runs)
+    return out
+
+
+NINE = builders.Truth(SURE.arms, {f"t{i}": 0.0 for i in range(9)}, SURE.judges, run_sd=0.0, cost_sd=0.0)
+
+
+@pytest.mark.parametrize("number", [5, 9, 29])
+def test_a_block_beyond_batches_with_no_run_is_completed_too(number):
+    """One dear run on a block further down the row. No whole block fits any more, and what is missing there does."""
+    found = Loop(NINE, builders.Plan(budget={"runs": 60, "usd": 4.0}, more={"min_runs": 1}))
+    task, pair = row(found)[number - 1]
+    first = {run["arm"]: {**run, "id": f"mine-{run['arm']}", "task_id": task, "pair": pair, "chosen": None}
+             for run in found.ask()["runs"]}
+    paid(found, [first["old"]], 3.0)
+    answer = found.ask()
+    assert answer["action"] == "run" and keys(answer["runs"]) == keys([first["new"]])
+    seen = found.look()
+    assert answer["runs"] == [st.hand_out(seen.experiment, seen.state, ("new", task, pair))]
+    paid(found, answer["runs"], 1.0)
+    answer = found.ask()
+    assert answer["stop"]["verdict"] == "adopt" and answer["spent"]["runs_usd"] == 4.0
+
+
+def test_a_block_that_is_not_of_the_row_is_passed_over(monkeypatch):
+    """Names that no block of the row has, and one so far down that nobody gets there."""
+    names = ["t1#0", "t1#007", "t1#-1", "t1#x", "t1#", "t1#\u0661", "t1", "mine", "mine#1", "t1#" + "9" * 30,
+             "t1#" + "9" * 5000]
+    got = seen_looks(monkeypatch)
+    found = Loop(plan=builders.Plan(budget={"runs": 60, "usd": 9.0}, more=NEVER))
+    want = found.ask()["runs"]
+    stray = {**want[0], "task_id": "t1", "chosen": None}
+    for n, name in enumerate(names):
+        paid(found, [{**stray, "id": f"mine-{n}", "pair": name}], 0.0)
+    del got[:]
+    assert keys(found.ask()["runs"]) == keys(want) and len(got) == 1  # the first batch is not begun
+    paid(found, [{**stray, "id": "mine-far", "pair": "t1#" + "9" * 12}], 9.0)
+    assert found.ask()["stop"]["verdict"] == "undecided"
 
 
 @pytest.mark.parametrize("scores", [True, False])
