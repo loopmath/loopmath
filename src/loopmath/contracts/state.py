@@ -204,6 +204,7 @@ class LoopState:
     decision: Line | None = None  # the adopt or keep in force, if any
     spent: Spent = field(default_factory=Spent)
     warnings: list[dict[str, Any]] = field(default_factory=list)
+    rows: list[RunRow] | None = None  # the scored runs as the engine takes them, set by a look. None: nothing scored it
 
     def count(self, word: str) -> int:
         """How many runs count under a word."""

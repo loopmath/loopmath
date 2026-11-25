@@ -301,7 +301,11 @@ class Describer(Protocol):
     """Describe."""
 
     def describe(self, experiment: Experiment | None, engine: Engine | None, state: LoopState | Overview) -> Report:
-        """The report on an experiment, or with None on everything, made by `answers.describe_answer`."""
+        """The report on an experiment, or with None on everything, made by `answers.describe_answer`.
+
+        The state of an experiment comes from a look, so its `rows` are the scored runs as the engine took them: one
+        quality per run, by the scorer, with the key of its candidate. What a run showed is read there, and never
+        made again from the readings."""
 
 
 @runtime_checkable
