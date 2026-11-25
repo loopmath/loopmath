@@ -99,6 +99,19 @@ def add(app, *rows):
     pipeline.refresh(app)
 
 
+def is_run(line):
+    return "arm" in line and "task_id" in line
+
+
+def in_the_log(lines, files, change=lambda app, line: line):
+    """An application whose log holds some lines of what was built, each changed."""
+    app = build()
+    for _, data in sorted(files.items()):
+        app.log.attach(data)
+    add(app, *(made for line in lines if (made := change(app, line)) is not None))
+    return app
+
+
 def a_share(rows, salt=b"s" * 32):
     """The bytes of a file in which some other organization shares its runs."""
     app = build()

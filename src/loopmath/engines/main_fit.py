@@ -26,7 +26,7 @@ import numpy as np
 
 from .. import __version__
 from ..belief import fit as beliefs
-from ..belief.design import CANDIDATE_DESIGN_VERSION, ParsedRun, Unusable, candidate_nodes, parse_run
+from ..belief.design import CANDIDATE_DESIGN_VERSION, Paid, ParsedRun, Unusable, candidate_nodes, parse_run
 from ..belief.fit import RunQuality
 from ..belief.priors import bundle_entries
 from ..belief.state import FitState
@@ -70,12 +70,12 @@ class Gathered:
     scores: dict[str, ScoreResult] = field(default_factory=dict)
     unread: Counter = field(default_factory=Counter)  # the runs the belief cannot read, by why
 
-    def take(self, document: Mapping[str, Any], key: str | None = None) -> ParsedRun | None:
+    def take(self, document: Mapping[str, Any], prices: Any, key: str | None = None) -> ParsedRun | None:
         """Take the document of a run of a key, or of the key of its configuration. None for one that the belief cannot
         read."""
         self.documents.append((USER, dict(document)))
         try:
-            parsed = parse_run(dict(document), origin=USER, quality=(None, None))
+            parsed = parse_run(dict(document), origin=USER, quality=(None, None), paid=paid_for(document, prices))
         except (Unusable, KeyError, TypeError, ValueError) as exc:
             self.unread[str(exc) if isinstance(exc, Unusable) else f"unreadable: {type(exc).__name__}"] += 1
             return None
@@ -83,18 +83,18 @@ class Gathered:
         return parsed
 
 
-def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult]) -> Gathered:
+def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult], prices: Any) -> Gathered:
     """Design and score everything in a state of the store. `scores` is what the scorer has said of that state."""
     out = Gathered(scores=dict(scores))
     for found in seen.experiments:
-        _experiment(app, found, seen.states[found.id], out)
+        _experiment(app, found, seen.states[found.id], prices, out)
     for document in seen.others:
-        _other(document, out)
+        _other(document, prices, out)
     out.documents.sort(key=lambda pair: str(pair[1]["run"]["id"]))
     return out
 
 
-def _experiment(app: Any, found: Experiment, state: LoopState, out: Gathered) -> None:
+def _experiment(app: Any, found: Experiment, state: LoopState, prices: Any, out: Gathered) -> None:
     """Take an experiment, scored and designed as `contracts.pipeline.look_at` does it."""
     used = [(ident, state.runs[ident], c) for ident, c in sorted(state.counted.items()) if c.used]
     keep = {ident for ident, _, _ in used}
@@ -124,15 +124,15 @@ def _experiment(app: Any, found: Experiment, state: LoopState, out: Gathered) ->
             out.cost_hints[mine] = hints[0]
     for row in run_rows(state, scores, design, found):
         mine, document = at[row.key], state.documents[row.run]
-        out.take(document, mine)
+        parsed = out.take(document, prices, mine)
         out.candidates[document["run"]["id"]] = candidate_nodes(mine, out.parts.get(mine))
         out.quality[document["run"]["id"]] = said_of(found.goal, row.quality)
-        out.rows.append(replace(row, key=mine))
+        out.rows.append(replace(row, key=mine, usd=_taken(row.usd, parsed)))
 
 
-def _other(document: Mapping[str, Any], out: Gathered) -> None:
+def _other(document: Mapping[str, Any], prices: Any, out: Gathered) -> None:
     """Take a run of no experiment, under its configuration. It is a block of its own."""
-    parsed = out.take(document)
+    parsed = out.take(document, prices)
     if parsed is None:
         return
     key, ident = parsed.config.id, document["run"]["ext"][LOG_KEY]["run"]
@@ -141,7 +141,15 @@ def _other(document: Mapping[str, Any], out: Gathered) -> None:
     tasks = out.own_tasks.setdefault(key, [])
     if parsed.task.id not in tasks:
         tasks.append(parsed.task.id)
-    out.rows.append(RunRow(ident, key, parsed.task.id, float("nan"), 0.0, run_usd(document)[0], ident, False))
+    usd = _taken(run_usd(document)[0], parsed)
+    out.rows.append(RunRow(ident, key, parsed.task.id, float("nan"), 0.0, usd, ident, False))
+
+
+def _taken(usd: float | None, parsed: ParsedRun | None) -> float | None:
+    """A run's dollars, or None when the cost fit does not take them. It counts a run that cost nothing as free."""
+    if parsed is None or not (usd == 0 or parsed.whole is not None or any(a.usd for a in parsed.attempts)):
+        return None
+    return usd
 
 
 # The fit.
@@ -170,20 +178,22 @@ def newest(documents: Iterable[Mapping[str, Any]]) -> datetime:
     return out
 
 
-def paid_for(document: Mapping[str, Any], prices: Any) -> list[tuple[float, bool] | None]:
-    """The dollars of each attempt of a document that the store folded, and whether they were worked out from its
-    tokens: what was paid stays as it was stated, and where every attempt has dollars they sum to the run's. None for an
-    attempt with none. Empty for a document that was not folded."""
+def paid_for(document: Mapping[str, Any], prices: Any) -> Paid:
+    """The dollars of a document that the store folded. What was paid stays as it was stated. Those of its attempts sum
+    to the run's, and where they are not all known, the run's are one sum. None for a document that was not folded."""
     attempts = document.get("attempts") or []
     if COST_KEY not in (document["run"].get("ext") or {}):
-        return []
+        return Paid()
     usd, source = run_usd(document)
-    if usd is not None and len(attempts) == 1:
-        return [(float(usd), source == WORKED_OUT)]
+    total = None if usd is None else (float(usd), source == WORKED_OUT)
+    if total is not None and len(attempts) == 1:
+        return Paid([total])
     each = [of_document({"attempts": [a]}, prices) for a in attempts]
-    total = math.fsum(e["usd"] or 0.0 for e in each)
-    by = usd / total if usd is not None and total not in (0.0, usd) and all(e["usd"] is not None for e in each) else 1.0
-    return [None if e["usd"] is None else (e["usd"] * by, e["source"] == WORKED_OUT) for e in each]
+    known = math.fsum(e["usd"] or 0.0 for e in each)
+    if total is not None and (not known or any(e["usd"] is None for e in each)):
+        return Paid(run=total)
+    by = 1.0 if total is None or total[0] == known else total[0] / known
+    return Paid([None if e["usd"] is None else (e["usd"] * by, e["source"] == WORKED_OUT) for e in each])
 
 
 @dataclass
@@ -209,12 +219,11 @@ def _read(app: Any, full: bool, rows: bool = True) -> tuple[FitState, Gathered |
         kept = _load(path, key) if path is not None else None
         if kept is not None and not rows:
             return kept.state(config), None
-        seen = overview(app.store)
-        held = gather(app, seen, {} if kept is None else kept.scores)
+        seen, table = overview(app.store), price_tables.load(app.prices)
+        held = gather(app, seen, {} if kept is None else kept.scores, table)
         others = [*bundle_entries(), *shared(app)] if kept is None else []
-        table = price_tables.load(app.prices) if kept is None else None
         # A prior is read from the log itself, and the prices from their file, which may be newer than the store.
-        same = kept is not None or (app.log.stamp(), price_tables.digest(table)) == (as_of["log"], as_of["prices"])
+        same = price_tables.digest(table) == as_of["prices"] and (kept is not None or app.log.stamp() == as_of["log"])
         if not (same and seen.as_of == as_of == app.store.as_of):
             continue
         if kept is None:
@@ -229,7 +238,7 @@ def _assembled(held: Gathered, documents: Sequence[tuple[str, dict[str, Any]]], 
                full: bool, prices: Any) -> beliefs.Assembled | None:
     """Today's fit of some documents. The quick fit is the quick one whatever the settings say (D14). The first document
     of an id is the one that is read."""
-    paid: dict[str, list[tuple[float, bool] | None]] = {}
+    paid: dict[str, Paid] = {}
     for _, document in documents:
         paid.setdefault(str(document["run"]["id"]), paid_for(document, prices))
     belief = config.get("belief") if isinstance(config.get("belief"), dict) else {}
@@ -340,10 +349,10 @@ def _tasks(held: Gathered) -> Any:
     """The task of a key by its id: the one its own runs were on, or runs of its experiment, or any run. A task that no
     run was on is one that nothing is known of."""
     known: dict[tuple[str | None, str], Task] = {}
-    for key, some in sorted(held.parsed.items()):
-        for run in some:
-            for scope in (key, held.of_experiment.get(key), None):
-                known.setdefault((scope, run.task.id), run.task)
+    every = [(run, key) for key, some in held.parsed.items() for run in some]
+    for run, key in sorted(every, key=lambda one: one[0].run_id):
+        for scope in (key, held.of_experiment.get(key), None):
+            known.setdefault((scope, run.task.id), run.task)
 
     def task_of(key: str, task: str) -> Task:
         for scope in (key, held.of_experiment.get(key), None):

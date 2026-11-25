@@ -135,10 +135,13 @@ class Normal(Part):
         """B, with B B' the covariance of some pairs' linear predictors."""
         return self.factor[list(places)]
 
-    def draws(self, n: int, rng: Any) -> np.ndarray:
-        """Joint draws of the rows, (n, rows)."""
+    def draws(self, n: int, rng: Any, same: bool = False) -> np.ndarray:
+        """Joint draws of the rows, (n, rows). With `same`, they do not depend on the order of the head's nodes."""
         some = self.rows.factor(sparse.identity(self.rows.size, format="csr"))
         some = root(some @ some.T) if some.shape[1] > some.shape[0] else some
+        if same:
+            vectors, values, _ = np.linalg.svd(some, full_matrices=False)
+            return self.rows.mean + ((rng.standard_normal((n, self.rows.size)) @ vectors) * values) @ vectors.T
         return self.rows.mean + rng.standard_normal((n, some.shape[1])) @ some.T
 
 
@@ -183,8 +186,8 @@ class Sampled(Part):
         out = np.asarray(self.pick[list(places)] @ self.atoms)
         return (out - out.mean(axis=1, keepdims=True)) / math.sqrt(out.shape[1])
 
-    def draws(self, n: int, rng: Any) -> np.ndarray:
-        """Joint draws of the rows, (n, rows)."""
+    def draws(self, n: int, rng: Any, same: bool = False) -> np.ndarray:
+        """Joint draws of the rows, (n, rows): some of those that the posterior is, with `same` or without."""
         return self.atoms[:, rng.integers(self.atoms.shape[1], size=n)].T
 
 
@@ -210,11 +213,12 @@ class Quality:
             self._cov[which] = (out + out.T) / 2
         return self._cov[which].copy()
 
-    def draws(self, weights: np.ndarray, n: int, rng: Any) -> np.ndarray:
-        """Joint draws of some weighted sums of the qualities, (n, K)."""
+    def draws(self, weights: np.ndarray, n: int, rng: Any, same: bool = False) -> np.ndarray:
+        """Joint draws of some weighted sums of the qualities, (n, K). With `same`, they do not depend on the order of
+        a head's nodes."""
         out = np.zeros((n, len(weights)))
         for part in self.parts:
-            some = part.draws(n, rng).T
+            some = part.draws(n, rng, same).T
             for i, row in enumerate(sparse.csr_matrix(weights[:, part.held])):
                 out[:, i] += row.data @ part.of(np.asarray(part.pick[row.indices] @ some)) if row.nnz else 0.0
         return out

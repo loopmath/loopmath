@@ -32,7 +32,7 @@ from ..taskmodel import FeatureConfigError, FeatureSet
 from ..types import AcceptanceRule, Evidence
 from . import design as design_rows
 from . import priors as prior_data
-from .design import (DESIGN_VERSION, SEED_VERSION, Term, Unusable, cost_row, gate_row, parse_run, run_row,
+from .design import (DESIGN_VERSION, SEED_VERSION, Paid, Term, Unusable, cost_row, gate_row, parse_run, run_row,
                      structure, task_features, task_terms)
 from .features import FeatureTally, add_horizon, drop_features, horizon_nodes, horizon_specs
 from .block import leaf_split
@@ -176,6 +176,8 @@ class HeadRows:
     prices: dict = field(default_factory=dict)  # cost head: the fit's price offsets (pricing.fit_offsets)
     # success head, with a configured q only: each row's w under the built-in q, which the seed hashes (0.2.7)
     seed_w: list[float] = field(default_factory=list)
+    # cost head: the runs whose dollars are known as one sum, a row for each attempt of each, with the log of the sum
+    whole: HeadRows | None = None
 
     def add(self, terms, y, w, run, source, ttype):
         self.rows.append(terms)
@@ -204,7 +206,7 @@ def _excluded(source: str, without: tuple[str, ...]) -> bool:
 def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[str, ...] = (),
              now: datetime | None = None, q_by_tier: dict[str, float] | None = None,
              dropped: Counter | None = None, overlap: Counter | None = None,
-             paid: Mapping[str, Sequence] | None = None):
+             paid: Mapping[str, Paid] | None = None):
     """The documents `collect_rows` reads, as `(origin, document, ParsedRun)` in order, with its admission rules:
     origins in `without`, the store's copy over a shipped one, unusable documents, repeated run ids and sources in
     `without`. `dropped` and `overlap` take the counts `collect_rows` reports. A flow run is parsed with no
@@ -239,7 +241,7 @@ def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[s
             continue
         try:
             pr = parse_run(doc, now=now, origin=origin, q_by_tier=q_by_tier, quality=(None, None),
-                           paid=(paid or {}).get(str((doc.get("run") or {}).get("id")), ()))
+                           paid=(paid or {}).get(str((doc.get("run") or {}).get("id")), Paid()))
         except Unusable as exc:
             dropped[str(exc)] += 1
             continue
@@ -265,13 +267,13 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
                  q_by_tier: dict[str, float] | None = None, own_success: bool = False,
                  seats: str = design_rows.SEAT_RULE, quality: Mapping[str, RunQuality] | None = None,
                  candidates: Mapping[str, tuple[str, ...]] | None = None,
-                 paid: Mapping[str, Sequence] | None = None):
+                 paid: Mapping[str, Paid] | None = None):
     """Rows of every head from run documents, plus counts of what was used and dropped.
 
     `quality` gives, by run id, what a scorer says of a run (`RunQuality`). Such a run's score and success rows come
     from it, and no judge fit is made for it. `candidates` gives, by run id, the nodes of the run's candidate
-    (`design.candidate_nodes`), which then are in its rows. `paid` gives, by run id, the dollars of a run's attempts
-    (`design.parse_run`), which then are not priced here.
+    (`design.candidate_nodes`), which then are in its rows. `paid` gives, by run id, the dollars of a run
+    (`design.parse_run`), which then are not priced here. Where they are one sum, they are in `HeadRows.whole`.
 
     `seats` (config `belief.seat_weights`, `design.seat_rule`): the seat rule of the success and score rows.
 
@@ -304,6 +306,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     features = features or FeatureSet()
     tally = FeatureTally(features)
     heads = {name: HeadRows(name, *HEAD_KIND[name]) for name in HEAD_KIND}
+    whole = HeadRows("cost", *HEAD_KIND["cost"])
     configured_q = custom_q(q_by_tier) is not None
     score_raw: dict[str, list] = defaultdict(list)
     score_meta: dict[str, Counter] = defaultdict(Counter)
@@ -357,6 +360,12 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             if a.usd and a.tokens:
                 heads["rate"].add(terms, math.log(a.usd) - math.log(a.tokens), a.weight, pr.run_id, pr.source,
                                   ttype)
+        if pr.whole is not None:
+            heads["cost"].not_repriced += not pr.whole.repriced
+            for piece, k, setting in pr.whole.attempts:
+                whole.add(cost_row(pr.task, pr.source, st, piece, k, setting, features), math.log(pr.whole.usd), 1.0,
+                          pr.run_id, pr.source, ttype)
+                model_runs[setting.model].add(pr.run_id)
         for gi, k, passed in pr.gates:
             heads["gate"].add(gate_row(pr.task, pr.source, st, st.gates[gi], k, features), 1.0 if passed else 0.0,
                               1.0, pr.run_id, pr.source, ttype)
@@ -425,11 +434,13 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             dropped[f"score {name} below {MIN_SCORE_RUNS} runs"] += len(hr.runs)
     tally.nodes, tally.report = tally.admit()
     coding = tally.horizon_coding()  # the horizon terms need every run's horizon first (spec 04 section 1)
-    for hr in heads.values():
+    for hr in (*heads.values(), whole):
         hr.rows = add_horizon(drop_features(hr.rows, tally.nodes), hr.runs, tally.run_horizon, coding)
     add_prices(heads["cost"], {m: len(r) for m, r in model_runs.items()}, model_streams)
-    heads["rate"].prices = heads["cost"].prices  # the price per token carries the same offset (spec 04 section 2)
-    _price_rows(heads["rate"])
+    for hr in (heads["rate"], whole):  # the price per token carries the same offset (spec 04 section 2)
+        hr.prices = heads["cost"].prices
+        _price_rows(hr)
+    heads["cost"].whole = whole if whole.rows else None
     return (heads, score_info, dict(dropped), dict(runs_by_source), {c: dict(n) for c, n in config_support.items()},
             dict(checks), dict(overlap), dict(labels), tally, harness_variants(variants))
 
@@ -492,6 +503,21 @@ def _price_rows(hr: HeadRows) -> None:
         term = price_term(offsets, model) if model else ()
         rows.append(row + list(term) if term else row)
     hr.rows = rows
+
+
+def _whole_as_means(hr: HeadRows) -> None:
+    """The runs whose dollars are known as one sum as rows of the cost head, for the cost law that has a row for each
+    observation: each once, as `lookahead._explore_cost_obs` has a run, the mean of its attempts' rows."""
+    runs: dict[str, list[int]] = defaultdict(list)
+    for i, run in enumerate(hr.whole.runs):
+        runs[run].append(i)
+    for run, some in runs.items():
+        terms: dict[tuple[str, str | None], float] = defaultdict(float)
+        for i in some:
+            for node, parent, value in hr.whole.rows[i]:
+                terms[node, parent] += value / len(some)
+        hr.add([(n, p, v) for (n, p), v in terms.items()], hr.whole.y[some[0]] - math.log(len(some)), float(len(some)),
+               run, hr.whole.sources[some[0]], hr.whole.types[some[0]])
 
 
 def price_spec(hr: HeadRows) -> list:
@@ -822,7 +848,7 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
              no_prior: bool = False, without: Iterable[str] = (), full: bool = False, now: datetime | None = None,
              bundle_dir: Path | None = None, benchmarks: Path | None = None, eb: bool = True,
              quality: Mapping[str, RunQuality] | None = None,
-             candidates: Mapping[str, tuple[str, ...]] | None = None, paid: Mapping[str, Sequence] | None = None,
+             candidates: Mapping[str, tuple[str, ...]] | None = None, paid: Mapping[str, Paid] | None = None,
              said: Mapping[str, Any] | None = None, started: float | None = None) -> Assembled:
     """The belief of some documents, in memory. It reads them, the packaged benchmark and price data, and nothing else:
     `config` is the table of a config.toml. `quality`, `candidates` and `paid` are as `collect_rows` takes them, and
@@ -851,7 +877,7 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
     unknown, known = unknown_sources(without, set(runs_by_source) | removed, bundle_dir)
     if unknown:
         raise UnknownSource(unknown_source_message(unknown, known))
-    if not any(hr.rows for hr in heads_rows.values()):
+    if not any(hr.rows or hr.whole for hr in heads_rows.values()):
         raise NothingToFit(_nothing_to_fit(no_prior, without, dropped))
     specs, bench_weights = [], {}
     if not no_prior and "benchmark" not in without:
@@ -874,6 +900,8 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
     setting_cost = (not no_prior and "benchmark" not in without and benchmarks is None
                     and level.store and level.cost_level == "store" and level.cost_level_sd == .5
                     and not any(s.head == "cost" for s in specs))
+    if heads_rows["cost"].whole and not setting_cost:
+        _whole_as_means(heads_rows["cost"])
     for name, hr in heads_rows.items():
         head_specs = [s for s in specs if s.head == name]
         if not hr.rows and not (level.store and name == "success"):  # a store level fits success unseen
@@ -895,7 +923,7 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
         # 0.3.5's call when no level key is set
         fitted[name] = (fit_head(hr, forest, head_specs, eb=eb, level=level.for_head(name)) if level.key()
                         else fit_head(hr, forest, head_specs, eb=eb))
-    if setting_cost and heads_rows["cost"].rows:
+    if setting_cost and (heads_rows["cost"].rows or heads_rows["cost"].whole):
         fitted["cost"] = fit_recipe(heads_rows["cost"], forest, eb=eb)
     success_arrays = {}
     if success_head != "eb" and "success" in fitted:  # the opt-in head (integrated.py); unset, 0.3.1's

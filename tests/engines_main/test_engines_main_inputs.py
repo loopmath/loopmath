@@ -2,7 +2,7 @@
 have a quality, and one state of the log."""
 
 import pytest
-from main_world import Imported, a_home, a_run, a_share, add, import_line, put
+from main_world import Imported, a_home, a_run, a_share, add, import_line, in_the_log, is_run, put
 
 from loopmath.app import build
 from loopmath.belief import fit as beliefs
@@ -19,19 +19,6 @@ from loopmath.engines.main_fit import everything, live_belief, paid_for, state_o
 
 MODEL = "claude-sonnet-5"  # the price table has it
 KEYS = ["exp-1/old", "exp-1/new"]
-
-
-def is_run(line):
-    return "arm" in line and "task_id" in line
-
-
-def in_the_log(lines, files, change=lambda app, line: line):
-    """An application whose log holds some lines of what was built, each changed."""
-    app = build()
-    for _, data in sorted(files.items()):
-        app.log.attach(data)
-    add(app, *(made for line in lines if (made := change(app, line)) is not None))
-    return app
 
 
 # A run is accepted when the experiment says so, whatever a document that is attached to it says.

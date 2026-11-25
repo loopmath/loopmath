@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import lru_cache
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 from ..taskmodel import BUILTIN_FEATURES, HORIZON_KEY, FeatureSet, parse_horizon
 from ..types import (
@@ -677,6 +677,23 @@ class AttemptObs:
     streams: tuple[float, ...] = ()  # input, cache read, cache write, output tokens (pricing.STREAMS order)
 
 
+class Paid(NamedTuple):
+    """The dollars of a run as a log holds them, each with whether they were worked out from tokens: of each attempt,
+    None for one with none, or of the whole run, where they are not known attempt by attempt."""
+
+    attempts: Sequence[tuple[float, bool] | None] = ()
+    run: tuple[float, bool] | None = None
+
+
+@dataclass
+class WholeObs:
+    """The dollars of a whole run, and the (piece, round, setting) of each attempt that they paid for."""
+
+    usd: float
+    repriced: bool
+    attempts: tuple[tuple[str, int, Setting], ...]
+
+
 @dataclass
 class ParsedRun:
     run_id: str
@@ -692,6 +709,7 @@ class ParsedRun:
     checks: dict[str, int] = field(default_factory=dict)  # check name -> attempts that ran no model
     harness: dict | None = None  # the run's harness record (`harness_record`), None without one
     flow: str | None = None  # the run's flow id (`run.flow.id`), None without `run.flow`
+    whole: WholeObs | None = None  # the run's dollars, when they are known as one sum
 
     @property
     def factors(self) -> tuple[str, ...]:
@@ -1020,13 +1038,14 @@ def run_evidence(doc: dict, rule: AcceptanceRule, *, now: datetime,
 def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | None = None,
               origin: str | None = None, q_by_tier: dict[str, float] | None = None,
               quality: tuple[float | None, float | None] | None = None,
-              paid: Sequence[tuple[float, bool] | None] = ()) -> ParsedRun:
+              paid: Paid = Paid()) -> ParsedRun:
     """Everything the fit needs from one finished OCP v0.3 run document. Raises Unusable.
 
     `origin` is where the fit found the document (`data_source`); None reads its label. `q_by_tier` is
     `outcome.q.<tier>` from config.toml, passed to `outcome_evidence` (None: the built-in q), and so is
-    `quality`, a flow run's combined quality. `paid` has the dollars of each attempt, and whether they were worked out
-    from its tokens, or None; an attempt without is priced under the current tariff (`attempt_cost`).
+    `quality`, a flow run's combined quality. `paid` has the dollars that are known beside the document; an attempt
+    without is priced under the current tariff (`attempt_cost`), but not in a run whose dollars are one sum, which no
+    attempt is given a part of.
     """
     run = doc.get("run") or {}
     cfg = run.get("configuration")
@@ -1046,6 +1065,7 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
 
     imported_vertices = imported_node_map(doc)
     attempts: list[AttemptObs] = []
+    ran: list[tuple[str, int, Setting]] = []
     by_piece_round: dict[tuple[str, int], list[dict]] = {}
     for i, a in enumerate(doc.get("attempts") or []):
         piece = a.get("vertex") or node_vertex.get(a.get("node"))
@@ -1076,18 +1096,23 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
             effort=str(override.get("effort") or a.get("effort") or base.effort),
             options=_options(override.get("options"), base.options),
         )
+        ran.append((piece, k, setting))
         cost = a.get("cost") or {}
-        weight = _cost_weight(cost) if cost else 0.0
+        given = paid.attempts[i] if i < len(paid.attempts) else None
+        weight = _cost_weight(cost) if cost or given is not None else 0.0
         usd, tokens, repriced = attempt_cost(cost, setting.model) if cost else (None, None, False)
-        given = paid[i] if cost and i < len(paid) else None
         usd, repriced = (usd, repriced) if given is None else given
+        usd = usd if paid.run is None else None
         if weight <= 0 or ((usd is None or usd <= 0) and not tokens):
-            dropped["attempt without usable cost"] = dropped.get("attempt without usable cost", 0) + 1
+            if paid.run is None:
+                dropped["attempt without usable cost"] = dropped.get("attempt without usable cost", 0) + 1
             continue
         streams = tuple(_ocp_fields(cost)[name] for name in _OCP_TOKEN_FIELDS)
         attempts.append(AttemptObs(piece, k, usd if usd and usd > 0 else None, tokens, weight, setting, repriced,
                                    streams))
 
+    ran = ran or [(p, 1, s) for p, s in st.settings.items() for _ in range(st.widths.get(p, 1))]
+    whole = WholeObs(*paid.run, tuple(ran)) if paid.run is not None and paid.run[0] > 0 and ran else None
     gates = _gate_observations(doc, st, by_piece_round)
     from .rules import resolve_rule
 
@@ -1097,7 +1122,7 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
     flow = (run.get("flow") or {}).get("id") if isinstance(run.get("flow"), dict) else None
     return ParsedRun(str(run.get("id") or task.id), task, config, source, attempts, gates, evidence,
                      run_score_meta(doc, evidence, use_rule), use_rule, dropped, checks, harness,
-                     flow if isinstance(flow, str) and flow else None)
+                     flow if isinstance(flow, str) and flow else None, whole)
 
 
 def run_score_meta(doc: dict, evidence: Evidence, rule: AcceptanceRule) -> dict[str, dict]:

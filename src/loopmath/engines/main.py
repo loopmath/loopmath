@@ -12,7 +12,6 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from datetime import datetime
-from operator import itemgetter
 from statistics import NormalDist
 from typing import Any, Callable, Mapping, Sequence
 
@@ -283,25 +282,36 @@ class MainEngine:
 
     def _effects_of(self, part: str, nodes: Mapping[str, str]) -> list[dict[str, Any]]:
         """The effects of a part's values, by the node that each listed key has of it, or none. They are read with the
-        other parts of every key that has some, as the differences of qualities that are drawn together."""
+        other parts of every key that has some, each on its own score and its own tasks, as the differences of qualities
+        that are drawn together. Keys that are alike in all of that are read once, and nothing depends on what a key is
+        called."""
         reads, held = self._reads(), self.design.parts
         rest = {k: tuple(sorted(part_node(p, v) for p, v in held[k].items() if p != part))
                 for k in nodes if held.get(k)}
-        alike: dict[tuple, list[str]] = {}
+        alike: dict[tuple[str, str], list[str]] = {}
         for key, some in rest.items():
-            subject = reads.subjects[key]
-            alike.setdefault((some, subject.config.id, subject.factors, subject.flow), []).append(key)
-        share = {keys[0]: len(keys) / len(rest) for keys in alike.values()}
-        asked = [(k, n) for k in share for n in sorted(set(nodes.values()))]
-        as_if = Reads(reads.state, {(k, n): replace(reads.subjects[k], nodes=tuple(sorted({*rest[k], n} - {""})))
-                                    for k, n in asked}, lambda name, task: reads.task_of(name[0], task))
-        found, weights = self._quality(asked, None, reads=as_if, owner=itemgetter(0))
-        mean, drawn = weights @ found.mean, found.draws(weights, DRAWS, np.random.default_rng(0))
+            subject, tasks = reads.subjects[key], [(self._weight(key, t), reads.task_of(key, t))
+                                                   for t in self._tasks_of(key)]
+            same = (some, subject.head, subject.config.id, subject.factors,
+                    [(w, reads.state.task_terms(t), reads.state.effort_for(t)) for w, t in tasks])
+            alike.setdefault((repr(same), subject.flow or ""), []).append(key)
+        first: dict[str, str] = {}
+        for row in self._rows.values():
+            first[row.key] = min(first.get(row.key, row.run), row.run)
+        like = [keys for _, keys in sorted(alike.items(), key=lambda one: (
+            one[0][0], min(first.get(k, "") for k in one[1]), one[0][1]))]
+        asked = [(i, n) for i in range(len(like)) for n in sorted(set(nodes.values()))]
+        as_if = Reads(reads.state, {(i, n): replace(reads.subjects[like[i][0]],
+                                                    nodes=tuple(sorted({*rest[like[i][0]], n} - {""})))
+                                    for i, n in asked}, lambda name, task: reads.task_of(like[name[0]][0], task))
+        found, weights = self._quality(asked, None, reads=as_if, owner=lambda name: like[name[0]][0])
+        mean, drawn = weights @ found.mean, found.draws(weights, DRAWS, np.random.default_rng(0), True)
         out = []
         for node in sorted(set(nodes.values()) - {""}):
             value = next(held[k][part] for k, n in nodes.items() if n == node)
             against = [n for n in nodes.values() if n != node]
-            by = np.array([share[k] * (1.0 if n == node else -against.count(n) / len(against)) for k, n in asked])
+            by = np.array([len(like[i]) / len(rest) * (1.0 if n == node else -against.count(n) / len(against))
+                           for i, n in asked])
             effect, each = float(by @ mean), drawn @ by
             lo, hi = (float(x) for x in np.quantile(each, [(1 - LEVEL) / 2, (1 + LEVEL) / 2]))
             out.append({"part": part, "value": value if isinstance(value, str) else canonical(value),
