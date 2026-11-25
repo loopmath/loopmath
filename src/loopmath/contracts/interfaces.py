@@ -13,7 +13,7 @@ from .state import LoopState, Overview, RunRow
 NextAnswer = dict[str, Any]  # `loopmath.next/1`, made by `answers.next_answer`
 Report = dict[str, Any]  # `loopmath.describe/1`, made by `answers.describe_answer`
 Document = Mapping[str, Any]  # an OCP run document
-Statement = Mapping[str, Any]  # a stated prior: `{about, candidate, versus, part, value, sd}`
+Statement = Mapping[str, Any]  # a stated prior: `{about, candidate, versus, part, value, sd}`; units: `PriorSource`
 
 
 class NotBuilt(NotImplementedError):
@@ -332,10 +332,24 @@ class Generator(Protocol):
 
 @runtime_checkable
 class PriorSource(Protocol):
-    """Priors."""
+    """What is known before a run. It moves a belief and never counts as a run.
+
+    The numbers of a statement are in one set of units, whatever the scale of the experiment's scores. A quality is on
+    0 to 1 and higher is better, also where it is a difference from `versus`; it may be exactly 0 or 1. Under the goal
+    `cost_per_accepted` it is the share of runs that are accepted. A cost is the dollars of one run. Whoever takes a
+    customer's number converts it at the door.
+
+    `statements` is what the engine of one experiment takes. `documents` is what an engine over everything takes: the
+    runs of the shared priors that are active. `shared` lists those shared priors, for a person."""
 
     def statements(self, experiment: Experiment) -> list[Statement]:
-        """The priors stated for an experiment."""
+        """The priors stated for an experiment that hold."""
+
+    def shared(self, experiment: Experiment | None = None) -> list[Any]:
+        """The shared priors that are active: for an experiment, or with none, those that hold for every one."""
+
+    def documents(self, experiment: Experiment | None = None) -> list[tuple[str, Document]]:
+        """The runs of those shared priors as OCP run documents, each with its source. A run is there once."""
 
 
 @runtime_checkable

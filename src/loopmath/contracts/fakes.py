@@ -655,12 +655,20 @@ class FakePriorSource:
     """The priors that the lines of the log state for an experiment. The log is there for attached files, which this
     fake does not read."""
 
-    def __init__(self, log: Any = None) -> None:
+    def __init__(self, log: Any = None, home: Any = None) -> None:
         self.log = log
 
     def statements(self, experiment: Experiment) -> list[dict[str, Any]]:
         """The statements."""
         return [dict(p["statement"]) for p in experiment.priors if p["event"] == "prior"]
+
+    def shared(self, experiment: Experiment | None = None) -> list[Any]:
+        """None: a shared prior is an attached file."""
+        return []
+
+    def documents(self, experiment: Experiment | None = None) -> list[tuple[str, dict[str, Any]]]:
+        """None."""
+        return []
 
 
 class FakePluginHost:

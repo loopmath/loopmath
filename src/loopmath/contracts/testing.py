@@ -1351,6 +1351,16 @@ class PriorSourceContract:
         pipeline.refresh(app)
         assert source.statements(app.store.experiment("exp-1")) == []
 
+    def test_with_nothing_imported_nothing_is_shared(self) -> None:
+        from ..app import build
+
+        app = build()
+        define(app, a_truth(), builders.Plan())
+        source = self.make(app.log)
+        pipeline.refresh(app)
+        for experiment in (None, app.store.experiment("exp-1")):
+            assert list(source.shared(experiment)) == [] and list(source.documents(experiment)) == []
+
 
 class PluginHostContract:
     """The rules of `PluginHost`."""
