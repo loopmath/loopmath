@@ -40,19 +40,11 @@ def report_of(app: Any, experiment: str) -> dict[str, Any]:
         if held is not None and answers.plain_as_of(held["as_of"]) == answers.plain_as_of(as_of):
             return held
         look = pipeline.look_at(app, app.store.experiment(experiment), table)
-        if _is_of(look, app.store, as_of):
+        if pipeline.is_of(look, app.store, as_of):  # the one check, the same as for `next` and `describe`
             shown = answers.seal(shown_of(look))
             app.store.cache(key, shown)
             return shown
     raise Stop(f"the log moved {TRIES} times while the report was made, so there is none", EXIT_LOCKED, "try again")
-
-
-def _is_of(look: Any, store: Any, as_of: Mapping[str, Any]) -> bool:
-    """Whether a look rests on the state that its key names. It reads the store more than once, so the stamp alone does
-    not tell: the experiment and the runs it read must still be those of the store."""
-    ident = look.experiment.id
-    return (look.state.as_of == as_of and look.experiment == store.experiment(ident)
-            and list(look.state.documents.values()) == list(store.runs(ident)))
 
 
 def shown_of(look: Any) -> dict[str, Any]:
