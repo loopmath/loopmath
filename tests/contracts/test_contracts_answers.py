@@ -178,6 +178,16 @@ def test_the_key_of_a_cached_answer():
     assert answers.key(*base[:4], {**as_of, "files": [{"name": "x", "lines": 1}]}) == answers.key(*base)
 
 
+def test_the_pipeline_says_under_which_key_it_keeps_an_answer(tmp_path):
+    app = build({"log": fakes_.FakeLog, "store": fakes_.FakeStore}, home=tmp_path / "h")
+    testing.play(app, testing.a_truth(), builders.Plan(budget={"runs": 120}), 1)
+    asked = {"next": pipeline.next_answer(app, "exp-1"), "describe": pipeline.describe_answer(app, "exp-1")}
+    for what, answer in asked.items():
+        assert app.store.cached(pipeline.key_of(app, what, "exp-1")) == answer
+    assert pipeline.key_of(app, "next", "exp-1") != pipeline.key_of(app, "describe", "exp-1")
+    assert app.store.cached(pipeline.key_of(app, "next", "exp-1", {"check": True})) is None
+
+
 class Low(fakes_.FakeScorer):
     """Gives every run the same quality."""
 
