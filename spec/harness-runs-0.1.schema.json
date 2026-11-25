@@ -558,30 +558,6 @@
     {
       "if": {
         "required": [
-          "flow",
-          "id"
-        ],
-        "properties": {
-          "flow": {
-            "type": "object"
-          },
-          "id": {
-            "type": "string",
-            "pattern": "^run_"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "id": {
-            "pattern": "^run_[A-Za-z0-9._:-]{1,181}(?![\\s\\S])"
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "required": [
           "experiment"
         ],
         "properties": {
@@ -601,6 +577,30 @@
           },
           "replaces": {
             "$ref": "#/$defs/replaces"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "flow",
+          "id"
+        ],
+        "properties": {
+          "flow": {
+            "type": "object"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^run_"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "id": {
+            "pattern": "^run_[A-Za-z0-9._:-]{1,181}(?![\\s\\S])"
           }
         }
       }
