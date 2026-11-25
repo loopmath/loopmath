@@ -11,7 +11,8 @@ A column is named after what it marks, so that a reader can tell columns apart:
 
 Text that could be read as something else is written as JSON. A long value is cut, and ends with 16 characters of its
 digest, more than an id of the log has. So is a value that looks like one that was cut. A row holds 1 in the columns
-whose parts its key has, and 0 in the others; with `not`, whose first part it has.
+whose parts its key has, and 0 in the others; with `not`, whose first part it has. Each side of such a contrast has
+interactions of its own.
 """
 
 from __future__ import annotations
@@ -32,8 +33,8 @@ from ..contracts.interfaces import Design
 from ..contracts.values import is_name
 
 MODEL, EFFORT_PART = "model", "effort"  # the parts with a known prior spread, by the names the contracts read them by
-# The efforts the engine reads, as `frontier.commands.EFFORT` has them. A test holds the two together.
-EFFORT = ("low", "medium", "high", "xhigh", "max", "default", "")
+# The efforts the engine reads and their levels, as `frontier.commands.EFFORT` has them. A test holds the two together.
+EFFORT = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2, "": 2}
 NEARLY = 0.95  # the correlation above which two parts nearly always change together
 CUT, DIGEST = 60, 16  # how long the text of a value may be, and how much of its digest a cut one ends with
 LOOKS_CUT = re.compile(rf".{{{CUT - DIGEST - 3}}}\.\.\.[0-9a-f]{{{DIGEST}}}", re.DOTALL)
@@ -50,7 +51,7 @@ warnings.register("parts_nearly_together", "parts {names} nearly always change t
 @dataclass(frozen=True)
 class _Value:
     """A part with a value that differs from the base's, as a candidate states it. `mask` has a bit for each key that
-    has it. `known` when a prior knows the spread of the value."""
+    has it. `known` when a prior knows how it differs from the others."""
 
     part: str
     value: Any
@@ -83,6 +84,12 @@ class _Term:
         return {v.part for v in self.values}
 
     @property
+    def sides(self) -> list[_Term]:
+        """The values that the same keys have, for each side of a contrast. One for a term that is none."""
+        return [_Term(tuple(v for v in self.values if v.mask == mask))
+                for mask in dict.fromkeys(v.mask for v in self.values)]
+
+    @property
     def said(self) -> dict[str, Any]:
         """The parts and values that a key of this term has. A value with `not` is in the design's `merged` alone."""
         return copy.deepcopy({v.part: v.value for v in self.values if v.mask == self.mask})
@@ -108,7 +115,8 @@ class PartsDesigner:
         values = _values([parts[k] for k in described], None if base is None else parts[keys[base.name]], stated)
         known = [p for p in dict.fromkeys(p for k in described for p in parts[k])
                  if any(_is_known(p, parts[k][p], stated) for k in described if p in parts[k])]
-        terms, merged, overlap = _guard(values, (1 << len(described)) - 1)
+        # A listed key with no parts has a bit too, which no value has. It is on no side of a contrast.
+        terms, merged, overlap = _guard(values, (1 << len(pools)) - 1)
         crossed, same = _crossed(terms)
         columns = [(t.name, t.mask, (t.said,)) for t in terms] + crossed
         marks = {k: [float(bool(mask >> i & 1)) for _, mask, _ in columns] for i, k in enumerate(described)}
@@ -161,6 +169,20 @@ def _is_known(part: str, value: Any, stated: set[str]) -> bool:
     return part in stated or part == MODEL or (part == EFFORT_PART and isinstance(value, str) and value in EFFORT)
 
 
+def _is_told(part: str, value: Any, stated: set[str], others: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a prior knows how a part with a value differs from the parts of others. Two efforts of one level, such as
+    `default` and `high`, do not differ to it."""
+    if part != EFFORT_PART or part in stated or not _is_known(part, value, stated):
+        return _is_known(part, value, stated)
+    return any(_level(held) != EFFORT[value] for held in others)
+
+
+def _level(held: Mapping[str, Any]) -> int:
+    """The level of effort of some parts. The engine takes none, and one it does not read, for the usual one."""
+    value = held.get(EFFORT_PART, "")
+    return EFFORT[value if isinstance(value, str) and value in EFFORT else ""]
+
+
 # The columns.
 
 
@@ -178,23 +200,27 @@ def _values(parts: Sequence[Mapping[str, Any]], base: Mapping[str, Any] | None, 
         for text, (value, mask) in several.items():
             of_base = base is not None and part in base and _text(base[part]) == text
             if not of_base and mask != everyone:
-                out.append(_Value(part, value, f"{_shown(part)}={_shown(value)}", mask, _is_known(part, value, stated)))
+                others = [base] if base is not None else [h for i, h in enumerate(parts) if not mask >> i & 1]
+                out.append(_Value(part, value, f"{_shown(part)}={_shown(value)}", mask,
+                                  _is_told(part, value, stated, others)))
     return out
 
 
 def _guard(values: Sequence[_Value], everyone: int) -> tuple[list[_Term], list[Told], list[Told]]:
     """The overlap guard: the terms that are fitted, what was merged, and the warnings. No run can tell apart two values
     of different parts that the same keys have, or that split the keys between them. Those with a known prior spread
-    stay apart, and the priors split them. Each of the others goes into one term with the first."""
+    stay apart, and the priors split them. Each of the others goes into one term with the first, and with one of another
+    part where there is one."""
     terms: list[_Term] = []
     merged, split = [], []
     for several in _groups(values, everyone):
         sure, other = [v for v in several if v.known], [v for v in several if not v.known]
+        sure.sort(key=lambda v: v.part in {o.part for o in other})
         one = _Term((*sure[:1], *other))
         terms += [one, *(_Term((v,)) for v in sure[1:])]
         if len(one.values) > 1:
             merged.append(one)
-        if len(sure) > 1:
+        if len({v.part for v in sure}) > 1:
             split.append(_Term(tuple(sure)))
     said = [warnings.make(code, names=names)
             for code, groups in (("parts_merged", merged), ("parts_split_by_prior", split))
@@ -203,8 +229,9 @@ def _guard(values: Sequence[_Value], everyone: int) -> tuple[list[_Term], list[T
 
 
 def _groups(values: Sequence[_Value], everyone: int) -> list[list[_Value]]:
-    """The values that always change together. With no base, the values that the other keys have are the other side of
-    the same contrast, unless they are other values of the same parts: those say how the values of a part differ."""
+    """The values that always change together. With no base, the values that all the other keys have are the other side
+    of the same contrast, when each side has a part that the other has not. Two values of one part are no contrast of
+    two parts: they say how the values of it differ."""
     same: dict[int, list[_Value]] = {}
     for value in values:
         same.setdefault(value.mask, []).append(value)
@@ -214,7 +241,8 @@ def _groups(values: Sequence[_Value], everyone: int) -> list[list[_Value]]:
         if mask in done:
             continue
         others = same.get(everyone ^ mask, [])
-        if others and not {v.part for v in several} & {v.part for v in others}:
+        here, there = {v.part for v in several}, {v.part for v in others}
+        if here - there and there - here:
             done.add(everyone ^ mask)
             several = several + others
         out.append(several)
@@ -227,22 +255,24 @@ def _named(groups: Sequence[_Term], values: Sequence[_Value]) -> Iterator[str]:
     count = Counter(v.part for v in values)
     by: dict[tuple[str, ...], list[_Term]] = {}
     for group in groups:
-        by.setdefault(tuple(v.part for v in group.values), []).append(group)
+        by.setdefault(tuple(dict.fromkeys(v.part for v in group.values)), []).append(group)
     for parts, several in by.items():
-        if all(count[p] == len(several) for p in parts):
+        held = Counter(v.part for group in several for v in group.values)
+        if all(count[p] == held[p] for p in parts):
             yield _and([_shown(p) for p in parts])
         else:
             yield from (_and(group.labels) for group in several)
 
 
 def _crossed(terms: Sequence[_Term]) -> tuple[list[Column], list[Told]]:
-    """The interactions, and what became one: a column for each pair of terms that some keys have both of. One that
-    marks a single key is left out, since that key's own term is that interaction. One that marks what another column
-    marks is that column."""
-    first = {t.mask: t.name for t in reversed(terms)}
+    """The interactions, and what became one: a column for each pair of terms, or of sides of them, that some keys have
+    both of. One that marks a single key is left out, since that key's own term is that interaction. One that marks what
+    another column marks, or the other side of it, is that."""
+    sides = [side for term in terms for side in term.sides]
+    first = {t.mask: t.name for t in (*reversed(sides), *reversed(terms))}
     out: list[Column] = []
     same: dict[int, list[str]] = {}
-    for one, two in combinations([t for t in terms if t.mask.bit_count() > 1], 2):
+    for one, two in combinations([s for s in sides if s.mask.bit_count() > 1], 2):
         mask = one.mask & two.mask
         if mask.bit_count() < 2:
             continue
