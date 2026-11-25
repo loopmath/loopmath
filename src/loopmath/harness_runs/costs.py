@@ -21,8 +21,8 @@ def _table() -> Any:
     return load_prices()
 
 
-def price_tokens(model: str | None, tokens: dict[str, int]) -> tuple[float | None, str | None]:
-    """(usd, None) when the table prices `model`, else (None, the reason)."""
+def price_tokens(model: str | None, tokens: dict[str, int], table: Any = None) -> tuple[float | None, str | None]:
+    """(usd, None) when the table prices `model`, else (None, the reason). `table`: the packaged one by default."""
     if not model:
         return None, "no model recorded, so the tokens cannot be priced"
     from ..price import price_run
@@ -30,7 +30,7 @@ def price_tokens(model: str | None, tokens: dict[str, int]) -> tuple[float | Non
     rec = {"model": model, "tokens": {"in": int(tokens.get("input") or 0), "cache_read": int(tokens.get("cache_read") or 0),
                                       "cache_write": int(tokens.get("cache_write") or 0),
                                       "out": int(tokens.get("output") or 0)}}
-    priced = price_run(rec, _table())
+    priced = price_run(rec, _table() if table is None else table)
     if priced.get("usd") is None:
         return None, str(priced.get("reason") or f"no price row for {model}")
     return float(priced["usd"]), None

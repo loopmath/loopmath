@@ -1,0 +1,324 @@
+"""The interfaces between stations. A station implements one, passes its test class in `testing`, and is put in place
+by `loopmath.app`. Everything a station gives or takes is a plain value defined in this package."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping, Protocol, Sequence, runtime_checkable
+
+from .experiment import Candidate, Experiment
+from .lines import AppendReport, Line, Snapshot
+from .state import LoopState, Overview, RunRow
+
+NextAnswer = dict[str, Any]  # `loopmath.next/1`, made by `answers.next_answer`
+Report = dict[str, Any]  # `loopmath.describe/1`, made by `answers.describe_answer`
+Document = Mapping[str, Any]  # an OCP run document
+Statement = Mapping[str, Any]  # a stated prior: `{about, candidate, versus, part, value, sd}`
+
+
+class NotBuilt(NotImplementedError):
+    """A part of an interface that this module does not have yet."""
+
+
+# What stations hand to each other.
+
+
+@dataclass(frozen=True)
+class ScoreInput:
+    """What a scorer takes. Each run is `{id, arm, task, block}`; each reading is one that `readings.select` used, and
+    each of `skipped` is one that it left out, `{id, run, judge, name, why}`, of any run of the experiment."""
+
+    experiment: Experiment
+    runs: tuple[Mapping[str, Any], ...]
+    readings: tuple[Mapping[str, Any], ...]
+    skipped: tuple[Mapping[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class ScoreResult:
+    """What a scorer gives: each scored run's quality on 0 to 1 with its sd, the runs whose quality was cut to that
+    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings."""
+
+    quality: Mapping[str, tuple[float, float]]
+    cut: tuple[str, ...] = ()
+    skipped: tuple[Mapping[str, Any], ...] = ()
+    judges: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    warnings: tuple[Mapping[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class Design:
+    """How candidates become model columns. `keys` maps every name, a listed candidate's or an observed arm's, to its
+    key; names with identical parts share one. `listed` are the keys of listed candidates, which alone can win."""
+
+    keys: Mapping[str, str]
+    listed: tuple[str, ...]
+    parts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # by key
+    columns: tuple[str, ...] = ()
+    rows: Mapping[str, tuple[float, ...]] = field(default_factory=dict)  # by key, one number per column
+    merged: tuple[Mapping[str, Any], ...] = ()  # {parts, why}
+    known_spread: tuple[str, ...] = ()  # the parts whose spread a prior knows
+    cost_hints: Mapping[str, float] = field(default_factory=dict)  # by key
+    warnings: tuple[Mapping[str, Any], ...] = ()
+
+    def key_of(self, name: str) -> str:
+        """The key of a candidate's or an observed arm's name."""
+        return self.keys[name]
+
+    def names_of(self, key: str) -> tuple[str, ...]:
+        """The names that share a key."""
+        return tuple(n for n, k in self.keys.items() if k == key)
+
+
+# The log and the store.
+
+
+@runtime_checkable
+class Log(Protocol):
+    """The truth. Files of lines and attached files; nothing in it is ever changed or deleted."""
+
+    writer: str  # the name of this machine's file, without `.jsonl`
+
+    def append(self, lines: Sequence[Line], expect: str | None = None) -> AppendReport:
+        """Append lines by `lines.plan_append`, under one lock. With `expect` and another stamp, write nothing."""
+
+    def snapshot(self) -> Snapshot:
+        """Everything read at one moment by `lines.read`: the lines, the stamp and what was found."""
+
+    def read(self, kinds: Iterable[str] | None = None) -> list[Line]:
+        """The lines of `snapshot` that can be used, of the kinds asked for."""
+
+    def diagnostics(self) -> list[dict[str, Any]]:
+        """What reading found, as warnings."""
+
+    def repair(self) -> list[str]:
+        """Cut a torn last line of this machine's file. The names of the files that were cut."""
+
+    def attach(self, data: bytes) -> str:
+        """Keep a file, and give its sha256. The same bytes twice are one file. It takes the lock of `append`, since
+        a file that a line names is part of the stamp."""
+
+    def attached(self, sha256: str) -> bytes | None:
+        """The bytes of an attached file, or None."""
+
+    def stamp(self) -> str:
+        """The digest of `snapshot`."""
+
+
+@runtime_checkable
+class Store(Protocol):
+    """The cache: documents made from the log by `fold.fold`. Losing it loses nothing."""
+
+    as_of: dict[str, Any]  # what the last refresh gave
+
+    def refresh(self, log: Log, prices: Any) -> dict[str, Any]:
+        """Fold the log again when its stamp or the price table's digest changed. Gives `as_of`."""
+
+    def experiment(self, id: str) -> Experiment:
+        """One experiment. KeyError when the log has none of that id."""
+
+    def experiments(self) -> list[Experiment]:
+        """Every experiment, by id."""
+
+    def runs(self, experiment: str | None) -> list[Document]:
+        """The documents of an experiment's runs, or of every run, by time then id."""
+
+    def run(self, id: str) -> Document:
+        """The document of a run, by the id of its line. KeyError when there is none."""
+
+    def decisions(self, experiment: str | None) -> list[Line]:
+        """The decision lines of an experiment, or all of them, by time then id."""
+
+    def setup_lines(self, experiment: str | None) -> list[Line]:
+        """The experiment lines of an experiment with those that name none; with None, the ones that name none."""
+
+    def cached(self, key: str) -> dict[str, Any] | None:
+        """The answer cached under a key of `answers.key`."""
+
+    def cache(self, key: str, answer: Mapping[str, Any]) -> None:
+        """Cache an answer."""
+
+    def answer(self, id: str) -> dict[str, Any] | None:
+        """An answer that was cached, by its own id."""
+
+    def report(self) -> list[dict[str, Any]]:
+        """What was refused and what waits, as warnings."""
+
+
+# The stations.
+
+
+@runtime_checkable
+class Scorer(Protocol):
+    """Readings to quality."""
+
+    def score(self, given: ScoreInput) -> ScoreResult:
+        """A quality on 0 to 1, with its sd, for every run with at least one reading."""
+
+
+@runtime_checkable
+class Designer(Protocol):
+    """Candidates to model columns."""
+
+    def design(self, experiment: Experiment, observed: Sequence[str]) -> Design:
+        """The design of an experiment whose runs name the observed arms."""
+
+
+class Engine(Protocol):
+    """The belief of one experiment. A key is one fitted candidate, after pooling; an undeclared arm has a key too.
+
+    `tasks=None` means the search tasks under the experiment's task weights. A list means those tasks, with their weights
+    scaled to sum to 1. Quality is on 0 to 1; cost is in USD per run.
+    """
+
+    name: str
+    keys: list[str]
+    fit_kind: str  # "quick" or "full"
+    design: Design
+
+    def add(self, rows: Sequence[RunRow]) -> None:
+        """Take more runs. Adding runs in one call or in several gives the same belief, and a run id counts once."""
+
+    # The thin part.
+
+    def q(self, keys: Sequence[str], tasks: Sequence[str] | None = None) -> Any:
+        """The mean quality of each key, (K,)."""
+
+    def normal(self, keys: Sequence[str], tasks: Sequence[str] | None = None) -> tuple[Any, Any]:
+        """The joint normal of the keys' mean quality: mean (K,), covariance (K, K)."""
+
+    def by_task(self, keys: Sequence[str], tasks: Sequence[str]) -> tuple[Any, Any]:
+        """The quality of each key on each task: mean (K, T), sd (K, T)."""
+
+    def draws(self, keys: Sequence[str], n: int, rng: Any, tasks: Sequence[str] | None = None) -> tuple[Any, Any]:
+        """Joint draws of quality (n, K) and of the mean cost of a run (n, K), NaN for a key with no cost evidence."""
+
+    def c(self, keys: Sequence[str]) -> Any:
+        """The mean cost of a run of each key, (K,), NaN with no cost evidence."""
+
+    def c_interval(self, keys: Sequence[str], level: float) -> tuple[Any, Any]:
+        """The interval of that mean cost, at a level such as 0.9: lower (K,), upper (K,)."""
+
+    def plan_price(self, keys: Sequence[str]) -> list[float | None]:
+        """What a run of each key is planned to cost: its own cost with cost evidence, else its cost hint, else the mean
+        of the planned prices that are known, else None. Never an input of a verdict."""
+
+    def runs(self, key: str, task: str) -> int:
+        """How many runs of a key are on a task: a plain count."""
+
+    def support(self, key: str) -> dict[str, Any]:
+        """`own_runs`: runs that fill a block. `own_priced_runs`: those with dollars. `part_runs`: runs of other keys
+        that share a part. `prior_only`: no run says anything about the key."""
+
+    def misfit(self, key: str) -> str | None:
+        """None, what does not fit, or "not checked"."""
+
+    def notes(self) -> list[str]:
+        """What the engine itself has to say, such as a part it could not fit."""
+
+    # The full part.
+
+    def c_by_task(self, keys: Sequence[str], tasks: Sequence[str]) -> Any:
+        """The mean cost of a run of each key on each task, (K, T), NaN with no cost evidence."""
+
+    def lookahead(self, key: str, tasks: Sequence[str]) -> tuple[Any, Any]:
+        """One more run of a key on each of some tasks, all together. `shift` (K,): how far the mean quality of each
+        key of `keys` moves, in sd of the key's own move. `var_after` (K,): the variances after. The covariance is
+        that of `normal(self.keys)`: with D the change of that covariance and s the key, shift is
+        D[:, s] / sqrt(D[s, s])."""
+
+    def lookahead_pairs(self, pairs: Sequence[tuple[str, str]]) -> tuple[Any, Any]:
+        """The same for single runs (key, task): shift (n, K), var_after (n, K)."""
+
+    def lookahead_block(self, pairs: Sequence[tuple[str, str]], keys: Sequence[str]) -> Any:
+        """The covariance (K, K) of the keys' mean quality after one run on every (key, task) of a block, together."""
+
+    def effects(self) -> list[dict[str, Any]]:
+        """Each part's effect on quality: `{part, value, effect, sd, lo, hi}`."""
+
+
+class EngineFactory(Protocol):
+    """Builds an engine with no runs."""
+
+    def __call__(self, experiment: Experiment, design: Design, statements: Sequence[Statement], prices: Any) -> Engine:
+        """The engine of an experiment."""
+
+
+@runtime_checkable
+class LiveBelief(Protocol):
+    """The belief for live work, in the terms of `loopmath.belief.state` (tasks, configurations, acceptance rules)."""
+
+    def predict(self, task: Any, config: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                factors: Sequence[str] = ()) -> Any:
+        """The prediction of one configuration on a task."""
+
+    def predict_many(self, task: Any, configs: Sequence[Any], rule: Any = None, *, rescue_usd: float | None = None,
+                     factors: Sequence[str] = ()) -> list[Any]:
+        """The predictions of several configurations, in order."""
+
+    def predict_with_draws(self, task: Any, configs: Sequence[Any], rule: Any = None, *,
+                           rescue_usd: float | None = None, factors: Sequence[str] = ()) -> list[tuple[Any, dict]]:
+        """Each prediction with its joint draws."""
+
+    def lookahead(self, task: Any, explore: Any, goal: Any, candidates: Sequence[Any], rule: Any = None, *,
+                  rescue_usd: float | None = None) -> Any:
+        """What one run of a configuration would tell."""
+
+    def conditioned(self, task: Any, config: Any, rule: Any = None, rescue_usd: float | None = None) -> "LiveBelief":
+        """The belief after one more run at its predicted mean."""
+
+    def support(self, task: Any) -> dict[str, int]:
+        """How many runs stand behind a task, by level."""
+
+    def resolve_task(self, task: Any) -> tuple[Any, dict]:
+        """The task with what the fit recorded for it filled in, and what was filled."""
+
+    def task_notes(self, task: Any) -> list[str]:
+        """Plain notes on a task."""
+
+
+@runtime_checkable
+class Policy(Protocol):
+    """Decide: what to do next. Pure: the same experiment, belief and state give the same answer."""
+
+    def next(self, experiment: Experiment, engine: Engine, state: LoopState) -> NextAnswer:
+        """The answer, made by `answers.next_answer`, with any verdict from `goals.verdict`."""
+
+
+@runtime_checkable
+class Describer(Protocol):
+    """Describe."""
+
+    def describe(self, experiment: Experiment | None, engine: Engine | None, state: LoopState | Overview) -> Report:
+        """The report on an experiment, or with None on everything, made by `answers.describe_answer`."""
+
+
+@runtime_checkable
+class Generator(Protocol):
+    """Generate."""
+
+    def propose(self, experiment: Experiment, report: Report, options: Mapping[str, Any]) -> list[Candidate]:
+        """Candidates that could join. Every generator reads two options: `count`, the most candidates it gives, and
+        `parts`, the values a part may take: `{part: [value, ...]}`."""
+
+
+@runtime_checkable
+class PriorSource(Protocol):
+    """Priors."""
+
+    def statements(self, experiment: Experiment) -> list[Statement]:
+        """The priors stated for an experiment."""
+
+
+@runtime_checkable
+class PluginHost(Protocol):
+    """What a plugin may add."""
+
+    def add_command(self, group: str, name: str, add: Any) -> None:
+        """A command in a group."""
+
+    def add_generator(self, name: str, factory: Any) -> None:
+        """A way to propose candidates."""
+
+    def add_adapter(self, name: str, factory: Any) -> None:
+        """A reader of another tool's logs."""
