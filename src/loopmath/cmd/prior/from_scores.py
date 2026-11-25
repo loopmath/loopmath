@@ -29,8 +29,8 @@ def run(args: Any, app: Any) -> int:
     from . import number, put
 
     weight = None if args.weight is None else number("--weight", args.weight)
-    if weight is not None and weight <= 0:
-        raise Stop(f"--weight: a number above 0 is required, got {args.weight}")
+    if weight is not None and weight < scores.LEAST:
+        raise Stop(f"--weight: a number of runs above 0 is required, {scores.LEAST:g} at least, got {args.weight}")
     data = read_bytes(args.file)
     rows = _rows(data)
     name = "standard input" if args.file == "-" else PurePath(args.file).name
@@ -49,7 +49,7 @@ def run(args: Any, app: Any) -> int:
         if not mine:
             return new
         if {state.says(x["statement"]) for x in mine} == {state.says(x["statement"]) for x in new}:
-            held["lines"] = mine
+            held["lines"] = [x for n in found.names for x in mine if x["statement"]["candidate"] == n]
             return []
         raise Stop("earlier scores of " + ", ".join(dict.fromkeys(x["statement"]["candidate"] for x in mine)) +
                    " are in already, and to count some twice would weigh too much", hint="take them out first: "

@@ -14,6 +14,7 @@ from .source import source_of
 
 NAMED = 10  # how many problems of a file are named
 KIND = "scores"  # the kind of source of these statements
+LEAST = 1e-6  # the fewest runs the scores of a candidate can be set to weigh
 
 
 class BadScores(ValueError):
