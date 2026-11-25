@@ -270,17 +270,27 @@ def test_what_is_given_and_not_used_is_said():
 # The frontier command, which shares the model.
 
 
+def posterior(weight=1.0, before=None):
+    """A posterior of pass or fail runs after its refit. `before`: what an earlier version saved, from that run on."""
+    post = AdaptiveBelief(_prior(6), np.full((6, 12), 1 / 12), InertCost(6), list("abcdef")).post
+    rng = np.random.default_rng(24)  # at equal slopes the tau of these runs is another
+    chance = 1 / (1 + np.exp(-rng.uniform(0.2, 3, 12) * (rng.normal(size=(6, 1)) - rng.normal(size=12))))
+    for i in range(216):
+        if i == before:  # it has the counts of passes and of runs, and nothing else of them
+            for later in ("k1", "n1"):
+                post.__dict__.pop(later, None)
+        s, t = i % 6, i // 6 % 12
+        post.add(s, float(rng.random() < chance[s, t]), 1.0, t, weight)
+        post.fit()
+    post.refit(min_runs=0)
+    return post
+
+
 def test_a_snapshot_of_before_takes_the_next_run():
-    """A posterior that an earlier version saved has the counts of passes and of runs, and nothing else of them."""
-    posts = []
-    for before in (False, True):
-        post = AdaptiveBelief(_prior(3), np.full((3, 4), 0.25), InertCost(3), ["a", "b", "c"]).post
-        for i in range(60):
-            if i == 30 and before:
-                for later in ("k1", "n1"):
-                    post.__dict__.pop(later, None)
-            post.add(i % 3, float(i % 5 > 1), 1.0, i % 4)
-            post.fit()
-        post.refit(min_runs=0)
-        posts.append(post)
-    assert np.array_equal(posts[0].z, posts[1].z) and np.array_equal(posts[0].Cz, posts[1].Cz)
+    plain, saved = posterior(), posterior(before=100)
+    assert np.array_equal(plain.z, saved.z) and np.array_equal(plain.Cz, saved.Cz)
+
+
+def test_a_run_that_is_worth_just_over_one_moves_next_to_nothing():
+    plain, over = posterior(), posterior(1 + 1e-9)
+    assert abs(plain.tau - over.tau) < 1e-6 and np.allclose(plain.z, over.z, rtol=0, atol=1e-5)
