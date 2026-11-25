@@ -19,10 +19,12 @@ The list is the values that parts may take (`parts`), or the allowed edits of an
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from typing import Any, Mapping
 
 from ..contracts import warnings
 from ..contracts.experiment import Experiment
+from ..contracts.values import same_json
 from .common import BuiltIn, Edit, New, Proposal, count_option, label_of, parts_option
 
 warnings.register("edit_not_allowed", "{edit} is left out: {why}", "Change the list of allowed edits to try it.")
@@ -44,7 +46,9 @@ class Edits(BuiltIn):
 
 
 def edits_of(experiment: Experiment, options: Mapping[str, Any]) -> tuple[list[Edit], list[dict[str, Any]]]:
-    """The edits that options list, and a warning for each allowed edit that cannot be tried. Raises ValueError."""
+    """The edits that options list, and a warning for each allowed edit that cannot be tried. A part that is stated with
+    the value of an allowed edit is that edit: it is checked as one, and left out when it cannot be tried. Raises
+    ValueError."""
     out = [Edit(part, value, label_of(part, value))
            for part, values in parts_option(experiment, options).items() for value in values]
     if options.get("flow") is None:
@@ -52,8 +56,21 @@ def edits_of(experiment: Experiment, options: Mapping[str, Any]) -> tuple[list[E
     from ..flows import edits as carried
 
     arms, excluded = carried.candidates(flow_of(options["flow"]))
-    out += [Edit(*part_of(arm.edits[0]), label=arm.id, arm=arm) for arm in arms]
-    return out, [warnings.make("edit_not_allowed", edit=label_of(*part_of(e.edit)), why=e.reason) for e in excluded]
+    allowed = [Edit(*part_of(arm.edits[0]), label=arm.id, arm=arm, at=at) for at, arm in enumerate(arms)]
+    left = [Edit(*part_of(e.edit), label=label_of(*part_of(e.edit))) for e in excluded]
+    stated = []
+    for edit in out:
+        one = next((one for one in allowed if _same(one, edit)), None)
+        if one is not None:
+            stated.append(replace(one, label=edit.label))
+        elif not any(_same(one, edit) for one in left):
+            stated.append(edit)
+    return stated + allowed, [warnings.make("edit_not_allowed", edit=one.label, why=e.reason)
+                              for one, e in zip(left, excluded)]
+
+
+def _same(one: Edit, two: Edit) -> bool:
+    return one.part == two.part and same_json(one.value, two.value)
 
 
 def flow_of(doc: Any) -> Any:

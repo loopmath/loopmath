@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from loopmath.contracts.experiment import Candidate, Experiment, Goal
-from loopmath.generate import Screen
+from loopmath.generate import Edits, Screen
 from loopmath.ocp.canonical import flow_digest
 from loopmath.screen import design
 
@@ -170,16 +170,20 @@ def test_of_two_edits_that_do_not_go_together_the_first_stays(allow, left):
 
 
 def workflows(doc, candidates):
-    """The workflow of each candidate, after its allowed edits."""
+    """The workflow of each candidate, after the allowed edits that its parts name."""
     from loopmath.flows import edits as carried
     from loopmath.flows.records import Flow
+    from loopmath.generate.edits import part_of
 
     flow = Flow.from_document(doc)
-    step = {arm.id: arm.edits[0] for arm in carried.candidates(flow)[0]}
+    arms, excluded = carried.candidates(flow)
+    step = {json.dumps(part_of(edit)): edit for edit in [*(e.edit for e in excluded), *(arm.edits[0] for arm in arms)]}
     out = []
     for one in candidates:
         cfg = flow.configuration
-        for s in sorted((step[name] for name in one.name.split("+")), key=lambda s: s.kind == "drop"):
+        held = {json.dumps([part, value]) for part, value in one.parts.items()}
+        on = [edit for key, edit in step.items() if key in held]  # in the order of the flow's list
+        for s in sorted(on, key=lambda s: s.kind == "drop"):
             cfg = carried.apply(cfg, s, flow)
         assert [f for f in carried.validate(cfg) if f.level == "error"] == [], one.name
         out.append(cfg)
@@ -226,6 +230,59 @@ def test_an_edit_that_breaks_a_whole_arm_is_left_out_and_the_mirrors_stay(seed):
 def test_the_design_with_every_piece_dropped_is_made_again():
     got = Screen().proposal(an_experiment(), {}, {"flow": a_flow_that_may_drop_every_piece(), "seed": 0})
     assert [w["edit"] for w in got.warnings] == [DROPS[3]] and len(got.candidates) == 7
+
+
+@pytest.mark.parametrize("stated", [DROPS[:1], DROPS[3:], DROPS[1:3], DROPS])
+def test_a_stated_part_that_is_an_allowed_edit_is_checked_as_one(shell, stated):
+    doc = a_flow_that_may_drop_every_piece()
+    pieces = [label.removeprefix("drop-") for label in stated]
+    shell.define(("old", {}))
+    parts = [word for piece in pieces for word in ("--part", f"{piece}.drop", "true")]
+    got = shell.json("generate", "screen", "--flow", shell.file(doc), "--seed", "0", *parts, "--add")
+    found = shell.experiment().candidates
+    assert len(found) == 8 and [c.name for c in found[1:]] == [c["name"] for c in got["candidates"]]
+    assert all(cfg["workflow"]["pieces"] for cfg in workflows(doc, found))
+    [said] = got["warnings"]
+    kept = {part for c in found for part in c.parts}
+    assert said["code"] == "edit_not_screened" and "E010" in said["why"] and len(kept) == 3
+    assert {f"{piece}.drop" for piece in pieces[:3]} <= kept, "the first that is stated stays"
+    assert all(sum(part in c.parts for c in found) == 4 for part in kept), "an edit is not on in half"
+
+
+def test_a_stated_part_that_is_an_allowed_edit_goes_with_the_others_two_by_two():
+    select = {"harness": "api", "model": {"id": "claude-haiku-5-5"}}
+    doc = a_flow(pieces={"extract": {"widths": [2], "select": select, "drop": True}, "scout": {"efforts": ["low"]}})
+    doc["flow"]["acceptance_rule"]["requires"] = []
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    got = Screen().proposal(an_experiment(), {}, {"flow": doc, "parts": {"extract.drop": [True], "mine": ["x"]}})
+    assert [w["edit"] for w in got.warnings] == ["extract-width-2"]
+    assert {part for c in got.candidates for part in c.parts} == {"extract.drop", "mine", "scout.effort"}
+
+
+def test_the_order_in_which_parts_are_stated_does_not_change_the_workflows():
+    """Edits are applied in the order of the flow's list: a merge after a width at one of its pieces. The other way
+    round there would be no such piece."""
+    merges = FLOW["flow"]["allow"]["merges"]
+    select = {"harness": "api", "model": {"id": "claude-haiku-5-5"}}
+    doc = a_flow(pieces={"synthesize": {"widths": [2], "select": select}}, merges=merges)
+    parts = {"merge.extract+synthesize": [True], "synthesize.width": [2]}
+    got = [Screen().proposal(an_experiment(), {}, {"flow": doc, **more})
+           for more in ({}, {"parts": parts}, {"parts": dict(reversed(parts.items()))})]
+    assert [made.warnings for made in got] == [[], [], []]
+    assert all({json.dumps(c.parts, sort_keys=True) for c in made.candidates}
+               == {json.dumps(c.parts, sort_keys=True) for c in got[0].candidates} for made in got)
+    assert len(workflows(doc, got[1].candidates)) == 3
+
+
+@pytest.mark.parametrize("way", [Edits, Screen])
+def test_a_stated_part_that_is_an_allowed_edit_that_cannot_be_tried_is_left_out(way):
+    """The check after extract is required, and goes when the piece is dropped."""
+    doc = a_flow(pieces={"extract": {"drop": True}, "critic": {"drop": True}})
+    doc["flow"]["acceptance_rule"]["requires"] = ["claims-check"]
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    got = way().proposal(an_experiment(), {}, {"flow": doc, "parts": {"extract.drop": [True], "mine": ["x"]}})
+    assert [(w["code"], w["edit"]) for w in got.warnings] == [("edit_not_allowed", "extract.drop=true")]
+    assert {part for c in got.candidates for part in c.parts} == {"critic.drop", "mine"}
 
 
 def test_whole_arms_are_checked_when_the_count_is_small_too():

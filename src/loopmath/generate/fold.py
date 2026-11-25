@@ -163,12 +163,13 @@ def _wrong(flow: Any, on: list[Edit]) -> str | None:
 
 
 def _workflow(flow: Any, on: list[Edit]) -> dict[str, Any]:
-    """The configuration with the allowed edits among these on. A piece is dropped last, as in an arm of `flows.plan`.
-    Raises ValueError for one that cannot be made or is not valid."""
+    """The configuration with the allowed edits among these on, applied in the order of the flow's list with a dropped
+    piece last, as in an arm of `flows.plan`. Raises ValueError for one that cannot be made or is not valid."""
     from ..flows import edits as carried
 
     made = flow.configuration
-    for step in sorted((e.arm.edits[0] for e in on if e.arm is not None), key=lambda step: step.kind == "drop"):
+    steps = [(edit.arm.edits[0], edit.at) for edit in on if edit.arm is not None]
+    for step, _ in sorted(steps, key=lambda pair: (pair[0].kind == "drop", pair[1])):
         made = carried.apply(made, step, flow)
     errors = [f"{f.code} at {f.path}" for f in carried.validate(made) if f.level == "error"]
     if errors:
