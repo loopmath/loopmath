@@ -6,15 +6,16 @@ from __future__ import annotations
 import copy
 import json
 import re
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Iterator, Mapping
 
 from ..contracts import experiment as experiments
-from ..contracts.experiment import EXPERIMENT_KEY, INPUT, BadInput, Experiment
+from ..contracts.experiment import EXPERIMENT_KEY, INPUT, BadInput, Candidate, Experiment
 from ..contracts.lines import Line, Snapshot, kind_of, line_order, resolve
 from ..contracts.pipeline import TRIES
 from ..contracts.values import is_number, same_json
 from ..ocp import finite
 from ..output import counted
+from .parts import resolved
 
 NAMED = 6  # how many differences a message names
 CUT = 60  # how much of a value a message shows
@@ -63,34 +64,40 @@ def from_old(old: Experiment, ident: str, changes: Any) -> dict[str, Any]:
     return copy.deepcopy({**kept, **changes, "id": ident})
 
 
-def left_out(old: Experiment, names: Iterable[str]) -> dict[str, Any]:
+def left_out(old: Experiment, new: Experiment | None) -> dict[str, Any]:
     """What an old experiment has beside its input, and a new one made from that input does not: the candidates that
-    joined it, unless the new one has them under these names, and the number of priors stated for it."""
-    named = set(names)
-    return {"candidates": [c.name for c in old.candidates if c.joined and c.name not in named],
+    joined it, and the number of priors stated for it. A candidate is the same one when its name and its parts are, with
+    the base's value of each it does not mention. `conflicting`: those whose name the new one has with other parts."""
+    there = {} if new is None else {c.name: _parts(new, c) for c in new.candidates}
+    missing = [c.name for c in old.candidates
+               if c.joined and not (c.name in there and same_json(_parts(old, c), there[c.name]))]
+    return {"candidates": missing, "conflicting": [name for name in missing if name in there],
             "priors": sum(p.get("experiment") == old.id for p in old.priors)}
 
 
+def _parts(found: Experiment, c: Candidate) -> dict[str, Any]:
+    return resolved(c.parts, None if found.base is None else found.candidate(found.base))
+
+
 def clone(log: Any, old: str, new: str, changes: Any, *, at: str, prices: Any) -> tuple[Line, bool, dict[str, Any]]:
-    """Make a new experiment from an old one, whose input is read and written at one moment: when the log changes in
-    between, it is read again. Gives the line that holds, whether it was written now, and what was left out. Raises
-    what `from_old`, `define_line` and `put` do, and LogMoved."""
+    """Make a new experiment from an old one. What the two say is read at one moment, and the new one is written at it:
+    when the log changes in between, both are read again. Gives the line that holds, whether it was written now, and
+    what was left out. Raises what `from_old`, `define_line` and `put` do, and LogMoved."""
     for _ in range(TRIES):
-        found, stamp = source(log, old)
+        found, seen = source(log, old)
         line, data = define_line(from_old(found, new, changes), at=at, prices=prices)
         try:
-            line, written = put(log, line, data, expect=stamp)
+            line, written = put(log, line, data, seen)
         except LogMoved:
             continue
-        held = holding(log, new)
-        names = held[1].names if held is not None and held[1] is not None else ()
-        return line, written, left_out(found, names)
+        held = holding(log, log.snapshot(), new)
+        return line, written, left_out(found, None if held is None else held[1])
     raise LogMoved
 
 
-def source(log: Any, ident: str) -> tuple[Experiment, str]:
-    """An experiment of a log, and the stamp of the log it was read at. Raises Pending when an earlier define line of
-    it waits for its document, since that line holds when it comes."""
+def source(log: Any, ident: str) -> tuple[Experiment, Snapshot]:
+    """An experiment of a log, and what the log held when it was read. Raises Pending when an earlier define line of it
+    waits for its document, since that line holds when it comes."""
     seen = log.snapshot()
     linked = resolve(seen.lines, log.attached)
     found = linked.experiments.get(ident)
@@ -100,7 +107,7 @@ def source(log: Any, ident: str) -> tuple[Experiment, str]:
     if waiting:
         raise Pending(f"experiment {ident!r} has an earlier define line in the log, and what it says is not here: "
                       + waits_said(waiting), [held["document"]["sha256"] for held in waiting], own=False)
-    return found, seen.stamp
+    return found, seen
 
 
 # What is wrong with an input file.
@@ -231,20 +238,23 @@ def _margin(given: Mapping[str, Any]) -> str:
 # What is in the log.
 
 
-def put(log: Any, line: Line, data: bytes, expect: str | None = None) -> tuple[Line, bool]:
+def put(log: Any, line: Line, data: bytes, seen: Snapshot | None = None) -> tuple[Line, bool]:
     """Write a define line and the document it names, unless the experiment is there. Gives the line that holds, and
-    whether it was written now. Raises Taken when the id has another input, Pending when that cannot be known yet,
-    LogMoved when the log is not at the stamp that is expected, and NotWritten."""
-    held = holding(log, line["experiment"])
+    whether it was written now. `seen`: what the log held when the line was made, if it must still hold that. Raises
+    Taken when the id has another input, Pending when that cannot be known yet, LogMoved when the log does not hold
+    what was seen any more, and NotWritten."""
+    now = log.snapshot() if seen is None else seen
+    held = holding(log, now, line["experiment"])
     if held is None:
-        _none_pending(log, line)
+        _none_pending(now, line)
         log.attach(data)
-        report = log.append([line], expect=expect)
+        report = log.append([line], expect=None if seen is None else seen.stamp)
         if report.moved:
             raise LogMoved
         if report.ok:
             return line, report.count("written") == 1
-        held = holding(log, line["experiment"])  # one that waited for this very document, or came in between
+        # One that waited for this very document, or came in between.
+        held = holding(log, log.snapshot(), line["experiment"])
         if held is None:
             raise NotWritten("; ".join(item.reason or "" for item in report.items))
     first, found = held
@@ -256,17 +266,17 @@ def put(log: Any, line: Line, data: bytes, expect: str | None = None) -> tuple[L
     return first, False
 
 
-def holding(log: Any, ident: str) -> tuple[Line, Experiment | None] | None:
-    """The define line that holds an id in a log, with its experiment. None when no line does."""
-    linked = resolve(log.snapshot().lines, log.attached)
+def holding(log: Any, seen: Snapshot, ident: str) -> tuple[Line, Experiment | None] | None:
+    """The define line that holds an id in what a log held, with its experiment. None when no line does."""
+    linked = resolve(seen.lines, log.attached)
     line = linked.defines.get(ident)
     return None if line is None else (line, linked.experiments.get(ident))
 
 
-def _none_pending(log: Any, line: Line) -> None:
+def _none_pending(seen: Snapshot, line: Line) -> None:
     """Raises Pending when an earlier define line of the id waits for a document other than this one. The earliest line
     of an id holds, so when that document comes it is what the experiment says, whatever was run under this one."""
-    waiting = waiting_before(log.snapshot(), line)
+    waiting = waiting_before(seen, line)
     if waiting:
         raise Pending(f"experiment {line['experiment']!r} is in the log already, and what it says is not here: "
                       + waits_said(waiting), [held["document"]["sha256"] for held in waiting])

@@ -113,7 +113,7 @@ def test_what_the_old_one_has_beside_its_input_is_told(shell):
         {**line, "event": "prior", "id": "e-4",
          "statement": {"about": "quality", "candidate": "new", "versus": "old", "value": 0, "sd": 0.1}}]).ok
     said = from_old(shell)
-    assert said["left_out"] == {"candidates": ["late", "later"], "priors": 1}
+    assert said["left_out"] == {"candidates": ["late", "later"], "conflicting": [], "priors": 1}
     assert read(shell, "exp-2").names == ("old", "new") and read(shell, "exp-2").priors == ()
     out = shell("experiment", "define", "--from", "exp-1", "--id", "exp-2").splitlines()[1:]
     assert out == ["left out    candidate late, which joined exp-1 later; let it join with: experiment add",
@@ -281,3 +281,120 @@ def test_a_candidate_that_the_new_one_has_is_not_told_as_missing(shell):
     out = shell("experiment", "define", "--from", "exp-1", "--id", "exp-2")
     assert out == "exp-2 is defined already, from exp-1; ask what to run with: next --experiment exp-2\n"
     assert shell.json("experiment", "show", "exp-2")["candidates"][-1]["name"] == "late"
+
+
+def synced(shell, *given, name="laptop"):
+    """The define lines of inputs, as another machine's file, with their documents here."""
+    out = []
+    for n, one in enumerate(given):
+        line, data = experiments.define_line(one, at=f"2026-01-0{n + 1}T00:00:00+00:00",
+                                             prices=prices.load(shell.app.prices))
+        shell.app.log.attach(data)
+        out.append(log_lines.to_bytes(line))
+    shell.app.log.files[f"{name}.jsonl"] = b"".join(out)
+
+
+def test_a_destination_that_comes_with_another_source_is_not_confirmed(shell, monkeypatch):
+    """Both are read at one moment, so the new one that is there is compared with the source that is there with it."""
+    shell.define(testing.an_input(tasks={"ids": ["second"]}))
+    real, done = define.from_old, []
+
+    def made(*args):
+        out = real(*args)
+        if not done:
+            done.append(1)
+            synced(shell, testing.an_input(tasks={"ids": ["first"]}),
+                   testing.an_input(id="exp-2", tasks={"ids": ["second"]}))
+        return out
+
+    monkeypatch.setattr(define, "from_old", made)
+    said = from_old(shell, code=1)
+    assert said["error"].startswith("experiment 'exp-2' is defined already, with another input: ")
+    assert read(shell, "exp-1").tasks == ("first",) and read(shell, "exp-2").tasks == ("second",)
+    assert "tasks" in from_old(shell, code=1)["error"], "the retry says the same"
+
+
+def test_a_destination_that_comes_with_the_same_source_is_the_same(shell, monkeypatch):
+    shell.define(testing.an_input(tasks={"ids": ["second"]}))
+    real, done = define.from_old, []
+
+    def made(*args):
+        out = real(*args)
+        if not done:
+            done.append(1)
+            synced(shell, testing.an_input(id="exp-2", tasks={"ids": ["second"]}))
+        return out
+
+    monkeypatch.setattr(define, "from_old", made)
+    assert from_old(shell)["written"] is False and read(shell, "exp-2").tasks == ("second",)
+
+
+def test_a_destination_that_waited_is_compared_with_the_source_that_is_there_then(shell, monkeypatch):
+    """The new one waited for the very document that is attached, so the log is not the one that was seen. By the time
+    it is read again the source is another one."""
+    second = testing.an_input(id="exp-2", tasks={"ids": ["second"]})
+    shell.define({**second, "id": "exp-1"})
+    line, _ = experiments.define_line(second, at="2026-01-01T00:00:00+00:00", prices=prices.load(shell.app.prices))
+    shell.app.log.files["phone.jsonl"] = log_lines.to_bytes(line)
+    assert [held["experiment"] for held in shell.app.log.snapshot().held] == ["exp-2"], "it waits"
+    real, done = shell.app.log.append, []
+
+    def appended(*args, **kwargs):
+        out = real(*args, **kwargs)
+        if not done:
+            done.append(out)
+            synced(shell, testing.an_input(tasks={"ids": ["first"]}))
+        return out
+
+    monkeypatch.setattr(shell.app.log, "append", appended)
+    assert "tasks" in from_old(shell, code=1)["error"]
+    assert done[0].moved, "a document that a line waited for moves the log"
+
+
+def test_a_destination_that_waited_for_the_document_is_the_same(shell):
+    second = testing.an_input(id="exp-2", tasks={"ids": ["second"]})
+    shell.define({**second, "id": "exp-1"})
+    line, _ = experiments.define_line(second, at="2026-01-01T00:00:00+00:00", prices=prices.load(shell.app.prices))
+    shell.app.log.files["phone.jsonl"] = log_lines.to_bytes(line)
+    said = from_old(shell)
+    assert said["written"] is False and said["line"] == line["id"] and read(shell, "exp-2").tasks == ("second",)
+
+
+BASED = [{"name": "old", "base": True, "parts": {"model": "M"}}, {"name": "new"}]
+
+
+def joins(shell, ident, parts, name="late"):
+    shell.json("experiment", "add", "--file", shell.file({"name": name, "parts": parts}), "--experiment", ident)
+
+
+def test_a_candidate_of_another_configuration_under_the_same_name_is_told(shell):
+    shell.define(testing.an_input())
+    joins(shell, "exp-1", {"prompt": "v1"})
+    assert from_old(shell)["left_out"]["candidates"] == ["late"]
+    joins(shell, "exp-2", {"prompt": "v2"})
+    said = from_old(shell)
+    assert said["left_out"] == {"candidates": ["late"], "conflicting": ["late"], "priors": 0}
+    out = shell("experiment", "define", "--from", "exp-1", "--id", "exp-2").splitlines()[1:]
+    assert out == ["left out    candidate late, which joined exp-1 later; exp-2 has another candidate of that name"]
+
+
+def test_a_candidate_with_the_same_resolved_parts_is_not_told(shell):
+    """The base's value is the same whether a candidate states it or leaves it out."""
+    shell.define(testing.an_input(candidates=BASED))
+    joins(shell, "exp-1", {"prompt": "v1"})
+    from_old(shell)
+    joins(shell, "exp-2", {"prompt": "v1", "model": "M"})
+    assert from_old(shell)["left_out"] == {"candidates": [], "conflicting": [], "priors": 0}
+    joins(shell, "exp-1", {"prompt": "v2"}, "more")
+    joins(shell, "exp-2", {"prompt": "v2", "model": "N"}, "more")
+    assert from_old(shell)["left_out"] == {"candidates": ["more"], "conflicting": ["more"], "priors": 0}
+
+
+def test_a_base_that_differs_makes_another_configuration(shell):
+    shell.define(testing.an_input(candidates=BASED))
+    joins(shell, "exp-1", {"prompt": "v1"})
+    changed = {"candidates": [{"name": "old", "base": True, "parts": {"model": "N"}}, {"name": "new"}]}
+    from_old(shell, changed)
+    joins(shell, "exp-2", {"prompt": "v1"})
+    said = from_old(shell, changed)
+    assert said["left_out"] == {"candidates": ["late"], "conflicting": ["late"], "priors": 0}

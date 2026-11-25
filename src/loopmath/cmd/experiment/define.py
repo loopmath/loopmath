@@ -57,8 +57,9 @@ def run(args: Any, app: Any) -> int:
     text = [f"{ident} is {what}{'' if old is None else f', from {old}'}; ask what to run with: {show.ask_next(ident)}"]
     if missing is not None:
         held.update({"from": old, "left_out": missing})
-        text += [f"left out    candidate {name}, which joined {old} later; let it join with: experiment add"
-                 for name in missing["candidates"]]
+        text += [f"left out    candidate {name}, which joined {old} later; "
+                 + (f"{ident} has another candidate of that name" if name in missing["conflicting"]
+                    else "let it join with: experiment add") for name in missing["candidates"]]
         if missing["priors"]:
             text.append(f"left out    {counted(missing['priors'], 'prior')} stated for {old}")
     return emit(args, held, "\n".join(text))
