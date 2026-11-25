@@ -1,0 +1,358 @@
+"""The designer of candidates with parts: the keys, the columns, and each guard with its message."""
+
+import copy
+import itertools
+
+import pytest
+
+from loopmath.contracts import pipeline, testing
+from loopmath.contracts import experiment as experiments
+from loopmath.contracts.builders import START
+from loopmath.contracts.warnings import codes
+from loopmath.experiment import PartsDesigner, PlainDesigner
+
+
+class TestPartsDesigner(testing.DesignerContract):
+    def make(self):
+        return PartsDesigner()
+
+
+def a_line(event, ident, **more):
+    return {"schema": "loopmath.log/0.1", "kind": "experiment", "event": event, "experiment": "exp-1", "id": ident,
+            "at": START, **more}
+
+
+def design_of(base=None, observed=(), priors=(), joined=(), **candidates):
+    """The design of candidates given by their parts. `base` are the parts of a base named `old`."""
+    given = [] if base is None else [{"name": "old", "base": True, "parts": base}]
+    given += [{"name": name, "parts": parts} for name, parts in candidates.items()]
+    lines = [a_line("candidate", f"e-c{i}", candidate=held) for i, held in enumerate(joined)]
+    lines += [a_line("prior", f"e-p{i}", statement=held) for i, held in enumerate(priors)]
+    found = experiments.read(experiments.from_input(testing.an_input(candidates=given)), lines)
+    before = copy.deepcopy(found)
+    design = PartsDesigner().design(found, observed)
+    assert found == before, "an experiment is not changed"
+    assert design == PartsDesigner().design(found, list(reversed(observed)))
+    assert set(design.rows) == set(design.keys.values())
+    assert all(len(row) == len(design.columns) and set(row) <= {0.0, 1.0} for row in design.rows.values())
+    assert len(set(design.columns)) == len(design.columns)
+    return design
+
+
+def marks(design):
+    """The keys that each column marks."""
+    return {name: {k for k, row in design.rows.items() if row[i]} for i, name in enumerate(design.columns)}
+
+
+def said(design, code=None):
+    return [w["text"] if code is None else w["names"] for w in design.warnings if code in (None, w["code"])]
+
+
+# The keys.
+
+
+def test_a_part_that_is_not_mentioned_has_the_value_of_the_base():
+    design = design_of({"model": "m1", "prompt": "a"}, one={"prompt": "b"}, two={"model": "m1", "prompt": "b"},
+                       three={"tools": ["x"]})
+    assert design.parts == {"old": {"model": "m1", "prompt": "a"}, "one": {"model": "m1", "prompt": "b"},
+                            "three": {"model": "m1", "prompt": "a", "tools": ["x"]}}
+    assert design.key_of("two") == "one" and design.names_of("one") == ("one", "two")
+    assert marks(design) == {"prompt=b": {"one"}, 'tools=["x"]': {"three"}}
+
+
+def test_names_with_identical_parts_share_a_key_and_the_warning_names_them():
+    design = design_of({"m": 1}, one={"m": 2}, two={"m": 2.0}, three={"m": 2}, other={"m": True}, text={"m": "2"})
+    assert design.listed == ("old", "one", "other", "text")
+    assert said(design) == ["candidates one, two and three have the same parts, so their runs are pooled"]
+    assert design.columns == ("m=2", "m=true", 'm="2"')
+
+
+@pytest.mark.parametrize("parts", [{"m": 1}, {"m": 1, "n": {"b": [1, 2], "a": None}},
+                                   {"n": {"a": None, "b": [1, 2.0]}}])
+def test_a_candidate_with_the_parts_of_the_base_is_pooled_with_it(parts):
+    design = design_of({"m": 1, "n": {"a": None, "b": [1, 2]}}, same=parts)
+    assert design.keys == {"old": "old", "same": "old"} and design.listed == ("old",)
+    assert design.columns == () and said(design, "identical_parts") == ["old and same"]
+
+
+def test_the_key_of_the_base_is_its_name_wherever_it_is_listed():
+    found = testing.an_experiment(candidates=[{"name": "same", "parts": {"m": 1}}, {"name": "x", "parts": {"m": 2}},
+                                              {"name": "old", "base": True, "parts": {"m": 1}}])
+    design = PartsDesigner().design(found, [])
+    assert design.keys == {"same": "old", "x": "x", "old": "old"} and design.listed == ("old", "x")
+    assert list(design.keys) == ["same", "x", "old"], "the names stay in their order"
+
+
+def test_candidates_with_no_parts_have_keys_of_their_own_and_are_in_no_column():
+    design = design_of({"m": 1}, box={}, crate={}, one={"m": 2})
+    assert design.keys == {n: n for n in ("old", "box", "crate", "one")} and said(design) == []
+    assert design.parts["box"] == {} and design.rows["box"] == design.rows["crate"] == (0.0,)
+
+
+def test_an_observed_arm_that_is_not_listed_is_not_eligible():
+    design = design_of({"m": 1}, ["stray", "one", "stray", "adrift"], one={"m": 2})
+    assert design.keys == {n: n for n in ("old", "one", "adrift", "stray")} and design.listed == ("old", "one")
+    assert design.rows["stray"] == design.rows["adrift"] == (0.0,) and "stray" not in design.parts
+
+
+def test_a_candidate_that_joins_is_in_the_design():
+    late = {"name": "late", "parts": {"m": 3}, "cost_hint_usd": 0.5}
+    design = design_of({"m": 1}, joined=[late, {"name": "twin", "parts": {"m": 2}}], one={"m": 2})
+    assert design.listed == ("old", "one", "late") and design.key_of("twin") == "one"
+    assert marks(design) == {"m=2": {"one"}, "m=3": {"late"}} and design.cost_hints == {"late": 0.5}
+
+
+def test_the_cost_hint_of_a_key_is_the_first_that_is_stated():
+    found = testing.an_experiment(candidates=[
+        {"name": "old", "base": True, "parts": {"m": 1}}, {"name": "a", "parts": {"m": 2}},
+        {"name": "b", "parts": {"m": 2}, "cost_hint_usd": 0}, {"name": "c", "parts": {"m": 2}, "cost_hint_usd": 3}])
+    assert PartsDesigner().design(found, []).cost_hints == {"a": 0}
+
+
+def test_a_design_is_not_tied_to_its_experiment():
+    found = testing.an_experiment(candidates=[{"name": "old", "base": True, "parts": {"tools": ["a", {"b": 1}]}},
+                                              {"name": "new", "parts": {"m": [1]}}])
+    before = copy.deepcopy(found)
+    design = PartsDesigner().design(found, [])
+    design.parts["new"]["tools"].append("c")
+    design.parts["old"]["tools"][1]["b"] = 2
+    design.parts["new"]["m"].append(2)
+    assert found == before
+
+
+# The columns.
+
+
+def grid(models=("m0", "m1", "m2"), efforts=("low", "high"), **more):
+    return {f"{m}-{e}": {"model": m, "effort": e, **more} for m, e in itertools.product(models, efforts)}
+
+
+@pytest.mark.parametrize("base", [True, False])
+def test_the_pin_a_plain_grid_of_models_and_efforts_has_main_effects_only(base):
+    """The guard changes nothing on it and warns of nothing, so an engine's own tuned terms are all there is."""
+    cells = grid(("m0", "m1", "m2", "m3"), ("low", "medium", "high"))
+    design = design_of(cells.pop("m0-low"), **cells) if base else design_of(**cells)
+    models, efforts = ["m1", "m2", "m3"], ["medium", "high"]
+    if not base:
+        models, efforts = ["m0", *models], ["low", *efforts]
+    assert set(design.columns) == {*(f"model={m}" for m in models), *(f"effort={e}" for e in efforts)}
+    for m in models:
+        assert marks(design)[f"model={m}"] == {k for k, held in design.parts.items() if held["model"] == m}
+    assert design.warnings == () and design.merged == () and design.known_spread == ("model", "effort")
+    assert design.listed == tuple(design.parts) and len(design.listed) == 12
+
+
+def test_three_parts_with_more_columns_than_candidates_keep_their_interactions():
+    """Two of every three combinations of the values, so each pair of values is in two candidates."""
+    cells = {f"c{i}{j}{k}": {"prompt": i, "tools": j, "check": k} for i, j, k in itertools.product((1, 2, 3), repeat=3)
+             if (i + j + k) % 3}
+    design = design_of({"prompt": 0, "tools": 0, "check": 0}, **cells)
+    crossed = [c for c in design.columns if " & " in c]
+    assert len(design.listed) == 19 and len(design.columns) == 36 and len(crossed) == 27
+    for column in crossed:
+        both = {part: int(value) for part, value in (side.split("=") for side in column.split(" & "))}
+        assert marks(design)[column] == {k for k, held in design.parts.items() if both.items() <= held.items()}
+        assert len(marks(design)[column]) == 2
+    assert design.warnings == () and design.merged == ()
+
+
+def test_an_interaction_that_marks_one_key_is_not_added():
+    cells = {"a": {"m": 2}, "b": {"n": 2}, "both": {"m": 2, "n": 2}}
+    assert design_of({"m": 1, "n": 1}, **cells).columns == ("m=2", "n=2")
+    more = design_of({"m": 1, "n": 1, "o": 1}, **cells, third={"m": 2, "n": 2, "o": 2})
+    assert marks(more)["m=2 & n=2"] == {"both", "third"} and more.columns == ("m=2", "n=2", "o=2", "m=2 & n=2")
+
+
+def test_a_main_effect_that_marks_one_key_is_kept():
+    assert marks(design_of({"m": 1}, one={"m": 2})) == {"m=2": {"one"}}
+
+
+def test_a_key_is_one_key_whatever_its_names():
+    """Two names that are pooled are one key, so an interaction that both have marks a single key."""
+    design = design_of({"m": 1, "n": 1}, a={"m": 2}, b={"n": 2}, both={"m": 2, "n": 2}, twin={"m": 2, "n": 2})
+    assert design.columns == ("m=2", "n=2") and design.listed == ("old", "a", "b", "both")
+
+
+def test_columns_that_are_identical_become_one_and_the_design_says_which():
+    """Every candidate with the tools has the new prompt, so the two together mark what the tools mark."""
+    design = design_of({"p": 1, "t": 1, "o": 1}, a={"p": 2}, b={"p": 2, "t": 2}, c={"p": 2, "t": 2, "o": 2},
+                       d={"o": 2}, e={"p": 2, "o": 2})
+    assert marks(design) == {"p=2": {"a", "b", "c", "e"}, "t=2": {"b", "c"}, "o=2": {"c", "d", "e"},
+                             "p=2 & o=2": {"c", "e"}}
+    assert design.merged == ({"parts": ["t=2", "p=2 & t=2"], "why": "they mark the same candidates"},)
+    assert design.warnings == ()
+
+
+def test_interactions_that_are_identical_to_each_other_become_one():
+    design = design_of({"p": 1, "t": 1, "o": 1}, a={"p": 2}, b={"t": 2}, c={"o": 2}, d={"p": 2, "t": 2, "o": 2, "x": 1},
+                       e={"p": 2, "t": 2, "o": 2})
+    assert [c for c in design.columns if "&" in c] == ["p=2 & t=2"]
+    assert design.merged == ({"parts": ["p=2 & t=2", "p=2 & o=2", "t=2 & o=2"],
+                              "why": "they mark the same candidates"},)
+
+
+def test_with_no_base_each_value_that_varies_has_a_column():
+    design = design_of(one={"m": 1, "same": "s"}, two={"m": 2, "same": "s"}, three={"m": 2, "same": "s", "n": 1},
+                       box={})
+    assert marks(design) == {"m=1": {"one"}, "m=2": {"two", "three"}, "n=1": {"three"}}
+    assert design_of(only={"m": 1}, box={}).columns == ()
+
+
+def test_a_base_with_no_parts_has_another_value_of_each_part():
+    design = design_of({}, one={"m": 1}, two={"m": 1, "n": 1})
+    assert marks(design) == {"m=1": {"one", "two"}, "n=1": {"two"}} and design.parts["old"] == {}
+    assert design.rows["old"] == (0.0, 0.0)
+
+
+def test_a_part_that_a_candidate_leaves_open_is_not_the_value_null():
+    assert marks(design_of({"m": 1}, one={"n": None}, two={"m": 2})) == {"n=null": {"one"}, "m=2": {"two"}}
+
+
+def test_the_names_of_columns_cannot_be_taken_for_each_other():
+    texts = ["a", "a ", "a=b", "a & b", "a + b", '"a"', "1", "true", "", "\n", "x" * 70, "x" * 69 + "y", "é", "{}"]
+    values = [*texts, 1, 1.5, True, False, None, [], {}, ["a"], {"a": 1}, {"a": 1.5}, 10 ** 25]
+    design = design_of({"p": "base", "p=a": "base"}, **{f"c{i}": {"p": v} for i, v in enumerate(values)},
+                       **{f"d{i}": {"p=a": v} for i, v in enumerate(values)})
+    assert len(design.columns) == 2 * len(values) and not any(len(c) > 130 or "\n" in c for c in design.columns)
+    assert {"p=a", 'p="a=b"', 'p="1"', "p=1", "p=é", 'p=["a"]', '"p=a"=a'} <= set(design.columns)
+
+
+# The overlap guard.
+
+
+def test_parts_that_always_change_together_are_merged():
+    design = design_of({"prompt": "v1", "tools": "none"}, new={"prompt": "v2", "tools": "web"}, other={"check": "on"})
+    assert marks(design) == {"prompt=v2 + tools=web": {"new"}, "check=on": {"other"}}
+    assert design.merged == ({"parts": ["prompt=v2", "tools=web"], "why": "they always change together"},)
+    assert said(design) == ["parts prompt and tools always change together, so they are fitted as one term"]
+    assert design.warnings[0]["hint"] == "Run a candidate in which only one of them changes."
+
+
+def test_parts_with_several_values_that_always_change_together_are_named_once():
+    design = design_of({"p": 1, "t": 1}, a={"p": 2, "t": 2}, b={"p": 3, "t": 3}, c={"p": 4, "t": 4})
+    assert design.columns == ("p=2 + t=2", "p=3 + t=3", "p=4 + t=4")
+    assert said(design, "parts_merged") == ["p and t"] and len(design.merged) == 3
+
+
+def test_where_only_some_values_change_together_those_are_named():
+    design = design_of({"p": 1, "t": 1}, a={"p": 2, "t": 2}, b={"p": 3})
+    assert marks(design) == {"p=2 + t=2": {"a"}, "p=3": {"b"}}
+    assert said(design, "parts_merged") == ["p=2 and t=2"]
+
+
+def test_two_parts_with_a_known_spread_are_both_kept():
+    design = design_of({"model": "m1", "effort": "low"}, new={"model": "m2", "effort": "high"})
+    assert marks(design) == {"model=m2": {"new"}, "effort=high": {"new"}} and design.merged == ()
+    assert said(design) == ["parts model and effort always change together and are told apart only by their priors"]
+    assert design.known_spread == ("model", "effort")
+
+
+def test_one_part_with_a_known_spread_and_one_without_are_merged():
+    design = design_of({"prompt": "a", "model": "m1"}, new={"prompt": "b", "model": "m2"})
+    assert design.columns == ("model=m2 + prompt=b",), "the part with the known spread comes first"
+    assert said(design, "parts_merged") == ["model and prompt"] and said(design, "parts_split_by_prior") == []
+
+
+def test_three_parts_of_which_two_have_a_known_spread():
+    design = design_of({"model": "m1", "prompt": "a", "effort": "low"},
+                       new={"model": "m2", "prompt": "b", "effort": "high"})
+    assert design.columns == ("model=m2 + prompt=b", "effort=high")
+    assert said(design, "parts_merged") == ["model and prompt"]
+    assert said(design, "parts_split_by_prior") == ["model and effort"]
+
+
+def test_three_parts_that_always_change_together():
+    design = design_of({"a": 1, "b": 1, "c": 1}, new={"a": 2, "b": 2, "c": 2}, more={"d": 2})
+    assert design.columns == ("a=2 + b=2 + c=2", "d=2") and said(design, "parts_merged") == ["a, b and c"]
+
+
+STATED = {"about": "quality", "part": "prompt", "value": 0, "sd": 0.05}
+
+
+@pytest.mark.parametrize("more, known", [
+    ([STATED], True), ([{**STATED, "part": "other"}], False), ([{**STATED, "about": "cost"}], False),
+    ([{"about": "quality", "candidate": "new", "value": 0, "sd": 0.05}], False), ([], False)])
+def test_a_part_for_which_a_spread_is_stated_has_a_known_spread(more, known):
+    design = design_of({"model": "m1", "prompt": "a"}, priors=more, new={"model": "m2", "prompt": "b"})
+    assert design.known_spread == (("model", "prompt") if known else ("model",))
+    assert said(design, "parts_split_by_prior") == (["model and prompt"] if known else [])
+    assert said(design, "parts_merged") == ([] if known else ["model and prompt"])
+    assert design.columns == (("model=m2", "prompt=b") if known else ("model=m2 + prompt=b",))
+
+
+def test_a_stated_spread_that_is_removed_is_not_known():
+    doc = experiments.from_input(testing.an_input(candidates=[{"name": "old", "base": True},
+                                                              {"name": "x", "parts": {"prompt": 1}}]))
+    stated, gone = a_line("prior", "e-1", statement=STATED), a_line("prior_remove", "e-2", target="e-1")
+    for lines, known in (([stated], ("prompt",)), ([stated, gone], ())):
+        assert PartsDesigner().design(experiments.read(doc, lines), []).known_spread == known
+
+
+def test_an_interaction_of_parts_that_were_merged_is_one_column():
+    design = design_of({"p": 1, "t": 1, "m": 1}, a={"p": 2, "t": 2}, b={"p": 2, "t": 2, "m": 2}, c={"m": 2},
+                       d={"p": 2, "t": 2, "m": 2, "x": 1})
+    assert [c for c in design.columns if "&" in c] == ["p=2 + t=2 & m=2"]
+    assert design.merged == ({"parts": ["p=2", "t=2"], "why": "they always change together"},)
+
+
+def test_a_candidate_that_joins_can_end_an_overlap():
+    late = {"name": "late", "parts": {"p": 2}}
+    overlap = design_of({"p": 1, "t": 1}, new={"p": 2, "t": 2})
+    ended = design_of({"p": 1, "t": 1}, joined=[late], new={"p": 2, "t": 2})
+    assert said(overlap, "parts_merged") == ["p and t"] and said(ended) == []
+    assert marks(ended) == {"p=2": {"new", "late"}, "t=2": {"new"}}
+
+
+def nearly(size):
+    """As many candidates with both of two parts as without any, and one more with the first alone. A third part tells
+    them apart."""
+    with_both = {f"a{i}": {"p": 2, "t": 2, "i": i} for i in range(1, size)}
+    with_none = {f"b{i}": {"i": i} for i in range(1, size)}
+    return design_of({"p": 1, "t": 1, "i": 0}, **with_both, **with_none, one={"p": 2, "i": 0})
+
+
+def test_parts_that_nearly_always_change_together_get_a_warning_only():
+    far, near = nearly(15), nearly(25)
+    assert said(far) == []
+    assert said(near) == ["parts p=2 and t=2 nearly always change together, so their effects are hard to tell apart"]
+    assert near.warnings[0]["code"] == "parts_nearly_together" and "parts_nearly_together" in codes()
+    assert {"p=2", "t=2"} <= set(near.columns)
+    assert not any(m["why"] == "they always change together" for m in near.merged)
+
+
+def test_values_that_never_come_together_are_no_overlap():
+    cells = {f"a{i}": {"p": 2, "i": i} for i in range(30)} | {f"b{i}": {"t": 2, "i": i} for i in range(30)}
+    assert said(design_of({"p": 1, "t": 1, "i": -1}, **cells)) == []
+
+
+# In an application.
+
+
+def test_the_warnings_reach_next_and_describe(make_shell):
+    shell = make_shell(designer=PartsDesigner)
+    shell.define(testing.an_input(candidates=[
+        {"name": "old", "base": True, "parts": {"model": "m1", "effort": "low", "prompt": "a"}},
+        {"name": "new", "parts": {"model": "m2", "effort": "high"}},
+        {"name": "twin", "parts": {"model": "m2", "effort": "high"}},
+        {"name": "other", "parts": {"prompt": "b", "tools": "web"}}]))
+    wanted = {"identical_parts", "parts_merged", "parts_split_by_prior"}
+    for command in ("next", "describe"):
+        assert wanted <= {w["code"] for w in shell.json(command, "--experiment", "exp-1")["warnings"]}
+
+
+def test_runs_of_two_names_with_identical_parts_are_pooled(make_shell):
+    shell = make_shell(designer=PartsDesigner)
+    shell.define(testing.an_input(candidates=[{"name": "old", "base": True, "parts": {"m": 1}},
+                                              {"name": "new", "parts": {"m": 2}}, {"name": "twin", "parts": {"m": 2}}]))
+    rows = [testing.a_row(f"r-{arm}", experiment="exp-1", arm=arm, pair="t1#1")
+            for arm in ("old", "new", "twin", "box")]
+    assert shell.app.log.append(rows + [testing.a_score(f"s-{r['arm']}", r["id"]) for r in rows]).ok
+    seen = pipeline.look(shell.app, "exp-1")
+    assert seen.engine.keys == ["old", "new", "box"] and seen.design.listed == ("old", "new")
+    assert seen.engine.support("new")["own_runs"] == 2
+
+
+def test_with_no_parts_it_gives_what_the_plain_designer_gives():
+    found = testing.an_experiment(candidates=[{"name": "old", "base": True}, {"name": "new", "cost_hint_usd": 1}])
+    one, two = (made().design(found, ["stray"]) for made in (PartsDesigner, PlainDesigner))
+    assert one == two
