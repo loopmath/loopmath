@@ -319,6 +319,40 @@ def test_00_the_report_on_everything_says_of_a_decision_what_the_report_on_the_e
     assert text.code == 0 and all(name in text.out for name in c.frame.names), text.said
 
 
+def test_00_what_another_experiment_says_of_a_shared_part_reaches_the_report_on_everything_alone(shop):
+    """No row of the plan's table. It joins `engine-main`'s belief of everything with `experiment-full` and
+    `describe-full`: two experiments in one log whose candidates share parts. The report on everything counts for
+    each candidate the runs of others that share a part with it, in whichever experiment, and its belief moves with
+    them. What an experiment says of itself does not move by the other experiment."""
+    one = shop.customer(Scenario(candidates="shared_parts"), change=named("one"))
+    one.play()
+    alone, was = describe(one), one.seam.cmd("describe")
+    two = shop.customer(Scenario(candidates="shared_parts", seed=2), beside=one, change=named("two"))
+    two.play()
+    now = one.seam.cmd("describe")
+    assert was.code == 0 and now.code == 0, (was.said, now.said)
+    for name in one.names:
+        assert belief(describe(one), name) == pytest.approx(belief(alone, name), abs=1e-9)
+    if one.seam.fake & {"everything", "describer", "designer"}:  # a fake of these knows no part, or no belief of all
+        return
+    parts = {f"{c.experiment}/{name}": dict(c.frame.truth.arms[name].parts) for c in (one, two) for name in c.names}
+
+    def support(told) -> dict[str, int]:
+        held = {c["name"]: c for c in told.data["candidates"]}
+        runs = {name: c["own_runs"] for name, c in held.items()}
+        for name, c in held.items():  # the runs of every other candidate that has a part of this one
+            others = [o for o in held if o != name and parts[name].items() & parts[o].items()]
+            assert c["support"]["part_runs"] == sum(runs[o] for o in others), (name, c["support"], runs)
+            assert c["support"]["own_runs"] == runs[name] > 0
+        return {name: c["support"]["part_runs"] for name, c in held.items()}
+
+    before, after = support(was), support(now)
+    assert set(before) == {f"one/{name}" for name in one.names} and set(after) == set(parts)
+    assert all(after[name] > before[name] for name in before)
+    moved = [candidate(now.data, name)["quality"] - candidate(was.data, name)["quality"] for name in before]
+    assert any(abs(step) > 1e-6 for step in moved), "the runs of the second experiment tell of the first one's parts"
+
+
 def test_00_while_runs_are_taken_next_and_describe_show_the_same_dollars_left(shop):
     """No row of the plan's table. It joins `decide-many` with the `budget` that every answer shows (the contracts'
     `goals.left_with_takes`): a run that is taken and not here yet is going to be paid, so what it was planned to cost
