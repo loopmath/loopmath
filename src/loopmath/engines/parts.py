@@ -25,7 +25,7 @@ from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design
 from ..frontier.cost import FrontierCost, anchors
-from ..frontier.model import N_EFFORT, ModelConfig, build_prior, family
+from ..frontier.model import N_EFFORT, ModelConfig, build_prior, family, step_prior
 
 MODEL, EFFORT = "model", "effort"  # the parts the prior knows, by name
 LEVELS = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2, "": 2}  # as `frontier.commands.EFFORT`
@@ -45,6 +45,7 @@ class Terms:
     effort: np.ndarray  # (S,), the level
     columns: np.ndarray  # (S, C), those with a term of their own
     unused: list[str]  # the parts that differ and have no term at all
+    alone: Sequence[bool] = ()  # whether the key has no parts beside some that have, and so tells them nothing
 
 
 def text(value: Any) -> str:
@@ -85,13 +86,14 @@ def read(design: Design, experiment: Experiment, keys: Sequence[str]) -> Terms:
 
     rows = np.array([tuple(design.rows.get(k) or (0.0,) * len(design.columns)) for k in keys], float)
     rows = rows.reshape(len(keys), len(design.columns))
-    tuned_column = [(part := design.part_of(j)) is not None and _is_tuned(*part) for j in range(len(design.columns))]
+    tuned_column = [(part := design.part_of(j)) is not None and is_tuned(*part) for j in range(len(design.columns))]
     own = rows.any(0) & ~np.array(tuned_column, bool)
     return Terms(models, [MODEL in p for p in parts.values()], effort, rows[:, own],
-                 [] if design.columns else _unused([p for p, is_one in zip(parts.values(), described) if is_one]))
+                 [] if design.columns else _unused([p for p, is_one in zip(parts.values(), described) if is_one]),
+                 [some and not is_one for is_one in described])
 
 
-def _is_tuned(part: str, value: Any) -> bool:
+def is_tuned(part: str, value: Any) -> bool:
     """Whether the prior has a term of its own for a part's value."""
     return part == MODEL or (part == EFFORT and _known(value))
 
@@ -118,7 +120,24 @@ def prior(terms: Terms) -> dict[str, Any]:
     """The tuned prior of the keys."""
     pool = SimpleNamespace(S=len(terms.models), model=terms.models, fam=[family(m) for m in terms.models],
                            effort=terms.effort)
-    return build_prior(pool, _benchmarks(), ModelConfig(effort_prior="learned"), parts=_kernel(terms))
+    out = build_prior(pool, _benchmarks(), ModelConfig(effort_prior="learned"), parts=_kernel(terms))
+    return _apart(out, terms.alone)
+
+
+def _apart(out: dict[str, Any], alone: Sequence[bool]) -> dict[str, Any]:
+    """The prior with no covariance of the quality of a key with no parts with that of any other key, where some keys
+    have parts. Nothing but its name tells such a key from another, so what one shows says nothing of the next. A design
+    whose keys all have no parts has the prior that the frontier had before parts (D19): its names share a level."""
+    if not any(alone):
+        return out
+    keep = ~np.array(alone)
+    mask = np.outer(keep, keep) | np.eye(len(keep), dtype=bool)
+    st = out["steps"]["q"]
+    for name in ("base", "mats", "model_mats"):
+        held = st[name]
+        st[name] = held * mask if name == "base" else type(held)(m * mask for m in held)
+    out["m0"], out["S0"] = step_prior(st, st["spread0"])
+    return out
 
 
 def _kernel(terms: Terms) -> np.ndarray | None:
@@ -132,6 +151,21 @@ def _benchmarks() -> Any:
                        float_precision="round_trip")
 
 
+# Effects.
+
+
+def gap(models: Sequence[str], levels: Sequence[int], fitted: np.ndarray | None) -> float:
+    """The prior variance of how far apart two settings are in ability, less that of their own terms, on the scale of a
+    setting's own term: of two models at one effort, or of two efforts of one model. `fitted` has the spreads of the
+    effort steps, when they were refitted."""
+    pool = SimpleNamespace(S=2, model=list(models), fam=[family(m) for m in models], effort=np.array(levels, int))
+    cfg = ModelConfig(effort_prior="learned")
+    steps = build_prior(pool, _benchmarks(), cfg)["steps"]["q"]
+    spread = steps["spread0"] if fitted is None else np.concatenate([fitted[:3], np.ones(len(steps["ladder"]))])
+    S0 = step_prior(steps, spread)[1]
+    return max(float(S0[0, 0] + S0[1, 1] - 2 * S0[0, 1]) - 2 * cfg.tau_u ** 2, 0.0)
+
+
 # Cost.
 
 
@@ -139,9 +173,11 @@ def model_prices(terms: Terms, table: Any) -> tuple[np.ndarray, np.ndarray]:
     """What a run of each key costs by its model, and whether a benchmark measured it. NaN for a key whose parts name no
     model, one that no benchmark and no price is known of, and with no price table. 0 for a model that is free.
 
-    The formula is that of `frontier.commands.frontier_cost`, with two differences. The dollars of the benchmarks go with
-    the prices of their day, so they are taken at those of the table. And a model with a price alone, where none of the
-    others has a benchmark, is taken at what the benchmarks cost for each dollar of price; today's has 1 dollar there."""
+    The formula is that of `frontier.commands.frontier_cost`, with three differences. The dollars of the benchmarks go
+    with the prices of their day, so they are taken at those of the table. A model with a price, whose benchmark's day
+    is not known (`PAID_AT`), is taken at its price and not at that benchmark, and does not say what others cost for
+    each dollar of price. And a model with a price alone, where none of the others has a benchmark, is taken at what the
+    benchmarks cost for each dollar of price; today's has 1 dollar there."""
     size = len(terms.models)
     tb, price, free = np.full(size, np.nan), np.full(size, np.nan), np.zeros(size, bool)
     if table is None:
@@ -157,8 +193,7 @@ def model_prices(terms: Terms, table: Any) -> tuple[np.ndarray, np.ndarray]:
         if paid is not None:
             free[i] = paid == 0
             price[i] = paid * np.exp(COST_STEP * (effort - 4))
-            if model in PAID_AT:
-                tb[i] *= paid / PAID_AT[model]
+            tb[i] = tb[i] * paid / PAID_AT[model] if model in PAID_AT else np.nan
     known, good = np.isfinite(tb) & (tb > 0), np.isfinite(price) & (price > 0)
     level = None if np.any(known & good) else _usual_level(source)
     out = np.where(known | good, anchors(tb, price, level=level), np.nan)

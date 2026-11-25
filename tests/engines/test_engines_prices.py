@@ -109,6 +109,19 @@ def test_a_model_that_has_a_price_and_no_benchmark_is_not_taken_for_a_dollar(tmp
     assert c == d == pytest.approx((a + b) / 2)  # the mean of those that are known
 
 
+def test_a_benchmark_of_an_unknown_day_gives_way_to_the_price_of_its_model(tmp_path):
+    """The model has benchmark dollars, and nobody knows at what prices. A change of its own price moves its plan price
+    in proportion, and no other model's."""
+    arms = {"x": Arm(0.5, None, {"model": "gpt-5-6-sol", "effort": "default"}, base=True),
+            "y": Arm(0.5, None, {"model": OPUS, "effort": "default"})}
+    plan = []
+    for rates in ((2.0, 10.0), (4.0, 20.0)):
+        table = price_table(tmp_path, {**RATES, "gpt-5-6-sol": rates})
+        plan.append(filled(arms, table, skip=("x", "y")).plan_price(["x", "y"]))
+    assert plan[1][0] == pytest.approx(2 * plan[0][0]) and plan[1][1] == plan[0][1]
+    assert "gpt-5-6-sol" not in parts.PAID_AT and plan[0][0] > 0
+
+
 def test_with_no_price_table_no_model_has_a_price():
     engine = filled(models(), skip=MODELS)
     assert engine.plan_price(list(MODELS)) == [None] * 3

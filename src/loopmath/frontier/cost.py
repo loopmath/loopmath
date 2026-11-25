@@ -188,6 +188,8 @@ class FrontierCost:
 
     Run variance is shrunk to sigma0 using the study's sufficient statistics.
     Width refits rebuild the mean-preserving centre before fitting the posterior.
+    A stated cost is centred with the run variance its dollars are read with, so that
+    the stated mean is the one that is given back, whatever that variance is.
     """
 
     fixed = None
@@ -223,14 +225,17 @@ class FrontierCost:
         self.sx = np.zeros(self.S)
         self.sxx = np.zeros(self.S)
         self.csum = np.zeros(self.S)
+        self.sig2 = np.full(self.S, self.sigma0 ** 2)
         self._set_widths(self.widths)
         self.fit()
 
     def _prior(self, widths: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         K = sum(w * w * c for w, c in zip(widths, self.components.values())) + np.eye(self.S) * 1e-9
+        run = self.sigma0 ** 2
         if self.fixed is not None:
             K = K + self.fixed
-        return np.log(self.anchor) - (np.diag(K) + self.sigma0 ** 2) / 2, K
+            run = np.where(np.diag(self.fixed) > 0, self.sig2, run)
+        return np.log(self.anchor) - (np.diag(K) + run) / 2, K
 
     def _set_widths(self, widths: np.ndarray) -> None:
         self.widths = np.asarray(widths, float).copy()
@@ -260,6 +265,8 @@ class FrontierCost:
     def fit(self) -> None:
         xbar, ss = self._statistics()
         self.sig2 = (self.nu0 * self.sigma0 ** 2 + ss) / (self.nu0 + np.maximum(self.nc - 1, 0))
+        if self.fixed is not None:
+            self._set_widths(self.widths)
         O = np.flatnonzero(self.nc > 0)
         if not len(O):
             self.mc, self.Sc = self.mc0.copy(), self.Sc0.copy()

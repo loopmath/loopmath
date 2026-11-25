@@ -616,16 +616,19 @@ class TaskPosterior(PoolMixin, Posterior):
     `stated` are priors on q itself, each (s, r, value, sd): q_s, or q_s - q_r where r is not None, was seen at `value`
     with a normal error of sd `sd`. They are terms of the posterior beside the runs, so a refit of the prior, the slopes
     or tau keeps them, and they count as no run. q is taken as it is read (`moments`): by its mean and its expected
-    slopes under the posterior. So a full fit goes around until these and the posterior agree.
+    slopes under the posterior. So a full fit goes around until these and the posterior agree. The draws of z are of the
+    same posterior (`_stated_draws`).
     """
 
     k1 = n1 = None  # kst and nst with at most one pass or fail run per draw, from the first draw that is worth more on
     stated = ()
+    _alone = None  # (z, L): the posterior of the runs without the stated priors, when draws with some are asked for
 
     def __init__(self, prior, weights, tau=1.5, slope=None, cost=None, stated=()):
         if len(stated):
             self.stated = tuple((int(s), None if r is None else int(r), float(v), float(sd)) for s, r, v, sd in stated)
         self.W = np.asarray(weights, float)                       # S x T, rows sum to 1
+        self.Wq = self.W                                          # those of the stated priors, whatever W is read with
         self.S_, self.T = self.W.shape
         S, T = self.S_, self.T
         self.prior_ = prior
@@ -761,7 +764,7 @@ class TaskPosterior(PoolMixin, Posterior):
     def _view(self):
         S, T = self.S_, self.T
         p = self._p(self.z)
-        self._Lz = None
+        self._Lz = self._alone = None
         # delta-method view of logit q_s
         q = (self.W * p).sum(1)
         d = self.W * p * (1 - p) * self.a[None, :]                 # dq_s / d theta_s per task
@@ -774,7 +777,7 @@ class TaskPosterior(PoolMixin, Posterior):
         self.Sq = (self.Sq + self.Sq.T) / 2 + 1e-9 * np.eye(S)
         self._fit_cost()
 
-    def _hess(self, p):
+    def _hess(self, p, said=True):
         S = self.S_
         Wf = self.nst * p * (1 - p) * self.a[None, :] ** 2
         H = self.Pz.copy()
@@ -782,7 +785,7 @@ class TaskPosterior(PoolMixin, Posterior):
         H[S + np.arange(self.T), S + np.arange(self.T)] += Wf.sum(0)
         H[:S, S:] -= Wf
         H[S:, :S] -= Wf.T
-        if self.stated:
+        if said and self.stated:
             x, _, precision = self._said
             H = H + x.T @ (precision[:, None] * x)
         return H
@@ -830,6 +833,97 @@ class TaskPosterior(PoolMixin, Posterior):
         x, seen, precision = self._said
         return x.T @ (precision * (seen - x @ z))
 
+    def _runs_alone(self):
+        """The posterior of the runs and the prior, with no stated prior: its mode and the Cholesky factor of its
+        covariance. The slopes and tau are those of the fit with them."""
+        if self._alone is None:
+            z = self.z.copy()
+            for _ in range(200):
+                p = self._p(z)
+                r = (self.kst - self.nst * p) * self.a[None, :]
+                g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0)
+                step = np.linalg.solve(self._hess(p, False), g)
+                step *= min(1.0, 2.0 / max(np.abs(step).max(), 1e-12))
+                z = z + step
+                if np.abs(step).max() < 1e-8:
+                    break
+            Cz = np.linalg.inv(self._hess(self._p(z), False))
+            Cz = (Cz + Cz.T) / 2
+            self._alone = z, np.linalg.cholesky(Cz + 1e-10 * np.eye(len(z)))
+        return self._alone
+
+    def _stated_draws(self, K, rng):
+        """Draws of z under the stated priors: of the posterior of the runs alone, weighted by how likely each makes
+        what is stated of the actual q. So a statement is heard once, on what is stated and not on a line through it.
+
+        Few draws of the runs alone are near a sure statement. So in the directions that the statements look along, as
+        many as there are statements, each draw is taken anew around where it agrees best (`_agree`), or with 1 chance
+        in 5 as the runs alone have it, and weighted for that."""
+        z, L = self._runs_alone()
+        value, sd = np.array([v for *_, v, _ in self.stated]), np.array([s for *_, s in self.stated])
+        V = np.linalg.qr((self._looks(self.z[None])[1][0] @ L).T)[0]  # S + T by at most m, in units of the sds of z
+        A, size = V.T @ L.T, V.shape[1]
+        held, weight = [], []
+        for _ in range(0, max(4 * K, 4096), 2048):
+            u = rng.standard_normal((2048, len(z)))
+            rest = z + (u - u @ V @ V.T) @ L.T
+            at, H = self._agree(rest, A, value, sd)
+            root = np.linalg.cholesky(np.linalg.inv(H))
+            c = at + np.einsum("kij,kj->ki", root, rng.standard_normal((len(u), size)))
+            c = np.where(rng.random((len(u), 1)) < 0.2, u @ V, c)
+            off = c - at
+            near = np.linalg.slogdet(H)[1] / 2 - np.einsum("ki,kij,kj->k", off, H, off) / 2
+            plain, Z = -(c ** 2).sum(1) / 2, rest + c @ A
+            said = -(((value - self._looks(Z, False)[0]) / sd) ** 2).sum(1) / 2
+            held.append(Z)
+            weight.append(plain + said - np.logaddexp(near + np.log(0.8), plain + np.log(0.2)))
+        Z, weight = np.concatenate(held), np.concatenate(weight)
+        upto = np.cumsum(np.exp(weight - weight.max()))
+        taken = np.searchsorted(upto, (rng.random() + np.arange(K)) / K * upto[-1])
+        return Z[rng.permutation(np.minimum(taken, len(Z) - 1))]
+
+    def _agree(self, rest, A, value, sd):
+        """Where `rest` + c A agrees best with what is stated, with a standard normal prior on c, and the curvature
+        there. Gauss-Newton, each step at most 2 sds long and halved where it does not help."""
+        c = np.zeros((len(rest), len(A)))
+
+        def off(c, h):
+            return (c ** 2).sum(1) + (((value - h) / sd) ** 2).sum(1)
+
+        for _ in range(50):
+            h, x = self._looks(rest + c @ A)
+            best, J = off(c, h), (x @ A.T) / sd[:, None]
+            H = np.eye(len(A)) + J.transpose(0, 2, 1) @ J
+            step = np.linalg.solve(H, (np.einsum("kmi,km->ki", J, (value - h) / sd) - c)[..., None])[..., 0]
+            step *= np.minimum(1.0, 2.0 / np.maximum(np.abs(step).max(1), 1e-12))[:, None]
+            for _ in range(20):
+                worse = off(c + step, self._looks(rest + (c + step) @ A, False)[0]) > best
+                if not worse.any():
+                    break
+                step[worse] /= 2
+            step[worse] = 0.0
+            c = c + step
+            if np.abs(step).max() < 1e-3:
+                break
+        J = (self._looks(rest + c @ A)[1] @ A.T) / sd[:, None]
+        return c, np.eye(len(A)) + J.transpose(0, 2, 1) @ J
+
+    def _looks(self, Z, slopes=True):
+        """What is stated of each draw of z, and its slopes: (K, m) and (K, m, S + T)."""
+        S = self.S_
+        h = np.zeros((len(Z), len(self.stated)))
+        x = np.zeros((len(Z), len(self.stated), S + self.T)) if slopes else None
+        for i, (s, r, *_) in enumerate(self.stated):
+            for at, sign in ((s, 1.0), (r, -1.0)):
+                if at is not None:
+                    p = 1 / (1 + np.exp(-self.a * (Z[:, [at]] - Z[:, S:])))
+                    h[:, i] += sign * (p @ self.Wq[at])
+                    if slopes:
+                        d = self.Wq[at] * self.a * p * (1 - p)
+                        x[:, i, at] += sign * d.sum(1)
+                        x[:, i, S:] -= sign * d
+        return h, x
+
     def _fit_cost(self):
         self.cost.fit()
         self._Lq = self._Lc = None
@@ -847,7 +941,8 @@ class TaskPosterior(PoolMixin, Posterior):
         if self._Lz is None:
             self._Lz = np.linalg.cholesky(self.Cz + 1e-10 * np.eye(len(self.z)))
         _, Lc = self.chol()
-        Z = self.z + rng.standard_normal((K, len(self.z))) @ self._Lz.T
+        Z = (self._stated_draws(K, rng) if self.stated else
+             self.z + rng.standard_normal((K, len(self.z))) @ self._Lz.T)
         M = (self.cost.sample_latent(K, rng) if isinstance(self.cost, StudyCost)
              else np.log(self.cost.sample_mean(K, rng)) - self.sig2 / 2)
         P = 1 / (1 + np.exp(-self.a * (Z[:, :S, None] - Z[:, None, S:])))  # K x S x T
@@ -886,7 +981,8 @@ class TaskPosterior(PoolMixin, Posterior):
         if self._Lz is None:
             self._Lz = np.linalg.cholesky(self.Cz + 1e-10 * np.eye(len(self.z)))
         _, Lc = self.chol()
-        Z = self.z + rng.standard_normal((K, len(self.z))) @ self._Lz.T
+        Z = (self._stated_draws(K, rng) if self.stated else
+             self.z + rng.standard_normal((K, len(self.z))) @ self._Lz.T)
         M = (self.cost.sample_latent(K, rng) if isinstance(self.cost, StudyCost)
              else np.log(self.cost.sample_mean(K, rng)) - self.sig2 / 2)
         P = 1 / (1 + np.exp(-self.a * (Z[:, :S, None] - Z[:, None, S:])))

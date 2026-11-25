@@ -9,6 +9,7 @@ from engine_worlds import full, planted, price_table
 
 from loopmath.contracts import builders
 from loopmath.contracts.builders import Arm
+from loopmath.contracts.state import RunRow
 from loopmath.contracts.testing import a_truth
 from loopmath.engines.frontier import FrontierEngine
 
@@ -40,6 +41,70 @@ def test_a_stated_difference_is_one_look_at_it(value, sd):
     weight = np.array([1 / before[1] ** 2, 1 / sd ** 2])
     assert after[0] == pytest.approx(weight @ [before[0], value] / weight.sum(), abs=0.01)
     assert after[1] == pytest.approx(weight.sum() ** -0.5, rel=0.05)
+
+
+def seen(engine):
+    q, _ = engine.draws(["new", "old"], 20000, np.random.default_rng(0))
+    return q[:, 0] - q[:, 1]
+
+
+def test_the_draws_hear_a_statement_once_on_what_is_stated():
+    """The draws that decide are of the posterior that `normal` reports: a difference that is stated, far more sure than
+    the prior, is as sure in both, and the draws are nowhere near the edge of it."""
+    stated = {"about": "quality", "candidate": "new", "versus": "old", "value": 0.3, "sd": 0.01}
+    engine = filled([stated], skip=("old", "new", "more"))
+    gain, (mean, sd) = seen(engine), contrast(engine)
+    assert mean == pytest.approx(0.3, abs=0.002) and sd == pytest.approx(0.01, rel=0.05)
+    assert gain.mean() == pytest.approx(mean, abs=0.002) and gain.std() == pytest.approx(sd, rel=0.05)
+    assert np.mean(np.abs(gain - 0.3) < 0.02) > 0.93 and np.abs(gain - 0.3).max() < 0.05
+
+
+@pytest.mark.parametrize("sd", [0.01, 0.05])
+def test_the_draws_are_those_of_the_exact_posterior_of_a_statement(sd):
+    """With no runs: the prior's own draws, each weighted by the density of the statement on its actual difference."""
+    engine = filled([{"about": "quality", "candidate": "new", "versus": "old", "value": 0.3, "sd": sd}],
+                    skip=("old", "new", "more"))
+    post, rng = engine._belief().post, np.random.default_rng(4)
+    at = [engine._at[k] for k in ("new", "old", "more")]
+    z = post.z0 + rng.standard_normal((400000, len(post.z0))) @ np.linalg.cholesky(np.linalg.inv(post.Pz)).T
+    q = np.stack([1 / (1 + np.exp(-(z[:, [s]] - z[:, post.S_:]))) @ post.W[s] for s in at], axis=1)
+    weight = np.exp(-(((q[:, 0] - q[:, 1] - 0.3) / sd) ** 2) / 2)
+    mean = weight @ q / weight.sum()
+    spread = np.sqrt(weight @ (q - mean) ** 2 / weight.sum())
+    drawn, _ = engine.draws(["new", "old", "more"], 20000, np.random.default_rng(0))
+    assert drawn.mean(0) == pytest.approx(mean, abs=0.01) and drawn.std(0) == pytest.approx(spread, rel=0.04)
+    off = q[:, 0] - q[:, 1] - (mean[0] - mean[1])
+    assert (drawn[:, 0] - drawn[:, 1]).std() == pytest.approx(math.sqrt(weight @ off ** 2 / weight.sum()), rel=0.04)
+
+
+@pytest.mark.parametrize("sd", [0.05, 0.2])
+def test_the_draws_have_the_spread_that_is_reported(sd):
+    """Beside some runs too: the difference, and the quality of one, are the same in the moments and in the draws."""
+    stated = {"about": "quality", "candidate": "new", "versus": "old", "value": 0.1, "sd": sd}
+    engine = filled([stated], blocks=1)
+    gain, (mean, reported) = seen(engine), contrast(engine)
+    assert gain.mean() == pytest.approx(mean, abs=0.03) and gain.std() == pytest.approx(reported, rel=0.15)
+    q, _ = engine.draws(["new"], 20000, np.random.default_rng(0))
+    one, cov = engine.normal(["new"])
+    assert q[:, 0].mean() == pytest.approx(one[0], abs=0.03) and q[:, 0].std() == pytest.approx(math.sqrt(cov[0, 0]),
+                                                                                                  rel=0.2)
+
+
+def test_two_statements_are_heard_in_the_draws():
+    said = [{"about": "quality", "candidate": "new", "versus": "old", "value": 0.1, "sd": 0.03},
+            {"about": "quality", "candidate": "more", "value": 0.6, "sd": 0.02}]
+    engine = filled(said, skip=("old", "new", "more"))
+    q, _ = engine.draws(["new", "old", "more"], 20000, np.random.default_rng(0))
+    mean, cov = engine.normal(["new", "old", "more"])
+    assert np.std(q[:, 0] - q[:, 1]) == pytest.approx(math.sqrt(cov[0, 0] + cov[1, 1] - 2 * cov[0, 1]), rel=0.1)
+    assert q[:, 2].std() == pytest.approx(0.02, rel=0.1) and q[:, 2].mean() == pytest.approx(0.6, abs=0.01)
+
+
+def test_a_stated_quality_at_the_edge_is_taken():
+    engine = filled([{"about": "quality", "candidate": "new", "value": 1.0, "sd": 0.01},
+                     {"about": "quality", "candidate": "old", "value": 0.0, "sd": 1e-6}], skip=("new", "old", "more"))
+    q, _ = engine.draws(["new", "old"], 2000, np.random.default_rng(0))
+    assert np.all(np.isfinite(q)) and np.all((q >= 0) & (q <= 1)) and q[:, 0].mean() > 0.9 > 0.1 > q[:, 1].mean()
 
 
 def test_a_stated_quality_of_one_candidate():
@@ -160,6 +225,26 @@ def test_no_fit_of_the_widths_moves_a_stated_cost(tmp_path):
     lo, hi = engine._belief().c_interval(0.9)
     half = 1.6449 * math.sqrt(variance)
     assert math.log(hi[3] / lo[3]) == pytest.approx(2 * half, rel=1e-3)
+
+
+@pytest.mark.parametrize("sd", [2.0, 1e-9])
+def test_the_same_stated_cost_again_says_the_same_dollars(sd):
+    said = {"about": "cost", "candidate": "new", "value": 2.0, "sd": sd}
+    for n in (1, 2, 3):
+        assert filled([said] * n, skip=("new",)).plan_price(["new"])[0] == pytest.approx(2.0, rel=1e-9)
+
+
+def test_a_stated_cost_gives_back_the_dollars_that_agree_with_it():
+    """Forty bills of exactly what was stated: the dollars are not what the prior's own spread of a run would make of
+    them."""
+    said = {"about": "cost", "candidate": "new", "value": 3.0, "sd": 0.001}
+    engine = filled([said], skip=("new",))
+    assert engine.plan_price(["new"])[0] == pytest.approx(3.0, rel=1e-9)
+    bills = [RunRow(f"b{i:03d}", "new", f"t{i % 10:02d}", 0.5, 0.0, 3.0, f"t{i % 10:02d}#{i // 10 + 1}", True)
+             for i in range(40)]
+    engine.add(bills)
+    (lo,), (hi,) = engine.c_interval(["new"], 0.9)
+    assert engine.c(["new"])[0] == pytest.approx(3.0, rel=1e-3) and lo < 3.0 < hi
 
 
 def test_two_statements_on_a_cost_are_taken_together():

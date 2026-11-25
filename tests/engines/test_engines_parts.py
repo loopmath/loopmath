@@ -200,7 +200,7 @@ def test_what_is_not_run_is_learned_from_its_parts():
     engine = filled(experiment, design, [r for r in rows if r.key != last])
     mean, cov = engine.normal([last, "box"])
     assert abs(mean[0] - quality[-1]) < 0.1 < abs(mean[1] - quality[-1]) and 3 * cov[0, 0] < cov[1, 1]
-    assert engine.support(last)["prior_only"] and engine.support(last)["part_runs"] == 6 * 48
+    assert not engine.support(last)["prior_only"] and engine.support(last)["part_runs"] == 6 * 48  # they say something
 
 
 def test_a_candidate_that_joins_late_ends_close_to_one_from_the_start():
@@ -217,6 +217,34 @@ def test_a_candidate_that_joins_late_ends_close_to_one_from_the_start():
         near += int((np.abs(mean - mean_late) < 2 * np.sqrt(np.diag(cov) + np.diag(cov_late))).sum())
         assert np.all(np.abs(mean - mean_late)[:3] < 0.01)  # and it changes nothing for the others
     assert near == 40
+
+
+def test_a_candidate_with_no_parts_tells_another_nothing():
+    """Two candidates with a prompt and two with no parts. Ten passes of one of these on one task say nothing of the
+    other on a task that neither has run."""
+    arms = {"old": Arm(0.5, 1.0, {"prompt": "v1"}, base=True), "other": Arm(0.5, 1.0, {"prompt": "v2"}),
+            "box": Arm(0.5), "sib": Arm(0.5)}
+    experiment, design, _ = planted(arms, {"t1": 0.0, "t2": 0.0}, blocks=1)
+    design = replace(design, columns=("prompt=v2",), terms=(({"prompt": "v2"},),),
+                     rows={k: (float(k == "other"),) for k in arms})
+    engine = FrontierEngine(experiment, design)
+    before = engine.by_task(["sib"], ["t1", "t2"])
+    engine.add([RunRow(f"x{i}", "box", "t1", 1.0, 0.0, None, f"t1#{i + 1}", True) for i in range(10)])
+    after = engine.by_task(["sib"], ["t1", "t2"])
+    assert after[0][0][1] == pytest.approx(before[0][0][1], abs=1e-9) and engine.by_task(["box"], ["t1"])[0][0] > 0.7
+    terms = parts.read(design, experiment, list(design.keys.values()))
+    covariance = parts.prior(terms)["S0"]
+    i, j = terms.models.index("candidate 002"), terms.models.index("candidate 003")
+    assert covariance[i, j] == covariance[i, :2].sum() == 0.0 and covariance[i, i] > 1
+    free = parts.prior(replace(terms, alone=[False] * len(terms.models)))["S0"]
+    assert np.array_equal(covariance[:2, :2], free[:2, :2])  # the tuned prior of those with parts is not touched
+
+
+def test_a_design_of_names_alone_keeps_the_prior_it_had():
+    arms = {"old": Arm(0.5, 1.0, base=True), "new": Arm(0.5, 1.0), "more": Arm(0.5)}
+    experiment, design, _ = planted(arms, {"t1": 0.0}, blocks=1)
+    terms = parts.read(design, experiment, list(design.keys.values()))
+    assert not any(terms.alone) and parts.prior(terms)["S0"][0, 1] > 1  # they share a level
 
 
 @pytest.mark.parametrize("moved", ["box", "sibling"])
@@ -242,6 +270,25 @@ def test_the_fit_does_not_depend_on_the_order_of_the_runs():
         two.add([r])
     assert np.array_equal(one.normal(one.keys)[1], two.normal(one.keys)[1])
     assert np.array_equal(one.c(one.keys), two.c(one.keys))
+
+
+# What stands behind a candidate.
+
+
+@pytest.mark.parametrize("stated", [False, True])
+def test_the_runs_behind_a_part_are_counted_however_the_part_is_given(stated):
+    """A candidate that shares the base's model, stated or taken from it, has the base's runs as part runs, and so rests
+    on more than a prior."""
+    arms = {"old": Arm(0.5, 1.0, {"model": "claude-opus-4-7", "prompt": "v1"}, base=True),
+            "new": Arm(0.5, 1.0, {"model": "claude-opus-4-7", "prompt": "v2"} if stated else {"prompt": "v2"})}
+    experiment, design, _ = planted(arms, {f"t{i}": 0.0 for i in range(10)}, blocks=1)
+    design = replace(design, parts={k: dict(a.parts) for k, a in arms.items()}, columns=("prompt=v2",),
+                     terms=(({"prompt": "v2"},),), rows={"old": (0.0,), "new": (1.0,)})
+    engine = FrontierEngine(experiment, design)
+    assert engine.support("new")["prior_only"]
+    engine.add([RunRow(f"r{i}", "old", f"t{i}", 1.0, 0.0, 1.0, f"t{i}#1", True) for i in range(10)])
+    assert engine.support("new") == {"own_runs": 0, "own_priced_runs": 0, "part_runs": 10, "prior_only": False}
+    assert engine.support("old")["own_runs"] == 10 and engine.q(["new"])[0] > 0.6
 
 
 # Effects.
@@ -273,6 +320,55 @@ def test_parts_that_always_change_together_have_effects_that_nobody_can_tell_apa
     assert prompt["lo"] < 0 < both < prompt["hi"] and prompt["sd"] > 1.5 * memory["sd"]  # either may be it
     spread = parts.SPREAD * 0.5 * 0.5 / math.sqrt(2)
     assert prompt["sd"] == pytest.approx(math.hypot(spread, memory["sd"] / 2), rel=0.15)
+
+
+def merged(experiment, design, name, marks):
+    """The design with one column for the parts that always change together."""
+    return replace(design, columns=(name,), terms=((marks,),), rows={k: (float(k == "two"),) for k in design.keys})
+
+
+def test_parts_that_a_design_fits_as_one_have_one_effect():
+    arms = {"base": Arm(0.3, 1.0, {"prompt": "v1", "tools": "none"}, base=True),
+            "two": Arm(0.7, 1.0, {"prompt": "v2", "tools": "web"})}
+    experiment, design, rows = designed(arms, 20, blocks=2)
+    design = merged(experiment, design, "prompt=v2 + tools=web", {"prompt": "v2", "tools": "web"})
+    engine = filled(experiment, design, rows)
+    (said,) = engine.effects()
+    mean, cov = engine.normal(["base", "two"])
+    assert (said["part"], said["value"]) == ("prompt + tools", "v2 + web")
+    assert said["effect"] == pytest.approx(mean[1] - mean[0], abs=1e-9) and said["effect"] > 0.25
+    assert said["sd"] == pytest.approx(math.sqrt(cov[0, 0] + cov[1, 1] - 2 * cov[0, 1]), abs=1e-9)
+
+
+def test_an_effort_of_the_level_of_the_base_has_no_effect():
+    """A change of model and of effort at once is all of the model's, when both efforts are the prior's `high`."""
+    arms = {"a": Arm(0.6, 1.0, {"model": "claude-opus-4-7", "effort": "high"}, base=True),
+            "b": Arm(0.4, 1.0, {"model": "gpt-6-sol", "effort": "default"})}
+    experiment, design, rows = designed(arms, 20, blocks=2)
+    engine = filled(experiment, design, rows)
+    mean, cov = engine.normal(["a", "b"])
+    (said,) = engine.effects()
+    assert said["part"] == "model" and said["effect"] == pytest.approx(mean[1] - mean[0], abs=1e-9)
+    assert said["effect"] < -0.1
+    known = designed({"a": arms["a"], "b": Arm(0.4, 1.0, {"model": "claude-opus-4-7", "effort": "low"})}, 20, blocks=2)
+    parts_said = [e["part"] for e in filled(*known).effects()]
+    assert parts_said == ["effort"]  # another level is a difference
+
+
+def test_what_the_prior_can_tell_apart_is_split_by_it():
+    """A model and a prompt that always change together: the model's share of the effect is its share of what the prior
+    lets each do."""
+    arms = {"a": Arm(0.6, 1.0, {"model": "claude-opus-4-7", "prompt": "v1"}, base=True),
+            "b": Arm(0.4, 1.0, {"model": "gpt-6-sol", "prompt": "v2"})}
+    experiment, design, rows = designed(arms, 20, blocks=2)
+    engine = filled(experiment, design, rows)
+    effects = {e["part"]: e for e in engine.effects()}
+    far = {p: engine._far({p: v}, 0) for p, v in (("model", "gpt-6-sol"), ("prompt", "v2"))}
+    assert far["model"] > far["prompt"] == parts.SPREAD ** 2
+    model, prompt = effects["model"]["effect"], effects["prompt"]["effect"]
+    assert model / prompt == pytest.approx(far["model"] / far["prompt"], rel=1e-9)
+    both = engine.q(["b"])[0] - engine.q(["a"])[0]
+    assert model + prompt == pytest.approx(both, abs=1e-9)
 
 
 def test_effects_where_some_do_not_have_the_part():
