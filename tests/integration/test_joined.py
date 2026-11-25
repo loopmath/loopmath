@@ -12,15 +12,18 @@ that lane's merge.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, Mapping
 
 import pytest
 from test_loop import describe, named, quality, stop_of
 
 from loopmath.contracts import LOG_SCHEMA
-from loopmath.contracts.builders import Arm, at_minute, experiment_input, with_arm
+from loopmath.contracts.builders import ROW_SCHEMA, Arm, at_minute, experiment_input, with_arm
 from loopmath.kit.thin import checks
 from loopmath.kit.thin.customer import Customer
 from loopmath.kit.thin.faults import FAULTS
@@ -34,6 +37,7 @@ HELD = ("t7", "t8")  # the tasks that are held back where a test holds some back
 EDITS = tuple(f"e{i}" for i in range(1, 7))  # the edits that a screen tries, each a part that is `off` or `on`
 HELPS = ("e2", "e5")  # the two that help, each by 0.15. The others do nothing
 OFF = dict.fromkeys(EDITS, "off")
+KEPT = Path(__file__).resolve().parents[1] / "selfcmd" / "data"  # a root folder of 0.4.6 and a flow folder, kept
 
 
 def without(name: str):
@@ -445,6 +449,62 @@ def test_10_three_laps_of_a_screen_keep_the_edits_that_help(shop):
     for edit in EDITS:
         assert (effects[edit]["lo"] > 0) == (edit in HELPS), effects[edit]
     assert all(kept[edit] == "on" for edit in HELPS), kept
+
+
+def held_in(folder: Path) -> dict[str, str]:
+    """Every file under a folder, with the hash of its bytes."""
+    return {str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def own_runs(answer) -> int:
+    """How many runs of its experiment an answer rests on."""
+    return sum(held["own_runs"] for held in answer.data["rests_on"]["candidates"].values())
+
+
+def test_13_what_0_4_6_kept_comes_into_the_log_once_is_shown_and_goes_on_with_new_runs(shop):
+    """A root folder of loopmath 0.4.6 comes into the log, and the folder stays as it was. `describe` shows its
+    experiments and its runs. An experiment of it that was not finished asks for runs, takes them, and counts them
+    with those of before. An experiment of today plays beside all that as it plays in a log with nothing of before:
+    that holds while each experiment has a belief of its own, and lane `engine-main` changes that part."""
+    alone, c = (shop.customer(change=named(name)) for name in ("alone", "beside"))
+    old = c.seam.scratch / "old"
+    shutil.copytree(KEPT, old)
+    was, argv = held_in(old), ("self", "import", "--from", str(old / "home"), "--flow", str(old / "lit-brief"))
+    taken, again = c.seam.cmd(*argv), c.seam.cmd(*argv)
+    assert taken.code == 0 and again.code == 0, (taken.said, again.said)
+    count = taken.data["runs"]["written"]
+    assert count > 20 and again.data["runs"] == {**taken.data["runs"], "written": 0, "unchanged": count}
+    assert held_in(old) == was
+    brought = {held["experiment"]: held["runs"] for held in taken.data["experiments"]}
+    shown = c.seam.cmd("describe")
+    assert shown.code == 0, shown.said
+    listed = {held["id"]: held["runs"] for held in shown.data["numbers"]["experiments"]}
+    assert len(brought) >= 5 and brought.items() <= listed.items() and listed[c.experiment] == 0
+    assert shown.data["numbers"]["runs"] + sum(brought.values()) == count  # the rest are runs of no experiment
+    answers = {ident: c.seam.cmd("next", "--experiment", ident) for ident in brought}
+    assert all(answer.code == 0 for answer in answers.values()), [a.said for a in answers.values() if a.code]
+    assert {ident: own_runs(answer) for ident, answer in answers.items()} == brought
+    ident, asked = next((i, a) for i, a in sorted(answers.items()) if a.data["action"] == "run")
+    start = "2026-11-20T00:00:00+00:00"
+    keep = ("id", "experiment", "task_id", "arm", "pair", "chosen")
+    rows = [{"schema": ROW_SCHEMA, **{key: run[key] for key in keep},
+             "started_at": at_minute(start, 2 * i), "ended_at": at_minute(start, 2 * i + 1), "cost": {"usd": 0.2},
+             "outcome": {"accepted": i % 2 == 0, "observed_at": at_minute(start, 2 * i + 1)}}
+            for i, run in enumerate(asked.data["runs"])]
+    assert rows and c.seam.add(rows, "new-runs.jsonl").code == 0
+    after = c.seam.cmd("next", "--experiment", ident)
+    assert after.code == 0 and own_runs(after) == brought[ident] + len(rows), after.said
+    assert spent_on_runs(after.data)[0] == pytest.approx(spent_on_runs(asked.data)[0] + 0.2 * len(rows))
+    ends = [stop_of(one.play()) for one in (alone, c)]
+    assert ends[0] == ends[1]
+    for name in c.frame.names:
+        assert belief(describe(c), name) == pytest.approx(belief(describe(alone), name), abs=1e-9)
+    checked, told = c.seam.cmd("record", "check"), c.seam.cmd("describe")
+    assert checked.code == 0 and checked.data["ok"], checked.said
+    assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
+    assert c.seam.cmd("describe").out == told.out
+    assert c.seam.cmd(*argv).data["runs"]["written"] == 0  # and a third import, after all that, adds nothing
 
 
 def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(shop):
