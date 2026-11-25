@@ -11,7 +11,7 @@ import os
 import capability_ways
 import pytest
 
-DONE = 1  # the last stage that is done
+DONE = 2  # the last stage that is done
 
 
 def pytest_configure(config):
