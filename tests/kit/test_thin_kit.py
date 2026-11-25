@@ -319,6 +319,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("counts_every_reading", Scenario(scores="judge_study"), "event scores=judge_study"),
     ("quiet_about_prices", Scenario(dollars="model_priced"), "event dollars=model_priced"),
     ("ignores_priors", Scenario(before="stated_prior"), "event before=stated_prior"),
+    ("ignores_priors", Scenario(before="earlier_scores"), "event before=earlier_scores"),
     ("pools_in_silence", Scenario(candidates="identical_parts"), "verdict and evidence"),
     ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
     ("silent_plugins", Scenario(fault="plugin_fails"), "fault plugin_fails"),

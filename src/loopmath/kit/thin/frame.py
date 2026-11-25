@@ -57,6 +57,7 @@ PERSON = {"share": 0.25, "noise": 0.03, "minutes": 2.0}  # under `person`, the p
 CRITERIA, WEIGHTS = {"correct": 0.04, "clear": -0.08}, {"correct": 2.0, "clear": 1.0}
 RUBRICS = ("r@1", "r@2")  # under `rubric_change`, the version the judge reads with before and after the change
 PRIOR_SD = 0.02  # under `stated_prior`: the customer states the true gain of the planted candidate, this sure
+EARLIER = 12  # under `earlier_scores`: how many scores of each candidate the customer has from before the experiment
 PRICE_MOVE = 1.5  # under `model_priced`, from the middle on every rate of the price table is this many times as high
 
 

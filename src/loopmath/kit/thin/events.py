@@ -17,11 +17,11 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from loopmath.contracts import LOG_SCHEMA
-from loopmath.contracts.builders import at_minute
+from loopmath.contracts.builders import at_minute, generator
 
 from .customer import Customer, failed
 from .faults import Injected, _same_answer, _wrap
-from .frame import PRICE_MOVE, PRIOR_SD, RUBRICS
+from .frame import EARLIER, PRICE_MOVE, PRIOR_SD, RUBRICS
 from .matrix import Scenario
 from .seam import Step, candidate, rests_on
 
@@ -95,6 +95,52 @@ def _prior_holds(c: Customer, did: Injected, final: Step) -> list[str]:
                    f"{_own_runs(did.after, c)} after")
     if did.after.data.get("spent") != did.before.data.get("spent"):
         out.append("a stated prior changed what was spent")
+    return out
+
+
+# Earlier scores
+
+def _earlier_scores(c: Customer) -> Injected:
+    """The customer has scores of every candidate from before the experiment, on the scale of the goal's score, and
+    they are true: each is the candidate's quality with the noise of a run. `prior from-scores` takes them."""
+    before, fr, was = c.ask(keep=False), c.frame, _described(c)
+    low, high = fr.plan.range or (0.0, 1.0)
+    rows = []
+    for name in fr.names:
+        draw = generator(fr.scenario.seed, "earlier", name)
+        for _ in range(EARLIER):
+            value = min(1.0, max(0.0, fr.truth.arms[name].quality + draw.normal(0.0, fr.truth.run_sd)))
+            rows.append({"candidate": name, "value": round(low + (high - low) * value, 4)})
+    step = c.seam.cmd("prior", "from-scores", "--experiment", c.experiment, "--file",
+                      c.seam.file("earlier-scores.jsonl", rows))
+    versus = fr.names[0]
+    gain = round(fr.truth.arms[fr.winner].quality - fr.truth.arms[versus].quality, 4)
+    return _wrap(c, [step], [], before, was=was, now=_described(c), gain=gain, versus=versus)
+
+
+def _earlier_hold(c: Customer, did: Injected, final: Step) -> list[str]:
+    step = did.steps[0]
+    if step.unbuilt:
+        return []
+    if step.code != 0:
+        return [f"`prior from-scores` exited {step.code}: {step.said}"]
+    out = []
+    stated = [json.loads(text) for text in c.seam.lines("experiment")]
+    told = {(line.get("statement") or {}).get("candidate") for line in stated if line.get("event") == "prior"}
+    out += [f"the earlier scores of {name} are in no line of the log" for name in c.frame.names if name not in told]
+    now, gain, versus = (did.seen[k] for k in ("now", "gain", "versus"))
+    if now.code == 0 and abs(gain) >= 0.2:
+        ahead = _ahead(now, c.frame.winner, versus)
+        if ahead is None or ahead * (1 if gain > 0 else -1) < abs(gain) / 4:
+            out.append(f"{EARLIER} earlier scores of each candidate put {c.frame.winner} {gain:+.2f} against {versus}, "
+                       f"before any run. `describe` puts it {'nowhere' if ahead is None else f'{ahead:+.3f}'} after")
+    if did.after.data.get("action") == "stop":
+        out.append(f"earlier scores and no run: `next` stops with {did.after.data['stop'].get('verdict')}")
+    if _own_runs(did.after, c) != _own_runs(did.before, c):
+        out.append(f"earlier scores changed the runs the answer rests on: {_own_runs(did.before, c)} before, "
+                   f"{_own_runs(did.after, c)} after")
+    if did.after.data.get("spent") != did.before.data.get("spent"):
+        out.append("earlier scores changed what was spent")
     return out
 
 
@@ -190,6 +236,7 @@ def _prices_moved(c: Customer, did: Injected, final: Step) -> list[str]:
 
 EVENTS: dict[tuple[str, str], Event] = {
     ("before", "stated_prior"): Event("before", _state_prior, _prior_holds),
+    ("before", "earlier_scores"): Event("before", _earlier_scores, _earlier_hold),
     ("candidates", "joins_late"): Event("middle", _join, _join_holds),
     ("dollars", "model_priced"): Event("middle", _move_prices, _prices_moved),
     ("scores", "judge_study"): Event("middle", _study, _study_holds),
