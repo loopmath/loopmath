@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -20,6 +21,15 @@ TRUTH = builders.with_arm(
                       "worse", quality=0.3, usd=2.0, parts={"prompt": "v3", "tool": "off"}),
     "unpriced", quality=0.55, usd=None, parts={"prompt": "v1", "tool": "on"})
 PLAN = Plan(blocks=3, held_back=("t4",))
+
+
+class Pools(fakes.FakeDesigner):
+    """A designer that gives `twin` the key of `new`."""
+
+    def design(self, experiment, observed):
+        plain = super().design(experiment, observed)
+        keys = {n: "new" if n == "twin" else k for n, k in plain.keys.items()}
+        return replace(plain, keys=keys, listed=tuple(n for n in plain.listed if n != "twin"))
 
 
 def an_app(truth=TRUTH, plan=PLAN, extra=(), **use):
@@ -157,12 +167,42 @@ def test_a_candidate_is_a_line_with_its_parts_and_a_missing_cost_is_not_0():
         if c["quality"] is not None:
             q = c["quality"]
             assert f"quality {fixed(q['mean'])} ({fixed(q['lo'])} to {fixed(q['hi'])})" in said[name]
-        assert f"{c['own_runs']} runs of its own" in said[name]
+        assert f"{c['own_runs']} runs of its own ({c['priced_runs']} with dollars" in said[name]
         assert all(f"{p}={v}" in said[name] for p, v in c["parts"].items())
         assert (f"sure {fixed(c['sure'])}" in said[name]) if c["sure"] is not None else "sure" not in said[name]
     assert "cost unknown" in said["unpriced"] and "cost unknown" in said["ghost"] and " 0 USD" not in text
     assert f"cost {held['new']['cost_usd']['mean']:,.4g} USD" in said["new"]
     assert said["old"].startswith("old (base): ") and said["ghost"].startswith("ghost (not listed): quality unknown")
+
+
+def test_it_says_which_runs_nobody_asked_for_and_which_fit_it_came_from():
+    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber})
+    testing.define(app, testing.a_truth(), Plan(blocks=3))
+    for i, arm in enumerate(("old", "new")):
+        assert app.log.append([testing.a_row(f"x-{i}", experiment="exp-1", arm=arm, task_id="t1", cost={"usd": 1.0}),
+                               testing.a_score(f"s-{i}", f"x-{i}", value=0.5 + i / 10)]).ok
+    report, text = both(app)
+    assert [c["not_asked_runs"] for c in report["candidates"]] == [1, 1]
+    said = lines(text, "candidate")
+    assert len(said) == 2 and all("1 runs of its own (1 with dollars, 1 not asked for)" in x for x in said)
+    assert lines(text, "fit") == [f"{report['fit']['engine']}, {report['fit']['kind']}"] and report["fit"]["kind"] == "quick"
+
+
+def test_it_says_what_is_pooled_and_what_rests_on_a_prior_alone():
+    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber, "designer": Pools})
+    testing.define(app, builders.with_arm(testing.a_truth(), "twin", quality=0.7, parts={"prompt": "v2"}), Plan())
+    report, text = both(app)
+    new = next(x for x in lines(text, "candidate") if x.startswith("new"))
+    assert "pooled with twin" in new and "a prior alone" in new
+
+
+def test_it_says_which_runs_count_in_another_way():
+    app = an_app(extra=[testing.a_row("x-1", experiment="exp-1", arm="ghost", status="failed"),
+                        testing.a_row("x-2", experiment="exp-1", arm="old", task_id="t1", status="failed")])
+    report, text = both(app)
+    assert report["rests_on"]["failed"] == 2
+    assert lines(text, "other runs") == [", ".join(f"{n} {w.replace('_', ' ')}" for w, n in sorted(
+        (w, n) for w, n in report["rests_on"].items() if w != "candidates" and n))]
 
 
 def test_a_free_candidate_costs_0():

@@ -4,6 +4,7 @@ log, and it is no verdict."""
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -12,20 +13,21 @@ from ..contracts import answers, goals
 from ..contracts import state as st
 from ..contracts.experiment import Experiment
 from ..contracts.lines import Line
-from ..contracts.state import LoopState, Run
+from ..contracts.state import LoopState, Run, RunRow
 from ..contracts.times import order
-from ..contracts.values import is_number
+from ..contracts.values import is_number, same_json
 from . import shown
 
 HELD_BACK = "held back tasks"  # what a verdict that was read on held back tasks lists as checked
+NO_DOLLARS = "the goal reads cost, and some of the later runs have no dollars"
 
 
 def was_right(experiment: Experiment, engine: Any, state: LoopState) -> list[dict[str, Any]]:
     """One entry for each decision line of an experiment, by time: `{decision, experiment, did, said, now, later, held,
     why}`. `said` holds the numbers of the answer that the line holds. `now` is today's chance of what that answer
-    claimed, from the belief, or None with no engine. `later` is what the runs made after the line showed, and `held`
-    whether the claim holds in their plain means. It is None when that cannot be said, and `why` says why."""
-    held = shown.values(experiment, state)
+    claimed, from the belief, or None with no engine. `later` is what the runs made after the line showed, and `held` whether the claim holds in
+    their plain means. It is None when that cannot be said, and `why` says why."""
+    held = shown.rows(experiment, state)
     out = []
     for line in state.decisions:
         one = nothing(experiment.id, line)
@@ -63,122 +65,186 @@ def summary(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 # A verdict, and the decision on it.
 
 
-def _verdict(experiment: Experiment, engine: Any, state: LoopState, held: Mapping[str, float],
+def _verdict(experiment: Experiment, engine: Any, state: LoopState, held: Mapping[str, RunRow],
              line: Line) -> dict[str, Any]:
     """What the answer of an adopt or keep line claimed. It is the claim of the answer that is compared, also when the
-    line went against it."""
-    stop = line["answer"]["stop"]
+    line went against it, and it is about the candidates of that answer."""
+    stop, saved = line["answer"]["stop"], line["answer"]["rests_on"]["candidates"]
     if stop is None:
         return {"why": f"the answer claimed nothing: it was to {line['answer']['action']}"}
-    word, name, masked = stop["verdict"], stop["candidate"], HELD_BACK in stop["checked"]
+    word, name, masked, base = stop["verdict"], stop["candidate"], HELD_BACK in stop["checked"], experiment.base
     said = {"verdict": word, "candidate": name, "sure": None if masked else stop["sure"], "line": stop["line"],
             "held_back": masked, "against": answers.against(line)}
-    if word != "keep" and (name is None or experiment.candidate(name) is None):
+    if word != "keep" and (name not in saved or experiment.candidate(name) is None):
         return {"said": said, "why": "the answer named no candidate of the experiment"}
-    later = _later(experiment, state, held, word, name, order(line["at"], line["id"])[:2])
-    found = _held(word, [c["meets"] for c in later])
-    return {"said": said, "now": _now(experiment, engine, word, name), "later": later, "held": found,
-            "why": _why(word, later, found)}
-
-
-def _now(experiment: Experiment, engine: Any, word: str, name: str) -> float | None:
-    """Today's chance of what a verdict claimed, on the search tasks."""
-    if engine is None:
-        return None
-    return goals.sure_none(engine, experiment) if word == "keep" else goals.sure(engine, experiment, name)
-
-
-def _later(experiment: Experiment, state: LoopState, held: Mapping[str, float], word: str, name: str,
-           after: tuple[Any, ...]) -> list[dict[str, Any]]:
-    """The comparisons a claim is about, each on the search tasks where both candidates have a later run: every other
-    candidate with the base when the base was kept, else the candidate with the base, and with no base the candidate
-    with every other one. One with no such task is left out."""
-    runs = [r for r in state.runs.values() if r.id in held and order(r.at, r.id)[:2] > after]
-    quality = shown.cells(runs, held, lambda r: r.arm)
-    cost = shown.cells(runs, {r.id: r.usd for r in runs}, lambda r: r.arm)
-    base, others = experiment.base, [n for n in experiment.names if n != experiment.base]
+    groups = _groups(experiment, saved, (base, name))
+    runs = _later(engine, state, held, groups, line)
+    one, names = groups.get(name), list(dict.fromkeys(groups.values()))
     if word == "keep":
-        pairs = [(n, base) for n in others if base is not None]
-    elif base is not None:
-        pairs = [(name, base)] if name != base else []
+        pairs = [(n, base) for n in names if n != base]
     else:
-        pairs = [(name, n) for n in others if n != name]
-    out = []
-    for one, versus in pairs:
-        tasks = [t for t in experiment.tasks if t in quality.get(one, {}) and t in quality.get(versus, {})]
-        if tasks:
-            out.append(_pair(experiment, state, runs, quality, cost, one, versus, tasks))
+        pairs = [(one, n) for n in (names if base is None else [base]) if n != one]
+    found = [_pair(experiment, state, runs, *pair) for pair in pairs]
+    later = [c for c in found if c is not None]
+    if state.rows is None:
+        says = None, shown.NOT_SCORED
+    elif not later:
+        says = None, "no later run of both candidates on one task"
+    elif word == "undecided":
+        says = None, "the answer was undecided, so it claimed nothing"
+    elif masked:
+        says = None, "it was read on held back tasks, and the later runs here are on the search tasks"
+    elif base is None:
+        says = _best(experiment, runs, [one, *(n for n in names if n != one)])
+    else:
+        says = _met(word, pairs, found)
+    return {"said": said, "now": _now(experiment, engine, word, name, saved), "later": later, "held": says[0],
+            "why": says[1]}
+
+
+def _groups(experiment: Experiment, saved: Mapping[str, Any], first: Sequence[str | None]) -> dict[str, str]:
+    """The candidates of a stored answer, each with the name that stands for those that are one with it: by the answer's
+    own pooling map, or when it has none by their parts. A name in `first` stands before any other."""
+    names = [n for n in experiment.names if n in saved] + sorted(set(saved) - set(experiment.names))
+    whole = all(isinstance(has.get("pooled_with"), list) for has in saved.values())
+    parts = {c.name: c.parts for c in experiment.candidates}
+
+    def one(a: str, b: str) -> bool:
+        if whole:
+            return a in saved[b]["pooled_with"] or b in saved[a]["pooled_with"]
+        return bool(parts.get(a)) and same_json(parts[a], parts.get(b))
+
+    out: dict[str, str] = {}
+    for name in sorted(names, key=lambda n: n not in first):
+        out[name] = next((stands for n, stands in out.items() if one(name, n)), name)
     return out
 
 
-def _pair(experiment: Experiment, state: LoopState, runs: Sequence[Run], quality: shown.Cells, cost: shown.Cells,
-          one: str, versus: str, tasks: Sequence[str]) -> dict[str, Any]:
-    """Two candidates on some tasks, by the plain means of their runs. A cost is unknown unless each of the tasks has a
-    run with dollars."""
-    weight, on = shown.weights(experiment), set(tasks)
-    mine = [r for r in runs if r.arm in (one, versus) and r.task in on]
-    q = [shown.mean(quality[n], tasks, weight) for n in (one, versus)]
-    c = [shown.mean(cost.get(n, {}), tasks, weight) for n in (one, versus)]
-    return {"candidate": one, "versus": versus, "tasks": len(tasks), "runs": sum(r.arm == one for r in mine),
-            "versus_runs": sum(r.arm == versus for r in mine),
-            "not_asked_runs": sum(st.NOT_ASKED in state.counted[r.id].counts for r in mine),
+def _later(engine: Any, state: LoopState, held: Mapping[str, RunRow], groups: Mapping[str, str],
+           line: Line) -> dict[str, list[RunRow]]:
+    """The scored runs made after a line, by the name that stands for their candidate. A run under a name that the answer
+    does not have is a candidate's own when the design holds the two as one."""
+    keys, out = {} if engine is None else engine.design.keys, dict[str, list[RunRow]]()
+    by_key = {keys[n]: stands for n, stands in groups.items() if n in keys}
+    for row in held.values():
+        run = state.runs[row.run]
+        stands = groups.get(run.arm, by_key.get(row.key))
+        if stands is not None and _after(run, line):
+            out.setdefault(stands, []).append(row)
+    return out
+
+
+def _after(run: Run, line: Line) -> bool:
+    """Whether a run was made after a line. One with no time was not."""
+    return order(run.at, run.id)[:2] > order(line["at"], line["id"])[:2]
+
+
+def _now(experiment: Experiment, engine: Any, word: str, name: str | None, saved: Mapping[str, Any]) -> float | None:
+    """Today's chance of what a verdict claimed of the candidates of its answer, on the search tasks. None with no
+    engine."""
+    if engine is None:
+        return None
+    then = replace(experiment, candidates=tuple(c for c in experiment.candidates if c.name in saved))
+    return goals.sure_none(engine, then) if word == "keep" else goals.sure(engine, then, name)
+
+
+def _means(experiment: Experiment, runs: Mapping[str, Sequence[RunRow]],
+           names: Sequence[str]) -> tuple[list[str], list[float | None], list[float | None]]:
+    """The search tasks on which each of some candidates has runs, and the mean quality and cost of each on those. A mean
+    with an unknown value in it is unknown."""
+    weight, quality, cost = shown.weights(experiment), shown.cells(runs, "quality"), shown.cells(runs, "usd")
+    tasks = [t for t in experiment.tasks if all(t in quality.get(n, {}) for n in names)]
+    return (tasks, [shown.mean(quality.get(n, {}), tasks, weight) for n in names],
+            [shown.mean(cost.get(n, {}), tasks, weight) for n in names])
+
+
+def _pair(experiment: Experiment, state: LoopState, runs: Mapping[str, Sequence[RunRow]], one: str,
+          versus: str) -> dict[str, Any] | None:
+    """Two candidates on the search tasks that both ran, by the plain means of their runs, and with a base whether the
+    first meets the goal. None when there is no such task."""
+    tasks, q, c = _means(experiment, runs, [one, versus])
+    if not tasks:
+        return None
+    mine = [[r for r in runs[n] if r.task in tasks] for n in (one, versus)]
+    goal, met = experiment.goal, None
+    if goal.base is not None and not (goal.reads_cost and None in c):
+        met = bool(goals.meets(goal, q[0], c[0], q[1], c[1]))
+    return {"candidate": one, "versus": versus, "on": "search tasks", "tasks": len(tasks), "runs": len(mine[0]),
+            "versus_runs": len(mine[1]),
+            "not_asked_runs": sum(st.NOT_ASKED in state.counted[r.run].counts for some in mine for r in some),
             "quality": q[0], "versus_quality": q[1], "gain": q[0] - q[1], "cost_usd": c[0], "versus_cost_usd": c[1],
-            "meets": _meets(experiment, q, c)}
+            "meets": met}
 
 
-def _meets(experiment: Experiment, quality: Sequence[float], cost: Sequence[float | None]) -> bool | None:
-    """Whether the first of two meets the goal against the second, by one mean of each; with no base, whether it is the
-    best of the two. None when the goal reads cost and a cost is unknown."""
-    goal = experiment.goal
-    if goal.reads_cost and None in cost:
-        return None
-    q, c = np.array(quality, float), np.array([math.nan if x is None else x for x in cost], float)
-    if goal.base is None:
-        return bool(goals.best_of(goal, q[None, :], c[None, :])[0] == 0)
-    return bool(goals.meets(goal, q[0], c[0], q[1], c[1]))
-
-
-def _held(word: str, met: Sequence[bool | None]) -> bool | None:
-    """Whether a claim holds in its comparisons. A kept base: no other candidate meets the goal. Else: each one is met."""
-    if word == "undecided" or not met:
-        return None
+def _met(word: str, pairs: Sequence[tuple[str, str]],
+         found: Sequence[Mapping[str, Any] | None]) -> tuple[bool | None, str | None]:
+    """Whether a claim against a base holds, and why that cannot be said. A kept base: no other candidate meets the goal.
+    Else: the candidate does. One with no comparison leaves a kept base unknown, unless another disproves it."""
+    met = [c["meets"] for c in found if c is not None]
     if any(m is (word == "keep") for m in met):
-        return False
-    return None if None in met else True
+        return False, None
+    alone = [pair[0] for pair, c in zip(pairs, found) if c is None]
+    if alone:
+        return None, f"no later run of {', '.join(alone)} on a task with the base"
+    return (None, NO_DOLLARS) if None in met else (True, None)
 
 
-def _why(word: str, later: Sequence[Mapping[str, Any]], held: bool | None) -> str | None:
-    if not later:
-        return "no later run of both candidates on one task"
-    if word == "undecided":
-        return "the answer was undecided, so it claimed nothing"
-    return "the goal reads cost, and some of the later runs have no dollars" if held is None else None
+def _best(experiment: Experiment, runs: Mapping[str, Sequence[RunRow]],
+          names: Sequence[str]) -> tuple[bool | None, str | None]:
+    """Whether the first of all the candidates of a claim is the best of them, and why that cannot be said: by the goal's
+    rule, once, on the tasks that all of them ran. With no such task the claim is unknown, unless one rival beats the
+    first whatever the others show: also beside another that speaks for the first as much as a third one can, by being
+    just so much better and at no price that counts."""
+    tasks, q, c = _means(experiment, runs, names)
+    if tasks:
+        best = _is_best(experiment, q, c)
+        return best, None if best is not None else NO_DOLLARS
+    for rival in names[1:]:
+        tasks, q, c = _means(experiment, runs, [names[0], rival])
+        if tasks and _is_best(experiment, [*q, q[0] + (experiment.goal.margin or 0.0) * (1 - 1e-9)],
+                              [*c, math.inf]) is False:
+            return False, None
+    return None, "no later run of every candidate on one task"
+
+
+def _is_best(experiment: Experiment, quality: Sequence[float], cost: Sequence[float | None]) -> bool | None:
+    """Whether the first of some candidates is the best by the goal's rule. None when an unknown cost decides it."""
+    at = int(goals.best_of(experiment.goal, np.array([quality], float), np.array([cost], float))[0])
+    return None if at < 0 and None in cost else at == 0
 
 
 # A take.
 
 
-def _take(experiment: Experiment, state: LoopState, held: Mapping[str, float], line: Line) -> dict[str, Any]:
-    """What the runs of a take were planned to cost and what they cost, with judging, and the quality that was predicted
-    for them beside the quality they showed. A run that is not made, or has no dollars, leaves the cost unknown. A take
-    with a run on a held back task shows no numbers."""
-    runs = line["runs"]
-    if any(r["task_id"] in experiment.held_back for r in runs):
+def _take(experiment: Experiment, state: LoopState, held: Mapping[str, RunRow], line: Line) -> dict[str, Any]:
+    """What the runs of a take were planned to cost and what they cost, with judging, and the quality that the answer
+    predicted for them beside the quality they showed. A run is made when its row is of the candidate, the task and the
+    block that were taken, and is later than the take. One that is not made, or has no dollars, leaves the cost unknown.
+    A take with a run on a held back task shows no numbers."""
+    runs = {r["id"]: _key(r) for r in line["runs"]}
+    if any(task in experiment.held_back for _, task, _ in runs.values()):
         return {"why": "some of its runs are on held back tasks, which show no numbers"}
-    made = [r["id"] for r in runs if r["id"] in state.runs]
+    said = {_key(r): _predicted(r) for r in line["answer"]["runs"]}
+    made = [r for r, key in runs.items()
+            if r in state.runs and state.runs[r].key == key and _after(state.runs[r], line)]
     spent = st.spent([state.documents[r] for r in made], experiment)
     unknown = spent.unknown + len(runs) - len(made)
-    predicted = {r["id"]: _predicted(r) for r in runs}
+    predicted = {r: said.get(key) for r, key in runs.items()}
     given = [p for p in predicted.values() if p is not None]
-    pairs = [(predicted[r], held[r]) for r in made if predicted[r] is not None and r in held]
-    same = len(line["answer"]["runs"]) == len(runs)
+    pairs = [(predicted[r], held[r].quality) for r in made if predicted[r] is not None and r in held]
+    same = sorted(said) == sorted(runs.values())
     return {"said": {"runs": len(runs), "price_usd": line["answer"]["price_usd"]["usd"] if same else None,
                      "predicted": math.fsum(given) / len(given) if given else None},
             "later": {"made": len(made), "scored": sum(r in held for r in made), "unknown_usd": unknown,
                       "usd": None if unknown else spent.usd, "compared": len(pairs),
                       "predicted": math.fsum(p for p, _ in pairs) / len(pairs) if pairs else None,
                       "quality": math.fsum(q for _, q in pairs) / len(pairs) if pairs else None},
-            "why": None if made else "none of its runs is made yet"}
+            "why": "none of its runs is made yet" if not made else shown.NOT_SCORED if state.rows is None else None}
+
+
+def _key(run: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The candidate, the task and the block of a run that was handed out."""
+    return run["arm"], run["task_id"], run["pair"]
 
 
 def _predicted(run: Mapping[str, Any]) -> float | None:

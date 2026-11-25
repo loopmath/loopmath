@@ -2,12 +2,13 @@
 
 import math
 import random
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from loopmath.app import INTERFACES, build
-from loopmath.contracts import answers, builders, goals, pipeline, render, testing
+from loopmath.contracts import answers, builders, fakes, goals, pipeline, render, testing
 from loopmath.contracts.builders import Arm, Plan, Truth
 from loopmath.describe import FullDescriber
 from loopmath.describe.text import more
@@ -146,10 +147,11 @@ def two_of(arm, task, *values, prefix="x"):
     return out
 
 
-def hand(*lines, names=6):
+def hand(*lines, names=6, judges=None, scorer="fake"):
     """The look at an experiment whose runs are given by hand."""
-    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber})
-    testing.define(app, many(names), Plan())
+    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber, "scorer": scorer})
+    truth = many(names) if judges is None else replace(many(names), judges=judges)
+    testing.define(app, truth, Plan())
     assert app.log.append([x for some in lines for x in some]).ok
     report = pipeline.describe_answer(app, "exp-1")
     assert not answers.describe_problems(report)
@@ -160,34 +162,36 @@ BASE = [two_of("old", t, v, v + 0.1) for t, v in (("t1", 0.2), ("t2", 0.8))]
 OTHERS = [two_of(f"c{i:02}", t, v, v + 0.1) for i in range(1, 4) for t, v in (("t1", 0.15), ("t2", 0.75))]
 
 
-def test_one_that_missed_a_task_is_compared_on_the_tasks_it_has():
-    held = hand(*BASE, *OTHERS, two_of("c00", "t2", 0.9, 1.0))
-    assert held["candidate"] == "c00" and held["raw"] == pytest.approx(0.1)
-    assert held["shrunk"]["mean"] < held["raw"]
-    plain = hand(*BASE, *OTHERS, two_of("c00", "t2", 0.9, 1.0), two_of("c00", "t1", 0.3, 0.4))
-    assert plain["raw"] == pytest.approx(0.1)
-    wide = [x["shrunk"]["hi"] - x["shrunk"]["lo"] for x in (held, plain)]
-    assert wide[0] > wide[1]
+FIRST = [two_of("c00", t, v, v + 0.1) for t, v in (("t1", 0.3), ("t2", 0.9))]
 
 
-def test_the_error_of_a_gain_on_fewer_tasks_is_whole():
-    from loopmath.describe.second_look import _scores
-
-    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber})
-    testing.define(app, many(6), Plan())
-    lines = [*BASE, *OTHERS, two_of("c00", "t2", 0.9, 1.0)]
-    assert app.log.append([x for some in lines for x in some]).ok
-    seen = pipeline.look(app, "exp-1")
-    scores = _scores(seen.experiment, seen.engine, seen.state)
-    noise = 0.005  # of two values 0.1 apart, on each task
-    assert scores["old"][1] == pytest.approx(math.sqrt(2 * noise / 2) / 2)
-    assert scores["c00"][1] ** 2 + scores["old"][1] ** 2 == pytest.approx(noise / 2 + noise / 2)
-    assert scores["c01"][1] == pytest.approx(scores["old"][1])
+@pytest.mark.parametrize("some", [FIRST[:1], FIRST[1:], [*FIRST, two_of("c04", "t3", 0.1, 0.2)],
+                                  [*FIRST, two_of("old", "t3", 0.1, 0.2)]])
+def test_candidates_that_ran_different_tasks_have_no_second_look(some):
+    """The carried `search_from_runs` refuses such runs, so there is no number to give."""
+    held = hand(*BASE, *OTHERS, *some)
+    assert NOTHING.items() <= held.items() and "different tasks" in held["why"]
 
 
-def test_a_candidate_with_no_run_on_a_task_of_the_base_is_not_among_the_many():
-    held = hand(*BASE, *OTHERS, two_of("c04", "t3", 0.9, 1.0))
-    assert held["candidates"] == 3 and held["few"]
+def test_candidates_that_ran_the_same_tasks_are_compared():
+    held = hand(*BASE, *OTHERS, *FIRST)
+    assert (held["candidate"], held["candidates"], held["why"]) == ("c00", 4, None)
+    assert held["raw"] == pytest.approx(0.1) and held["shrunk"]["mean"] < held["raw"]
+
+
+class Corrects(fakes.FakeScorer):
+    """A scorer that takes 0.2 off the readings of the judge `j2`."""
+
+    def score(self, given):
+        shifted = [{**r, "value": r["value"] - (0.2 if r["judge"] == "j2" else 0.0)} for r in given.readings]
+        return super().score(replace(given, readings=tuple(shifted)))
+
+
+def test_the_scores_are_the_qualities_the_scorer_gave():
+    extra = [testing.a_score("extra", "x-old-t1-0", value=0.2, judge="j2")]
+    two = {"j1": builders.Reader(), "j2": builders.Reader()}
+    held, plain = (hand(*BASE, *OTHERS, *FIRST, extra, judges=two, scorer=s) for s in (Corrects, "fake"))
+    assert held["raw"] - plain["raw"] == pytest.approx(0.2 / 2 / 4)  # one of two readings, of one run in four
 
 
 def test_when_the_leader_has_no_score_of_its_own_nothing_is_shrunk():

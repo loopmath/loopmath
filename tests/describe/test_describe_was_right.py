@@ -1,6 +1,8 @@
 """Was loopmath right: the numbers in the answer of each decision, beside what later runs showed."""
 
 import copy
+import json
+from dataclasses import replace
 
 import pytest
 
@@ -74,8 +76,8 @@ def test_an_adopt_that_held():
     assert one["now"] == goals.sure(seen.engine, seen.experiment, "new") and one["now"] != one["said"]["sure"]
     later, = one["later"]
     assert later.pop("gain") == pytest.approx(0.4)
-    assert later == {"candidate": "new", "versus": "old", "tasks": 2, "runs": 2, "versus_runs": 2, "not_asked_runs": 4,
-                     "quality": pytest.approx(0.85), "versus_quality": pytest.approx(0.45), "cost_usd": 1.5,
+    assert later == {"candidate": "new", "versus": "old", "on": "search tasks", "tasks": 2, "runs": 2, "versus_runs": 2,
+                     "not_asked_runs": 4, "quality": pytest.approx(0.85), "versus_quality": pytest.approx(0.45), "cost_usd": 1.5,
                      "versus_cost_usd": 3.0, "meets": True}
     assert (one["held"], one["why"]) == (True, None)
 
@@ -146,11 +148,12 @@ def test_a_keep_holds_when_no_other_candidate_meets_the_goal():
     app, answer = played(truth, Plan(budget={"runs": 200}))
     assert answer["stop"]["verdict"] == "keep"
     line = decide(app, "keep", answer)
-    put(app, run("b1", "old", 0.5), run("a1", "new", 0.4))
+    put(app, run("b1", "old", 0.5), run("a1", "new", 0.4), run("c1", "third", 0.1))
     seen, one = pipeline.look(app, "exp-1"), entry(app, line)
     assert one["now"] == goals.sure_none(seen.engine, seen.experiment)
-    assert (one["held"], [c["candidate"] for c in one["later"]], one["said"]["candidate"]) == (True, ["new"], "old")
-    put(app, run("c1", "third", 0.9))
+    assert (one["held"], one["said"]["candidate"]) == (True, "old")
+    assert [c["candidate"] for c in one["later"]] == ["new", "third"]
+    put(app, run("c2", "third", 1.0))
     one = entry(app, line)
     assert one["held"] is False and [c["meets"] for c in one["later"]] == [False, True]
 
@@ -199,6 +202,12 @@ def test_a_goal_with_cost_reads_the_later_dollars():
     assert costly(run("a1", "new", 0.4, usd=1.0), run("b1", "old", 0.5, usd=2.0))["held"] is False
 
 
+def test_a_mean_of_dollars_that_are_not_all_known_is_unknown():
+    one = costly(run("a1", "new", 0.5, usd=0.0), run("a2", "new", 0.5), run("b1", "old", 0.5, usd=2.0))
+    assert one["later"][0]["cost_usd"] is None and one["later"][0]["versus_cost_usd"] == 2.0
+    assert (one["later"][0]["meets"], one["held"]) == (None, None) and "no dollars" in one["why"]
+
+
 def test_later_dollars_that_are_not_known_are_not_0():
     one = costly(run("a1", "new", 0.5), run("b1", "old", 0.5, usd=2.0))
     assert one["later"][0]["cost_usd"] is None and one["later"][0]["versus_cost_usd"] == 2.0
@@ -226,12 +235,194 @@ def test_with_no_base_the_best_is_compared_with_each_other_candidate():
     app, answer = played(truth, Plan(budget={"runs": 200}))
     assert (answer["stop"]["verdict"], answer["stop"]["candidate"]) == ("best", "new")
     line = decide(app, "adopt", answer)
-    put(app, run("a1", "new", 0.6), run("b1", "old", 0.5))
+    put(app, run("a1", "new", 0.6), run("b1", "old", 0.5), run("c1", "third", 0.4))
     one = entry(app, line)
-    assert one["held"] is True and [c["versus"] for c in one["later"]] == ["old"]
-    put(app, run("c1", "third", 0.7))
+    assert one["held"] is True and [c["versus"] for c in one["later"]] == ["old", "third"]
+    put(app, run("c2", "third", 1.0))
     one = entry(app, line)
-    assert one["held"] is False and {c["versus"]: c["meets"] for c in one["later"]} == {"old": True, "third": False}
+    assert one["held"] is False and {c["versus"]: c["meets"] for c in one["later"]} == {"old": None, "third": None}
+
+
+def best(*runs):
+    """What a verdict `best` on `mid` said, beside later runs. The rule is the cheapest within a margin of 0.1."""
+    truth = builders.with_arm(builders.with_arm(builders.with_arm(
+        testing.a_truth(), "old", base=False), "mid", quality=0.5, usd=1.0, parts={"prompt": "v3"}),
+        "low", quality=0.5, usd=1.0, parts={"prompt": "v4"})
+    app = an_app()
+    testing.define(app, truth, Plan(goal={"kind": "cheapest_within_margin", "margin": 0.1}, budget={"runs": 5}))
+    seen = pipeline.look(app, "exp-1")
+    stop = goals.Verdict("best", "mid", 0.97, 0.95, "claim", "grounds", (), ())
+    answer = answers.next_answer(seen.experiment, seen.engine, seen.state, action="stop", stop=stop)
+    line = decide(app, "adopt", answer)
+    put(app, *runs)
+    return entry(app, line)
+
+
+RULE = [("new", 0.9, 3.0), ("mid", 0.82, 2.0), ("low", 0.75, 1.0), ("old", 0.5, 5.0)]
+
+
+def test_with_no_base_the_rule_is_applied_once_to_all_the_candidates():
+    """Against each other one alone, the middle one loses to the cheapest; among all three it is the best."""
+    one = best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in RULE))
+    assert one["held"] is True and [c["versus"] for c in one["later"]] == ["old", "new", "low"]
+    assert {c["meets"] for c in one["later"]} == {None}
+
+
+def test_with_no_base_the_rule_says_no_to_the_one_that_is_not_the_best():
+    assert best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in [*RULE[:1], ("mid", 0.75, 2.0), *RULE[2:]]))["held"] is False
+
+
+def test_with_no_base_an_untested_rival_leaves_it_unknown():
+    three = [(n, q, c) for n, q, c in RULE if n != "low"]
+    one = best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in three))
+    assert one["held"] is None and "no later run" in one["why"] and len(one["later"]) == 2
+
+
+def test_with_no_base_a_claim_is_disproved_when_no_rival_could_save_it():
+    worse = [("old", 0.5, 1.0), ("new", 0.9, 3.0), ("mid", 0.7, 3.5)]
+    assert best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in worse))["held"] is False
+    cheaper_and_better = [("mid", 0.8, 3.0), ("new", 0.85, 2.0)]
+    assert best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in cheaper_and_better))["held"] is False
+    saved_by_a_third = [("mid", 0.9, 3.0), ("new", 0.82, 2.0)]
+    assert best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in saved_by_a_third))["held"] is None
+
+
+def test_with_no_base_an_unknown_cost_that_decides_it_leaves_it_unknown():
+    some = [run(f"x-{n}", n, q, usd=c) for n, q, c in RULE if n != "mid"]
+    one = best(*some, run("x-mid", "mid", 0.82))
+    assert one["held"] is None and "no dollars" in one["why"]
+    one = best(*(run(f"x-{n}", n, q, usd=c) for n, q, c in RULE if n != "old"), run("x-old", "old", 0.5))
+    assert (one["held"], one["why"]) == (True, None)  # one that is far off is not the best at any price
+
+
+# The candidates of the claim.
+
+
+def kept(candidates=("old", "new", "third"), **pooling):
+    """What a verdict `keep` said when there were only those candidates, and `pooling` was their map, beside later
+    runs."""
+    truth = builders.with_arm(testing.a_truth(), "third", quality=0.2, parts={"prompt": "v3"})
+    app, answer = played(builders.with_arm(truth, "new", quality=0.2), Plan(budget={"runs": 200}))
+    assert answer["stop"]["verdict"] == "keep"
+    for name in set(answer["rests_on"]["candidates"]) - set(candidates):
+        del answer["rests_on"]["candidates"][name]
+    for name, names in pooling.items():
+        answer["rests_on"]["candidates"][name]["pooled_with"] = names
+    answer = answers.seal({k: v for k, v in answer.items() if k != "id"})
+    return app, decide(app, "keep", answer)
+
+
+def test_a_rival_with_no_later_run_leaves_a_keep_unknown():
+    app, line = kept()
+    put(app, run("b1", "old", 0.6), run("a1", "new", 0.3))
+    one = entry(app, line)
+    assert one["held"] is None and "no later run" in one["why"] and [c["candidate"] for c in one["later"]] == ["new"]
+    put(app, run("c1", "third", 0.3))
+    assert entry(app, line)["held"] is True
+
+
+def test_a_rival_that_meets_the_goal_disproves_a_keep_though_another_has_no_run():
+    app, line = kept()
+    put(app, run("b1", "old", 0.6), run("a1", "new", 0.9))
+    assert entry(app, line)["held"] is False
+
+
+def test_a_keep_is_about_the_candidates_of_its_answer():
+    app, line = kept(("old", "new"))
+    put(app, run("b1", "old", 0.6), run("a1", "new", 0.3))
+    assert entry(app, line)["held"] is True
+    put(app, run("c1", "third", 0.95))  # it was not a candidate when the base was kept
+    one = entry(app, line)
+    assert one["held"] is True and [c["candidate"] for c in one["later"]] == ["new"]
+    seen = pipeline.look(app, "exp-1")
+    then = replace(seen.experiment, candidates=seen.experiment.candidates[:2])
+    assert then.names == ("old", "new") and one["now"] == goals.sure_none(seen.engine, then)
+
+
+def test_one_that_joins_later_does_not_change_what_was_kept():
+    truth = builders.with_arm(testing.a_truth(), "new", quality=0.2)
+    app, answer = played(truth, Plan(budget={"runs": 200}))
+    assert answer["stop"]["verdict"] == "keep"
+    line = decide(app, "keep", answer)
+    put(app, run("b1", "old", 0.5), run("a1", "new", 0.4))
+    assert entry(app, line)["held"] is True
+    join = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "id": "join-1",
+            "experiment": "exp-1", "candidate": {"name": "third", "parts": {"prompt": "v3"}}, "at": AFTER}
+    put(app, [join], run("c1", "third", 0.9))
+    one = entry(app, line)
+    assert one["held"] is True and [c["candidate"] for c in one["later"]] == ["new"]
+    put(app, *(run(f"c-{t}-{i}", "third", 0.99, t) for t in ("t1", "t2", "t3") for i in range(4)))
+    seen = pipeline.look(app, "exp-1")
+    assert goals.sure_none(seen.engine, seen.experiment) < 0.5 < entry(app, line)["now"]
+
+
+class Pools(fakes.FakeDesigner):
+    """A designer that gives `twin` the key of `new`."""
+
+    def design(self, experiment, observed):
+        plain = super().design(experiment, observed)
+        keys = {n: "new" if n == "twin" else k for n, k in plain.keys.items()}
+        return replace(plain, keys=keys, listed=tuple(n for n in plain.listed if n != "twin"))
+
+
+def pooled(claimed=None, **answer_change):
+    truth = builders.with_arm(testing.a_truth(), "twin", quality=0.7, parts={"prompt": "v2"})
+    app, answer = played(truth, Plan(budget={"runs": 60}), designer=Pools)
+    assert answer["stop"]["verdict"] == "adopt" and answer["stop"]["candidate"] in ("new", "twin")
+    assert answer["rests_on"]["candidates"]["new"]["pooled_with"] == ["twin"]
+    for name, change in answer_change.items():
+        answer["rests_on"]["candidates"][name]["pooled_with"] = change
+    answer["stop"]["candidate"] = claimed or answer["stop"]["candidate"]
+    answer = answers.seal({k: v for k, v in answer.items() if k != "id"})
+    return app, decide(app, "adopt", answer)
+
+
+def test_names_pooled_in_the_answer_are_one_candidate():
+    app, line = pooled()
+    put(app, run("a1", "new", 0.70), run("a2", "twin", 0.0), run("b1", "old", 0.50))
+    one = entry(app, line)
+    later, = one["later"]
+    assert (later["quality"], later["runs"], later["tasks"]) == (pytest.approx(0.35), 2, 1)
+    assert later["meets"] is False and one["held"] is False
+
+
+def test_the_candidate_of_the_claim_gives_its_name_to_those_that_are_one_with_it():
+    app, line = pooled(claimed="twin")
+    put(app, run("a1", "new", 0.70), run("a2", "twin", 0.0), run("b1", "old", 0.50))
+    later, = entry(app, line)["later"]
+    assert (later["candidate"], later["versus"], later["runs"]) == ("twin", "old", 2)
+
+
+def test_an_answer_with_no_pooling_map_is_grouped_by_the_parts_of_its_candidates():
+    app, line = pooled(new=None, twin=None)
+    put(app, run("a1", "new", 0.70), run("a2", "twin", 0.0), run("b1", "old", 0.50))
+    one = entry(app, line)
+    assert one["held"] is False and one["later"][0]["quality"] == pytest.approx(0.35)
+
+
+def test_names_that_were_not_pooled_stay_apart():
+    app, line = pooled(new=[], twin=[])
+    put(app, run("a1", "new", 0.70), run("a2", "twin", 0.0), run("b1", "old", 0.50))
+    assert entry(app, line)["later"][0]["quality"] == pytest.approx(0.70)
+
+
+def test_a_name_that_joins_later_and_is_one_with_a_candidate_is_that_candidate():
+    app, answer = played(designer=Pools)
+    line = decide(app, "adopt", answer)
+    join = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "id": "join-1",
+            "experiment": "exp-1", "candidate": {"name": "twin", "parts": {"prompt": "v2"}}, "at": AFTER}
+    put(app, [join], run("a1", "new", 0.70), run("a2", "twin", 0.0), run("b1", "old", 0.50))
+    later, = entry(app, line)["later"]
+    assert (later["candidate"], later["quality"], later["runs"]) == ("new", pytest.approx(0.35), 2)
+
+
+def test_a_twin_of_the_base_is_the_base():
+    """It is no other candidate, so it is no rival that meets the goal."""
+    app, line = kept(("old", "new", "third"), old=["third"], third=["old"])
+    put(app, run("b1", "old", 0.6), run("c1", "third", 0.8), run("a1", "new", 0.3))
+    one = entry(app, line)
+    later, = one["later"]
+    assert (later["candidate"], later["versus"], later["versus_runs"]) == ("new", "old", 2) and one["held"] is True
 
 
 # Held back tasks.
@@ -250,6 +441,20 @@ def test_no_number_of_a_held_back_task_is_shown():
     assert (later["tasks"], later["quality"], later["versus_quality"]) == (1, 0.9, 0.1)
 
 
+def test_a_search_task_cannot_disprove_a_claim_about_held_back_tasks():
+    app, answer = played(testing.a_truth(), Plan(budget={"runs": 200}, held_back=("t3",)))
+    assert "held back tasks" in answer["stop"]["checked"]
+    line = decide(app, "adopt", answer)
+    put(app, run("a1", "new", 0.2), run("b1", "old", 0.8))
+    one = entry(app, line)
+    later, = one["later"]
+    assert later["on"] == "search tasks" and later["quality"] == pytest.approx(0.2) and later["meets"] is False
+    assert one["held"] is None and "held back" in one["why"]
+    held = view(app)["summary"]
+    assert (held["did_not_hold"], held["not_known"]) == (0, 1)
+    assert "on 1 of the search tasks" in more(pipeline.describe_answer(app, "exp-1"))
+
+
 # Takes.
 
 
@@ -265,11 +470,14 @@ def taken(app, *keys, predicted=0.62, at=WHEN, purpose="search"):
     return line
 
 
-def make(line, *values, usd=2.0):
-    """The rows of a take's runs, with a reading for each value that is given."""
+def make(line, *values, usd=2.0, at=AFTER, **other):
+    """The rows of a take's runs, with a reading for each value that is given. `other`: what a row has in place of what
+    was taken, such as its arm."""
     out = []
     for held, value in zip(line["runs"], values):
-        out.append(run(held["id"], held["arm"], value, held["task_id"], usd, pair=held["pair"], chosen=held["chosen"]))
+        row = {"arm": held["arm"], "task": held["task_id"], "pair": held["pair"], **other}
+        out.append(run(held["id"], row["arm"], value, row["task"], usd, at, pair=row["pair"],
+                       chosen=held.get("chosen")))
     return out
 
 
@@ -335,6 +543,134 @@ def test_a_take_on_held_back_tasks_shows_no_numbers():
     assert (one["said"], one["later"], one["held"]) == (None, None, None) and "held back" in one["why"]
 
 
+def test_only_runs_after_the_take_are_made():
+    app, _ = played()
+    line = taken(app, *KEYS)
+    put(app, *make(line, 0.7, 0.4, usd=3.5, at=BEFORE))
+    one = entry(app, line)
+    assert (one["later"]["made"], one["later"]["usd"], one["later"]["compared"]) == (0, None, 0)
+    app, _ = played()
+    line = taken(app, *KEYS)
+    put(app, make(line, 0.7, at=WHEN)[0], make(line, 0.7, 0.4)[1])
+    one = entry(app, line)
+    assert (one["later"]["made"], one["later"]["unknown_usd"], one["later"]["compared"]) == (1, 1, 1)
+    assert one["later"]["quality"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("other", [{"arm": "old"}, {"task": "t2"}, {"pair": "t1#91"}, {"pair": None}])
+def test_a_row_that_is_not_the_run_that_was_taken_is_not_read(other):
+    app, _ = played()
+    line = taken(app, KEYS[0])
+    if other.get("pair", 0) is None:
+        rows = [testing.a_row(line["runs"][0]["id"], experiment="exp-1", arm="new", task_id="t1", ended_at=AFTER,
+                              cost={"usd": 5.0})]
+    else:
+        rows = make(line, 0.9, usd=5.0, **other)[0]
+    put(app, rows)
+    one = entry(app, line)
+    assert (one["later"]["made"], one["later"]["usd"], one["later"]["compared"]) == (0, None, 0)
+    assert "none of its runs" in one["why"]
+
+
+def test_a_row_of_a_held_back_task_with_the_id_of_a_taken_run_shows_no_numbers():
+    app, _ = played(testing.a_truth(), Plan(budget={"runs": 200}, held_back=("t3",)))
+    line = taken(app, KEYS[0])
+    put(app, make(line, 0.9, usd=43.21, task="t3")[0])
+    one, text = entry(app, line), more(pipeline.describe_answer(app, "exp-1"))
+    assert one["later"]["usd"] is None and "43.21" not in text and "43.21" not in json.dumps(view(app))
+
+
+def test_the_prediction_is_the_one_in_the_stored_answer():
+    """A take line needs no more than which run it is."""
+    app, _ = played()
+    full = taken(app, *KEYS)
+    bare = {**full, "runs": [{m: r[m] for m in ("id", "task_id", "arm", "pair")} for r in full["runs"]],
+            "id": "bare-1", "answer": full["answer"]}
+    assert app.log.append([bare]).ok
+    put(app, *make(bare, 0.7, 0.4))
+    one = entry(app, bare)
+    assert one["said"]["predicted"] == pytest.approx(0.62) and one["later"]["predicted"] == pytest.approx(0.62)
+    assert one["later"]["compared"] == 2
+
+
+def test_a_take_of_some_runs_of_an_answer_has_no_price_of_its_own():
+    app, _ = played()
+    full = taken(app, *KEYS)
+    some = {**full, "id": "some-1", "runs": full["runs"][:1]}
+    other = {**full, "id": "some-2", "runs": [full["runs"][0], {**full["runs"][1], "id": "run_else", "pair": "t1#95"}]}
+    put(app, [some], [other])
+    assert entry(app, full)["said"]["price_usd"] == full["answer"]["price_usd"]["usd"] is not None
+    assert [entry(app, x)["said"]["price_usd"] for x in (some, other)] == [None, None]
+    assert entry(app, some)["said"]["predicted"] == pytest.approx(0.62)
+
+
+# The judges.
+
+
+class Corrects(fakes.FakeScorer):
+    """A scorer that takes 0.2 off the readings of the judge `j2`."""
+
+    def score(self, given):
+        shifted = [{**r, "value": r["value"] - (0.2 if r["judge"] == "j2" else 0.0)} for r in given.readings]
+        return super().score(replace(given, readings=tuple(shifted)))
+
+
+TWO = {"j1": builders.Reader(noise=0.05), "j2": builders.Reader(noise=0.05, bias=0.2)}
+
+
+def judged(*later, judges=TWO):
+    app, answer = played(builders.with_arm(testing.a_truth(judges=judges), "new", quality=0.75), scorer=Corrects)
+    line = decide(app, "adopt", answer)
+    put(app, *later)
+    return app, line
+
+
+def read(ident, arm, value, judge, task="t1"):
+    """A run and one reading of it."""
+    row = testing.a_row(ident, experiment="exp-1", arm=arm, task_id=task, ended_at=AFTER)
+    return [row, testing.a_score(f"s-{ident}", ident, value=value, judge=judge, at=AFTER)]
+
+
+def test_a_run_has_the_quality_the_scorer_gave_it():
+    """The readings alone say the candidate is better. Corrected by the scorer, as the belief has them, they do not."""
+    app, line = judged(read("a1", "new", 0.64, "j2"), read("b1", "old", 0.55, "j1"))
+    one = entry(app, line)
+    later, = one["later"]
+    assert (later["quality"], later["versus_quality"]) == (pytest.approx(0.44), pytest.approx(0.55))
+    assert (later["meets"], one["held"]) == (False, False)
+    rows = {r.run: r.quality for r in pipeline.look(app, "exp-1").state.rows}
+    assert (later["quality"], later["versus_quality"]) == (rows["a1"], rows["b1"])
+
+
+def test_a_run_of_several_judges_has_one_quality():
+    app, line = judged([*read("a1", "new", 0.9, "j1"), testing.a_score("s-2", "a1", value=0.9, judge="j2", at=AFTER)],
+                       read("b1", "old", 0.5, "j1"))
+    assert entry(app, line)["later"][0]["quality"] == pytest.approx(0.8)
+
+
+def test_a_take_has_the_quality_the_scorer_gave_its_runs():
+    app, _ = played(testing.a_truth(judges=TWO), scorer=Corrects)
+    line = taken(app, *KEYS)
+    rows = make(line, 0.7, 0.4)
+    rows[0].append(testing.a_score("again", rows[0][0]["id"], value=0.3, judge="j2", at=AFTER))
+    put(app, *rows)
+    later = entry(app, line)["later"]
+    assert (later["quality"], later["compared"]) == (pytest.approx(0.4), 2)
+
+
+def test_a_state_that_nothing_scored_shows_no_quality():
+    app, answer = played()
+    verdict, take = decide(app, "adopt", answer), taken(app, *KEYS)
+    put(app, run("a1", "new", 0.9), run("b1", "old", 0.1), *make(take, 0.7, 0.4))
+    seen = pipeline.look(app, "exp-1")
+    seen.state.rows = None
+    report = app.describer.describe(seen.experiment, seen.engine, seen.state)
+    one, two = report["numbers"]["was_right"]["decisions"]
+    assert (one["held"], one["later"]) == (None, []) and "nothing scored" in one["why"]
+    assert (two["later"]["quality"], two["later"]["compared"], two["later"]["usd"]) == (None, 0, 4.0)
+    assert "nothing scored" in two["why"] and "nothing scored" in report["numbers"]["second_look"]["why"]
+
+
 # What has no numbers.
 
 
@@ -359,9 +695,9 @@ def test_over_everything_it_holds_the_decisions_of_every_experiment():
     held = view(app, None)
     assert [(e["decision"], e["experiment"]) for e in held["decisions"]] == [("p-1", None), (line["id"], "exp-1")]
     one, alone = held["decisions"][1], entry(app, line)
-    assert one["now"] is None and {k: v for k, v in one.items() if k != "now"} == \
-        {k: v for k, v in alone.items() if k != "now"}
-    assert held["decisions"][0]["why"] and held["summary"]["held"] == 1
+    assert one["said"] == alone["said"] and alone["held"] is True
+    assert (one["now"], one["later"], one["held"]) == (None, [], None) and "nothing scored" in one["why"]
+    assert held["decisions"][0]["why"] and held["summary"]["not_known"] == 1
 
 
 def test_it_gives_no_word_of_advice():

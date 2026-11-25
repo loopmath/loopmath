@@ -25,8 +25,8 @@ def everything(engine: Any, state: Overview) -> Report:
 
 
 def _was_right(state: Overview) -> dict[str, Any]:
-    """The decisions of every experiment, and those of none, by time. With no belief of an experiment there is no chance
-    of today."""
+    """The decisions of every experiment, and those of none, by time. With no look at an experiment there is no chance of
+    today, and the quality of its runs is unknown."""
     entries = {(x.id, e["decision"]): e for x in state.experiments
                for e in right.was_right(x, None, state.states[x.id])}
     out = [entries.get((d.get("experiment"), d["id"])) or right.nothing(d.get("experiment"), d)

@@ -25,8 +25,11 @@ def proposer(report: Mapping[str, Any]) -> str:
         quality = "unknown" if held["quality"] is None else _fixed_range(held["quality"])
         sure = "" if held["sure"] is None else f", sure {_fixed(held['sure'])}"
         out.append(f"candidate   {held['name']}{' (' + ', '.join(marks) + ')' if marks else ''}: quality {quality}, cost "
-                   f"{_usd(held['cost_usd'] and held['cost_usd']['mean'])}{sure}, {held['own_runs']} runs of its own"
+                   f"{_usd(held['cost_usd'] and held['cost_usd']['mean'])}{sure}, {_runs(report, held)}"
                    + "".join(f", {k}={_line(v)}" for k, v in sorted(held["parts"].items())))
+    others = ", ".join(f"{n} {word.replace('_', ' ')}" for word, n in sorted(report["rests_on"].items())
+                       if word != "candidates" and n)
+    out += [f"other runs  {others}"] if others else []
     out += [f"lost        {w['candidate']} by {_fixed(w['lost'])} on {w['by']} {w['where']}" for w in report["lost_where"]]
     out += [f"part        {p['part']}={_line(p['value'])}: {_fixed(p['effect'])} ({_fixed(p['lo'])} to {_fixed(p['hi'])})"
             for p in report["parts"]]
@@ -36,7 +39,21 @@ def proposer(report: Mapping[str, Any]) -> str:
     if hidden:
         out.append(f"held back   {hidden} tasks, which show no numbers")
     out += [f"misfit      {w['text']}" for w in report["warnings"] if w["code"] == "misfit"]
+    out.append(f"fit         {report['fit']['engine']}, {report['fit']['kind']}")
     return "".join(f"{line}\n" for line in [*out, f"answer      {report['id']}"])
+
+
+def _runs(report: Mapping[str, Any], held: Mapping[str, Any]) -> str:
+    """The runs a candidate rests on, as `contracts.render` says them."""
+    rests = report["rests_on"]["candidates"].get(held["name"], {"pooled_with": [], "prior_only": False})
+    more = [f"{held['priced_runs']} with dollars"]
+    if held["not_asked_runs"]:
+        more.append(f"{held['not_asked_runs']} not asked for")
+    if rests["pooled_with"]:
+        more.append(f"pooled with {', '.join(rests['pooled_with'])}")
+    if rests["prior_only"]:
+        more.append("a prior alone")
+    return f"{held['own_runs']} runs of its own ({', '.join(more)})"
 
 
 def _support(held: Mapping[str, Any]) -> list[str]:
@@ -86,7 +103,7 @@ def _verdict(one: Mapping[str, Any]) -> list[str]:
     for c in one["later"] or ():
         out.append(f"  later     {c['candidate']} against {c['versus']}: quality {_num(c['quality'])} to "
                    f"{_num(c['versus_quality'])}, cost {_usd(c['cost_usd'])} to {_usd(c['versus_cost_usd'])}, on "
-                   f"{c['tasks']} tasks, {c['runs']} and {c['versus_runs']} runs, {c['not_asked_runs']} not asked for")
+                   f"{c['tasks']} of the {c['on']}, {c['runs']} and {c['versus_runs']} runs, {c['not_asked_runs']} not asked for")
     held = {True: "yes, by the later runs alone", False: "no, by the later runs alone",
             None: f"cannot be said: {one['why']}"}
     return [*out, f"  held      {held[one['held']]}"]

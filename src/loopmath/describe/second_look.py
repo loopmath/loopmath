@@ -29,15 +29,20 @@ def second_look(experiment: Experiment, engine: Any, state: LoopState) -> dict[s
                            "candidates": 0, "few": False, "raw": None, "belief": None, "shrunk": None, "why": None}
     if experiment.base is None:
         return {**out, "why": "there is no base to gain on"}
-    base, scores = goals.key_of(engine, experiment.base), _scores(experiment, engine, state)
-    out["candidates"] = max(0, len(scores) - 1)
+    if state.rows is None:
+        return {**out, "why": shown.NOT_SCORED}
+    base, cells = goals.key_of(engine, experiment.base), _cells(experiment, engine, state)
+    out["candidates"] = max(0, len(cells) - 1) if base in cells else 0
     if out["candidates"] < MANY:
-        return {**out, "why": f"it takes {MANY} candidates with scores on tasks of the base"}
+        return {**out, "why": f"it takes {MANY} candidates with scores beside a base with scores"}
+    if any(set(c) != set(cells[base]) for c in cells.values()):
+        return {**out, "why": "the candidates ran different tasks, so their scores differ by the tasks"}
     name, _ = goals.leader(engine, experiment)
     leader = goals.key_of(engine, name)
     out.update(candidate=name, few=out["candidates"] < FEW)
-    if leader == base or leader not in scores:
-        return {**out, "why": f"{name} has no score of its own on a task of the base"}
+    if leader == base or leader not in cells:
+        return {**out, "why": f"{name} has no score of its own"}
+    scores = _scores(experiment, cells)
     mean, cov = engine.normal([base, leader])
     out.update(raw=scores[leader][0] - scores[base][0],
                belief=shown.span(float(mean[1] - mean[0]), float(cov[0][0] + cov[1][1] - 2 * cov[0][1])))
@@ -48,38 +53,23 @@ def second_look(experiment: Experiment, engine: Any, state: LoopState) -> dict[s
     return {**out, "shrunk": _shrunk(scores, base, leader)}
 
 
-def _scores(experiment: Experiment, engine: Any, state: LoopState) -> Scores:
-    """The score of the base, and of each other listed candidate with a run on one of the base's tasks, made as `gate`
-    makes them: the mean of a candidate's means on the tasks, with the spread between runs of one task pooled over the
-    candidates. A candidate that has not run every task of the base is held against the base on those it has."""
-    held = shown.values(experiment, state)
-    listed = list(dict.fromkeys(goals.key_of(engine, n) for n in experiment.names))
-    cells = shown.cells((state.runs[r] for r in sorted(held)), held,
-                        lambda r: k if (k := engine.design.keys.get(r.arm)) in listed else None)
-    base = goals.key_of(engine, experiment.base)
-    tasks = [t for t in experiment.tasks if t in cells.get(base, {})]
-    if not tasks:
-        return {}
+def _cells(experiment: Experiment, engine: Any, state: LoopState) -> shown.Cells:
+    """The qualities of the listed candidates that have scored runs, by key, in the order of the list."""
+    rows = shown.rows(experiment, state).values()
+    listed = dict.fromkeys(goals.key_of(engine, n) for n in experiment.names)
+    return shown.cells({key: [r for r in rows if r.key == key] for key in listed}, "quality")
+
+
+def _scores(experiment: Experiment, cells: shown.Cells) -> Scores:
+    """The score of each candidate, made as `gate` makes them: the mean of its means on the tasks, with the spread between
+    runs of one task pooled over the candidates. They all ran the same tasks."""
     weight, noise = shown.weights(experiment), _noise(cells, experiment.tasks)
 
-    def variance(key: str, some: list[str]) -> float:
-        total = math.fsum(weight[t] for t in some)
-        return math.fsum(weight[t] ** 2 * noise[t] / len(cells[key][t]) for t in some) / total ** 2
+    def error(cell: Mapping[str, list[float]]) -> float:
+        return math.sqrt(math.fsum(weight[t] ** 2 * noise[t] / len(cell[t]) for t in cell)) / math.fsum(
+            weight[t] for t in cell)
 
-    at = shown.mean(cells[base], tasks, weight)
-    of_base = variance(base, tasks) if noise else None
-    out: Scores = {base: (at, math.sqrt(of_base) if noise else None)}
-    for key in listed:
-        both = [t for t in tasks if t in cells.get(key, {})]
-        if key == base or not both:
-            continue
-        gain = shown.mean(cells[key], both, weight) - shown.mean(cells[base], both, weight)
-        se = None
-        if noise:  # so that with the base's own error the error of the gain is whole
-            own = variance(key, both)
-            se = math.sqrt(max(own, own + variance(base, both) - of_base))
-        out[key] = (at + gain, se)
-    return out
+    return {k: (shown.mean(c, list(c), weight), error(c) if noise else None) for k, c in cells.items()}
 
 
 def _noise(cells: shown.Cells, tasks: tuple[str, ...]) -> Mapping[str, float]:
