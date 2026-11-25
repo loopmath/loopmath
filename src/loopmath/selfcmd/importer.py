@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-from .. import compare
 from ..contracts import experiment as experiments
 from ..contracts.canon import sha256
 from ..contracts.lines import Line, check_attached, check_line, kind_of, line_id, named_files
@@ -79,8 +78,9 @@ def plan(old: OldHome, flows: Sequence[Any] = ()) -> Plan:
 def _add(out: Plan, what: str, ident: str, make: Any, *given: Any) -> None:
     try:
         found = make(*given)
-    except CannotBe as exc:
-        out.left.append(left(what, ident, f"it cannot be an experiment, and its runs are imported on their own: {exc}"))
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:  # CannotBe, or a record that is not as 0.4.6 wrote it
+        why = str(exc) if isinstance(exc, CannotBe) else f"its record cannot be read: {exc!r}"
+        out.left.append(left(what, ident, f"it cannot be an experiment, and its runs are imported on their own: {why}"))
         return
     for run in list(found.runs):
         if run in out.in_experiment:
@@ -106,9 +106,7 @@ def run_line(run: OldRun, members: Mapping[str, Any] | None = None, experiment: 
     if experiment is not None:
         line["experiment"] = experiment
     line.update(members or {"task_id": _task(held, run.id)})
-    if "status" not in line and (members is None and compare._failed(run.doc)):
-        line["status"] = "failed"
-    line.setdefault("status", "done")
+    line["status"] = "done" if "outcome" in line else old_experiments.how(run)
     for at in ("started_at", "ended_at"):
         if instant(held.get(at)) is not None:
             line[at] = held[at]
@@ -172,7 +170,7 @@ def _there(made: Plan, before: Line, run: OldRun) -> bool:
 
 
 def _line(made: Plan, run: OldRun) -> Line | None:
-    """The line to write for a run, or None when its document cannot be read."""
+    """The line to write for a run, or None when the log cannot hold it."""
     found = made.in_experiment.get(run.id)
     line = run_line(run, found.runs[run.id], found.id) if found else run_line(run)
     problems = _problems(line, run.data)
@@ -182,7 +180,7 @@ def _line(made: Plan, run: OldRun) -> Line | None:
         line = run_line(run)
         problems = _problems(line, run.data)
     if problems:
-        _not_in(made, run.id, f"its document cannot be read: {'; '.join(problems)}")
+        _not_in(made, run.id, f"the log cannot hold it: {'; '.join(problems)}")
         return None
     return line
 

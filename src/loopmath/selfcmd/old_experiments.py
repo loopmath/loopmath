@@ -86,9 +86,9 @@ def frontier(rec: Mapping[str, Any], runs: Mapping[str, OldRun]) -> OldExperimen
     nth: dict[tuple[str, str], int] = {}
     for trial in _objects(rec.get("trials") or [], "trials"):
         name = str(trial.get("trial"))
-        try:
-            arm, task = settings[trial["setting"]]["name"], tasks[trial["task"]]["id"]
-        except (KeyError, IndexError, TypeError):
+        where = _at(settings, trial.get("setting")), _at(tasks, trial.get("task"))
+        arm, task = where[0].get("name"), where[1].get("id")
+        if arm is None or task is None:
             out.missing.append(("trial", name, "it names a setting or a task that the frontier does not have"))
             continue
         if trial.get("state") != "recorded":
@@ -201,8 +201,6 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
         given["judges"] = judges
     if is_amount(settings.get("budget_usd")) and settings["budget_usd"] > 0:
         given["budget"]["usd"] = settings["budget_usd"]
-    if is_amount(settings.get("value_usd")):
-        given["usd_per_point"] = settings["value_usd"]
     if is_number(settings.get("confidence")) and 0.5 < settings["confidence"] < 1:
         given["sure"] = settings["confidence"]
     if isinstance(settings.get("seed"), int) and not isinstance(settings["seed"], bool):
@@ -229,7 +227,7 @@ def _scores(rule: Any, placed: Mapping[str, Any], runs: Mapping[str, OldRun], co
         except (ValueError, TypeError) as exc:
             out.left[run] = f"{out.of} {out.id} cannot read it: {exc}"
     if named is None:
-        outcomes = {run: _outcome(runs[run], seen.outcome, seen.failed) for run, seen in held.items()}
+        outcomes = {run: _outcome(runs[run], seen.outcome) for run, seen in held.items()}
         return dict(ACCEPTED_SCORE), outcomes, []
     name, lower = named
     scored = [s for s in held.values() if s.outcome is not None]
@@ -240,8 +238,7 @@ def _scores(rule: Any, placed: Mapping[str, Any], runs: Mapping[str, OldRun], co
     judges = {ident: by for found in inside.values() for ident, by in found.items()}
     if any(not inside[run] and seen.outcome is not None for run, seen in held.items()):
         judges.setdefault(readings.OUTCOME, "program")
-    outcomes = {run: _outcome(runs[run], None if inside[run] else seen.outcome, seen.failed)
-                for run, seen in held.items()}
+    outcomes = {run: _outcome(runs[run], None if inside[run] else seen.outcome) for run, seen in held.items()}
     return ({"name": name, "scale": "fraction", "better": "lower" if lower else "higher"}, outcomes,
             [{"id": ident, "by": judges[ident], "score": name} for ident in sorted(judges)])
 
@@ -253,13 +250,16 @@ def _judges(run: OldRun, name: str) -> dict[str, str]:
             if reading is not None and reading["name"] == name}
 
 
-def _outcome(run: OldRun, value: Any, failed: bool) -> dict[str, Any]:
-    """A run that failed and of which nothing else is said is a failed run; any other has the outcome 0.4.6 reads."""
-    if failed and not run.doc["run"].get("signals"):
-        return {"status": "failed"}
-    if value is None:
+def _outcome(run: OldRun, value: Any) -> dict[str, Any]:
+    """The outcome 0.4.6 reads of a run. A failed run of which nothing else is said has none."""
+    if value is None or how(run) == "failed":
         return {}
     return {"outcome": {"accepted": value}} if isinstance(value, bool) else {"outcome": {"score": value}}
+
+
+def how(run: OldRun) -> str:
+    """The status of a run's line: failed when its attempts failed and nobody said how it went, else done."""
+    return "failed" if compare._failed(run.doc) and not run.doc["run"].get("signals") else "done"
 
 
 def _goal(settings: Mapping[str, Any], scoring: Mapping[str, Any]) -> dict[str, Any]:
@@ -312,8 +312,7 @@ def flow(folder: Any, runs: Mapping[str, OldRun]) -> OldExperiment:
             pair = slate.get("id") if isinstance(slate, Mapping) else None
             line = {"arm": arm, "task_id": task, "chosen": dict(PLANNED), **({"pair": pair} if is_name(pair) else {})}
             if not judges:
-                seen = compare.observe(old.doc, compare.ACCEPT)
-                line.update(_outcome(old, seen.outcome, seen.failed))
+                line.update(_outcome(old, compare.observe(old.doc, compare.ACCEPT).outcome))
             out.runs[run] = line
     return out
 
@@ -410,6 +409,10 @@ def _objects(value: Any, what: str) -> list[Any]:
     if not isinstance(value, list) or not all(isinstance(x, Mapping) for x in value):
         raise CannotBe(f"its {what} cannot be read")
     return value
+
+
+def _at(items: list[Any], index: Any) -> Mapping[str, Any]:
+    return items[index] if isinstance(index, int) and 0 <= index < len(items) else {}
 
 
 def _time(value: Any) -> str:

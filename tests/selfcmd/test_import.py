@@ -416,7 +416,7 @@ def test_a_file_that_cannot_be_read_is_listed(kept, new):
 def test_a_document_that_cannot_be_read_back_is_listed(kept, new):
     kept.change("run_a", lambda doc: doc.update(attempts="many"))
     done = new.json("self", "import", "--from", kept.path)
-    assert why(done, "run", "run_a")[0].startswith("its document cannot be read: ")
+    assert why(done, "run", "run_a")[0].startswith("the log cannot hold it: ")
     assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 1}
     assert new.json("record", "check")["ok"] is True
 
