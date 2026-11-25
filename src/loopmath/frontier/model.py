@@ -432,10 +432,11 @@ class Posterior:
         self.fit()
         return dict(q=iq, c=ic)
 
-    def add(self, s, y, cost):
-        self._pending.append(s)
-        self.k[s] += y
-        self.n[s] += 1
+    def add(self, s, y, cost, weight=1.0):
+        """One draw: y from 0 to 1, worth `weight` pass or fail runs."""
+        self._pending.append((s, weight))
+        self.k[s] += weight * y
+        self.n[s] += weight
         self.cost.add(s, cost)
 
     def _use_inc(self):
@@ -451,9 +452,9 @@ class Posterior:
     def _fit_inc(self):
         """F1: rank-1 covariance update per pending run, then warm Newton steps. False asks for a full fit."""
         Sq, m = self.Sq.copy(), self.m.copy()
-        for s in self._pending:
+        for s, weight in self._pending:
             p = 1 / (1 + np.exp(-m[s]))
-            w = p * (1 - p)
+            w = weight * p * (1 - p)
             col = Sq[:, s].copy()
             Sq -= np.outer(col, col) * (w / (1 + w * col[s]))
         step = np.zeros(1)
@@ -589,6 +590,8 @@ class TaskPosterior(PoolMixin, Posterior):
     m and Sq expose a delta-method Gaussian view of logit q_s for the KG lookahead.
     """
 
+    k1 = n1 = None  # kst and nst with at most one pass or fail run per draw, from the first draw that is worth more on
+
     def __init__(self, prior, weights, tau=1.5, slope=None, cost=None):
         self.W = np.asarray(weights, float)                       # S x T, rows sum to 1
         self.S_, self.T = self.W.shape
@@ -625,24 +628,39 @@ class TaskPosterior(PoolMixin, Posterior):
         self._set_hyper(self.tau, self.a)
 
     def refit(self, model="2pl", min_runs=100):
-        """Plug in slopes and tau from loopmath.tasks.fit.fit_bank on the drawn runs. Returns its summary or None."""
-        seen = self.nst.sum(1) > 0
+        """Plug in slopes and tau from loopmath.tasks.fit.fit_bank on the drawn runs. Returns its summary or None.
+
+        Where scores are worth more than a pass or fail run each, the slopes take each as one run only: plugged in
+        without an uncertainty, they would use them twice. By the share that this leaves out, tau comes from all they
+        are worth, at equal slopes. A setting is seen once its runs are worth one pass or fail run: a score that says
+        next to nothing must not make it count."""
+        seen = self.nst.sum(1) >= 1
         if seen.sum() < 2 or self.nst.sum() < min_runs:
             return None
         lm = task_fit
-        tasks = [str(t) for t in range(self.T)]
-        bank = lm.Bank([str(s) for s in np.flatnonzero(seen)], tasks, self.kst[seen], self.nst[seen])
-        f = lm.fit_bank(bank, model=model)
-        self._set_hyper(f.tau, f.a)
+        settings, tasks = [str(s) for s in np.flatnonzero(seen)], [str(t) for t in range(self.T)]
+        k, n = (self.kst, self.nst) if self.k1 is None else (self.k1, self.n1)
+        f = lm.fit_bank(lm.Bank(settings, tasks, k[seen], n[seen]), model=model)
+        tau = f.tau
+        if n is not self.nst:
+            part = n.sum() / self.nst.sum()
+            flat = lm.fit_bank(lm.Bank(settings, tasks, self.kst[seen], self.nst[seen]), model="rasch").tau
+            tau = part * tau + (1 - part) * flat
+        self._set_hyper(tau, f.a)
         self.fit()
-        return f.summary()
+        return dict(f.summary(), tau=round(tau, 3))
 
-    def add(self, s, y, cost, t=None):
-        Posterior.add(self, s, y, cost)
-        self._pending[-1] = (s, t)
+    def add(self, s, y, cost, t=None, weight=1.0):
+        Posterior.add(self, s, y, cost, weight)
+        self._pending[-1] = (s, t, weight)
         self.csum[s] += cost
-        self.kst[s, t] += y
-        self.nst[s, t] += 1
+        if self.k1 is None and weight > 1.0:
+            self.k1, self.n1 = self.kst.copy(), self.nst.copy()
+        self.kst[s, t] += weight * y
+        self.nst[s, t] += weight
+        if self.k1 is not None:
+            self.k1[s, t] += min(weight, 1.0) * y
+            self.n1[s, t] += min(weight, 1.0)
 
     def _p(self, z):
         S = self.S_
@@ -662,10 +680,10 @@ class TaskPosterior(PoolMixin, Posterior):
         covariance takes a rank-1 Sherman-Morrison update; then warm Newton steps with it. False asks for a full fit."""
         S = self.S_
         Cz, z = self.Cz.copy(), self.z.copy()
-        for s, t in self._pending:
+        for s, t, weight in self._pending:
             j = S + t
             p = 1 / (1 + np.exp(-self.a[t] * (z[s] - z[j])))
-            w = p * (1 - p) * self.a[t] ** 2
+            w = weight * p * (1 - p) * self.a[t] ** 2
             v = Cz[:, s] - Cz[:, j]
             Cz -= np.outer(v, v) * (w / (1 + w * (v[s] - v[j])))
         step = np.zeros(1)
