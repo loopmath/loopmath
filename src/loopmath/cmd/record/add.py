@@ -12,7 +12,29 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Append the lines of a file."""
-    from ..common import append, read_lines
+    """Append the lines of a file. Exit 1 when a line was refused; the others are taken."""
+    from ..common import Stop, append, read_bytes
 
-    return append(args, app, read_lines(args.file))
+    lines = given(read_bytes(args.file))
+    try:
+        return append(args, app, lines)
+    except BrokenPipeError:  # nobody reads what is printed; the lines are written
+        raise
+    except OSError as exc:
+        raise Stop(f"the log cannot be written: {exc}") from None
+
+
+def given(data: bytes) -> list[Any]:
+    """The JSON lines of a file, read by the rules of the log. A line that is not JSON is given as its text, so that it
+    is refused by itself."""
+    from ...contracts.lines import split
+    from ...ocp import finite
+
+    numbered, rest = split(data)
+    out: list[Any] = []
+    for text in [text for _, text in numbered] + ([rest.decode("utf-8", "replace")] if rest else []):
+        try:
+            out.append(finite.loads(text))
+        except (ValueError, RecursionError):
+            out.append(text)
+    return out

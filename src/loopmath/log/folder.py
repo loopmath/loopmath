@@ -163,9 +163,10 @@ class FolderLog:
         if self.folder.is_dir():
             with self._writing():
                 for path in [p for p, _ in self._listed()[0] if p.parent == self.folder]:
-                    rest = _cut(path)
-                    if rest:
-                        self.cuts[path.name] = rest
+                    with contextlib.suppress(OSError):  # a file that cannot be written stays in `diagnostics`
+                        rest = _cut(path)
+                        if rest:
+                            self.cuts[path.name] = rest
         return sorted(self.cuts)
 
     def _add(self, data: bytes) -> None:
@@ -275,10 +276,7 @@ def _put(path: Path, data: bytes) -> None:
 
 def _cut(path: Path) -> bytes:
     """Cut a file's torn last line off. Gives what was cut, nothing when the line is being written just now."""
-    try:
-        if not lines.split(path.read_bytes())[1]:
-            return b""
-    except OSError:
+    if not lines.split(path.read_bytes())[1]:
         return b""
     with _locked(path, os.O_RDWR) as fd:  # `harness_runs.rows.append` takes it too
         with open(fd, "rb", closefd=False) as file:
