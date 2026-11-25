@@ -21,7 +21,7 @@ from loopmath.contracts.canon import short
 
 from .frame import Frame
 from .runner import Runner, made_up
-from .seam import WON, Seam, Step
+from .seam import WON, Seam, Step, line_reports
 
 FIX_SHARE = 0.25  # under `correction`, the share of runs whose first reading is corrected later
 MAX_LAPS = 400
@@ -46,6 +46,7 @@ class Customer:
         self.results = self.seam.scratch / "results" / self.experiment
         self.results.mkdir(parents=True, exist_ok=True)
         self.recorded_now = 0
+        self.receipts: list[str] = []  # what a report of `record add` or `score add` said that it should not
         # What a life before left behind. From here on every change is written to its file at once.
         self._known = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in self.results.glob("*.json")}
 
@@ -188,7 +189,7 @@ class Customer:
             machine = "ab"[sum(e["recorded"] for e in self.entries()) % 2]
             self.seam.append_file(f"runner-{machine}.jsonl", json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
         else:
-            self.seam.add([row], "row.jsonl")
+            self._receipt(self.seam.add([row], "row.jsonl"), [row])
         entry["recorded"] = True
         self._save(entry)
         self.recorded_now += 1
@@ -198,9 +199,22 @@ class Customer:
             self._score(entry)
         return entry
 
+    def _receipt(self, step: Step, sent: Sequence[Mapping[str, Any]]) -> None:
+        """Read the report of `record add` or `score add` as a customer's adapter does before it calls a line
+        written: exit code 0, and for each line sent its id, as written or as in the log already."""
+        what = f"`{' '.join(step.argv[:2])}`"
+        if step.code != 0:
+            self.receipts.append(f"{what} of {len(sent)} good lines exited {step.code}: {step.said[-160:]}")
+        told = [(line.get("id"), line.get("status")) for line in line_reports(step)]
+        if [ident for ident, _ in told] != [line["id"] for line in sent]:
+            self.receipts.append(f"{what} was sent the lines {[line['id'] for line in sent][:4]} and its report "
+                                 f"names {[ident for ident, _ in told][:4]}")
+        self.receipts += [f"{what} says line {ident} is {status}; it is a good line" for ident, status in told
+                          if status not in ("written", "unchanged")]
+
     def _score(self, entry: dict[str, Any]) -> None:
         if entry["now"] and not entry["scored"]:
-            self.seam.cmd("score", "add", self.seam.file("scores.jsonl", entry["now"]))
+            self._receipt(self.seam.cmd("score", "add", self.seam.file("scores.jsonl", entry["now"])), entry["now"])
         entry["scored"] = True
         self._save(entry)
 
@@ -214,7 +228,8 @@ class Customer:
         """Write the score lines that were held back: late scores when `next` waits, corrections a lap later."""
         for entry in self.entries():
             if entry["kind"] == kind and entry["scored"] and not entry["delivered"]:
-                self.seam.cmd("score", "add", self.seam.file(f"{kind}.jsonl", entry["later"]))
+                sent = self.seam.cmd("score", "add", self.seam.file(f"{kind}.jsonl", entry["later"]))
+                self._receipt(sent, entry["later"])
                 entry["delivered"] = True
                 self._save(entry)
 
@@ -222,18 +237,20 @@ class Customer:
 
     def tally(self) -> dict[str, dict[str, int]]:
         """For each candidate, the runs the customer put in the log: `used` have a reading the belief can use,
-        `no_score` wait for one, `failed` gave no result, and `no_dollars` of all of them state no cost."""
+        `no_score` wait for one, `failed` gave no result, `no_dollars` of all of them state no cost, and `priced`
+        of the used ones state one."""
         out: dict[str, dict[str, int]] = {}
         for entry in self.entries():
             row = entry["row"]
             if not entry["recorded"]:
                 continue
-            counts = out.setdefault(row["arm"], {"used": 0, "no_score": 0, "failed": 0, "no_dollars": 0})
+            counts = out.setdefault(row["arm"], {"used": 0, "no_score": 0, "failed": 0, "no_dollars": 0, "priced": 0})
             counts["no_dollars"] += "cost" not in row
             if failed(entry):
                 counts["failed"] += 1
             else:
                 counts["used" if has_reading(entry) else "no_score"] += 1
+                counts["priced"] += has_reading(entry) and "cost" in row
         return out
 
 
@@ -245,7 +262,7 @@ def failed(entry: dict[str, Any]) -> bool:
 def has_reading(entry: dict[str, Any]) -> bool:
     """A reading of the run is in the log: on its row, or as a score line that was written."""
     return "outcome" in entry["row"] or bool(entry["scored"] and entry["now"]) or \
-        bool(entry["later"] and entry["delivered"])
+        bool(entry["later"] and entry["delivered"]) or bool(entry.get("fault_read"))
 
 
 def _later(at: str, days: int) -> str:

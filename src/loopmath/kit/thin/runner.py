@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Sequence
 from loopmath.contracts.builders import Drawn, draw_run
 
 from .frame import Frame, frame
+from .guard import own_process
 from .matrix import Scenario
 
 SCHEMA = "loopmath.drill-runs/1"
@@ -60,7 +61,8 @@ def command(line: str, fr: Frame) -> Runner:
     def make(runs: Sequence[Mapping[str, Any]], minute: int) -> list[Drawn]:
         asked = {"schema": SCHEMA, "runs": list(runs), "scenario": asdict(fr.scenario), "minute": minute}
         try:
-            done = subprocess.run(argv, input=json.dumps(asked), capture_output=True, text=True, timeout=PATIENCE)
+            with own_process():  # the customer's own runner, not a part of the application
+                done = subprocess.run(argv, input=json.dumps(asked), capture_output=True, text=True, timeout=PATIENCE)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RunnerFailed(f"`{line}` did not run: {exc}") from exc
         if done.returncode != 0:

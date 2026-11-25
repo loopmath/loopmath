@@ -12,10 +12,12 @@ from typing import Any, Iterable
 
 from .customer import Customer, failed, has_reading
 from .frame import ADOPT_AT_LEAST, ADOPT_AT_MOST, COST_GOALS, Frame
-from .seam import (DECIDED, KNOWN_EXITS, WON, Seam, Step, candidate, core, counted, decision_shown, rests_on,
-                   shape_problems, spent_on_runs, verdict_in_text)
+from .seam import (DECIDED, KNOWN_EXITS, WON, Seam, Step, Unwired, candidate, core, counted, decision_shown,
+                   rests_on, shape_problems, shared_problems, spent_on_runs, verdict_in_text)
 
 Named = list[tuple[str, str]]  # (the check's name, what does not hold)
+# The faults that leave no bad line in the log: `record check` finds nothing after them.
+CLEAN = ("none", "kill_restart", "same_line_twice", "adapter_twice", "failed_run", "new_price_table", "acts_against")
 __all__ = ["ADOPT_AT_LEAST", "ADOPT_AT_MOST", "Named"]
 
 
@@ -35,11 +37,23 @@ def after_answer(c: Customer, step: Step, injected: int = 0, strays: int = 0) ->
     if shape:
         return _named("exit and schema", shape)
     out = _named("text and JSON agree", agree(c, answer))
+    out += _named("verdict and evidence", evidence(c, answer))
     out += _named("same snapshot, same bytes", same_bytes(c, step))
     out += _named("rebuilt store, same answer", rebuilt(c, step))
     out += _named("run ids", run_ids(c.frame, answer))
-    out += _named("missing cost", missing_cost(c, answer, strays))
+    out += _named("missing cost", missing_cost(c, answer, strays) + price(c, answer, strays))
     out += _named("rests_on", rests(c, answer, injected))
+    return out
+
+
+def evidence(c: Customer, answer: dict[str, Any]) -> list[str]:
+    """Check 1, the part a reader cannot see: the verdict, its candidate and its grounds are what the shared
+    rules say on the same evidence, and so is everything in the answer that every policy must fill in alike."""
+    seen = c.seam.evidence(c.experiment)
+    out = shared_problems(seen, answer)
+    listed = list(seen.design.listed)
+    if listed != c.frame.names:
+        out.append(f"the design lists {listed}; the experiment lists {c.frame.names}")
     return out
 
 
@@ -73,10 +87,35 @@ def same_bytes(c: Customer, step: Step) -> list[str]:
     return [] if c.ask(keep=False).out == step.out else ["`next` asked twice on one snapshot printed other bytes"]
 
 
-def rebuilt(c: Customer, step: Step) -> list[str]:
-    """Check 3. Delete the store, ask again: the same bytes."""
-    c.seam.forget_store()
-    return [] if c.ask(keep=False).out == step.out else ["after the store was deleted, `next` printed other bytes"]
+def rebuilt(c: Customer, step: Step, *argv: str) -> list[str]:
+    """Check 3. Delete the store, ask again: the same bytes. Three times over. Where the store is: the answer
+    it cached is changed first, so a store that is not really thrown away shows. Then the answer is worked out
+    with the kept answers passed by, so a store that was built again wrongly cannot hide behind an answer it
+    kept. And on a copy of the log with nothing else beside it, so the answer can come from nowhere but the
+    log. `argv` is the question, `next` of this experiment when none is given."""
+    argv = argv or ("next", "--experiment", c.experiment)
+    said, out = f"`{argv[0]}`", []
+    if c.seam.can_forget():
+        c.seam.poison(argv[0], c.experiment)
+        c.seam.forget_store()
+        if c.seam.cmd(*argv, keep=False).out != step.out:
+            out.append(f"after the store was deleted, {said} printed other bytes")
+        try:
+            fresh = c.seam.uncached(argv[0], c.experiment)
+        except Exception as why:  # the store that was built again cannot be read
+            fresh = f"{type(why).__name__}: {why}"
+        if fresh != step.data:
+            out.append(f"after the store was deleted, {said} worked out with no kept answer is another answer")
+    try:
+        cold = c.seam.cold()
+    except Unwired:
+        return out
+    try:
+        if cold.cmd(*argv, keep=False).out != step.out:
+            out.append(f"on a copy of the log with no store, {said} printed other bytes")
+    finally:
+        cold.drop()
+    return out
 
 
 def run_ids(frame: Frame, answer: dict[str, Any]) -> list[str]:
@@ -93,6 +132,19 @@ def missing_cost(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
     unknown = spent_on_runs(answer)[1]
     if unknown - without not in range(0, strays + 1):
         return [f"`spent` counts {unknown} runs with unknown dollars; the customer wrote {without}"]
+    return []
+
+
+def price(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
+    """Check 6, for the price of the runs handed out: with no dollars on any run it is unknown, and it is
+    never 0. A fault's rows may state dollars, so the first part is asked only where no fault added a row."""
+    planned = (answer.get("price_usd") or {}).get("usd")
+    if answer["action"] != "run" or planned is None:
+        return []
+    if planned <= 0:
+        return [f"`next` hands out {len(answer['runs'])} runs and plans {planned} dollars for them"]
+    if not strays and not any("cost" in e["row"] for e in c.entries() if e["recorded"]):
+        return [f"no run in the log states a cost, and `next` plans {planned} dollars for the runs it hands out"]
     return []
 
 
@@ -113,6 +165,10 @@ def rests(c: Customer, answer: dict[str, Any], injected: int) -> list[str]:
     priced = {name: rests_on(answer, name).get("priced_runs", 0) for name in names}
     if any(priced[name] > own[name] for name in names):
         out.append(f"`rests_on` has more priced runs than own runs: {priced} of {own}")
+    paid = {name: tally.get(name, {}).get("priced", 0) for name in names}
+    if sum(priced.values()) - sum(paid.values()) not in range(0, injected + 1) or any(priced[n] < paid[n] for n in names):
+        out.append(f"`rests_on` priced runs are {priced}; of the scored runs the customer made, {paid} state a cost, "
+                   f"and a fault added at most {injected}")
     if answer["action"] == "wait" and not injected:
         unscored = sorted(e["row"]["id"] for e in c.entries() if e["recorded"] and not failed(e) and not has_reading(e))
         if sorted(answer["wait"]["blocking"]) != unscored:
@@ -158,9 +214,19 @@ def choice_shown(c: Customer, final: Step, act: Step, again: Step) -> list[str]:
         line = next((d for d in described.data.get("decisions") or [] if d.get("id") == decision_shown(again.data)), None)
         if line is None:
             out.append("`describe` does not list the decision")
-        elif bool(line.get("against")) == followed:
+            return out
+        if bool(line.get("against")) == followed:
             out.append(f"the customer did {how}, and `describe` says the decision went "
                        f"{'against' if followed else 'with'} its answer")
+        wrote = next((json.loads(text) for text in c.seam.lines("decision")
+                      if json.loads(text).get("id") == line.get("id")), {})
+        for member in ("did", "candidate", "by"):
+            if line.get(member) != wrote.get(member):
+                out.append(f"the decision line has `{member}` {wrote.get(member)!r}; `describe` shows "
+                           f"{line.get(member)!r}")
+        if wrote.get("did") != did or (did == "adopt" and wrote.get("candidate") != who):
+            out.append(f"the customer chose to {chose}; the decision line says {wrote.get('did')} "
+                       f"{wrote.get('candidate')}")
     return out
 
 
@@ -169,8 +235,12 @@ def choice_shown(c: Customer, final: Step, act: Step, again: Step) -> list[str]:
 def at_end(c: Customer, final: Step) -> Named:
     """What must hold in one scenario whatever its seed: the checks of `frame.expects` that are not rates."""
     stop, expects, out = final.data["stop"], c.frame.expects, []
-    if expects.get("never") and stop["verdict"] == expects["verdict"]:
-        out.append(f"verdict {stop['verdict']} under a goal with cost in it and no dollars on any run")
+    if expects.get("never") and stop["verdict"] != "undecided":
+        out.append(f"verdict {stop['verdict']} under a goal with cost in it and no dollars on any run; nothing "
+                   f"can be decided there")
+    if "at_least" in expects and stop["verdict"] in WON and stop["candidate"] != c.frame.winner:
+        out.append(f"{stop['candidate']} got the verdict {stop['verdict']}; the truth puts {c.frame.winner} ahead "
+                   f"of every other candidate by {expects['side']:.2f} or more")
     if expects.get("not_checked") and expects["not_checked"] not in json.dumps(stop["not_checked"]):
         out.append(f"`not_checked` does not name {expects['not_checked']}: {stop['not_checked']}")
     if stop["verdict"] in WON and stop["candidate"] not in c.frame.truth.arms:
@@ -180,13 +250,17 @@ def at_end(c: Customer, final: Step) -> Named:
         out.append(f"`describe` exited {described.code}: {described.said}")
     shape = shape_problems(described.data, "describe") if described.code == 0 else []
     out += [f"`describe`: {text}" for text in shape]
+    if described.code == 0 and not shape:  # checks 2 and 3, for what `describe` says
+        argv = ("describe", "--experiment", c.experiment)
+        if c.seam.cmd(*argv, keep=False).out != described.out:
+            out.append("`describe` asked twice on one snapshot printed other bytes")
+        out += rebuilt(c, described, *argv)
     for name in c.frame.truth.arms if described.code == 0 and not shape else ():
         shown = candidate(described.data, name)["cost"]
         if not rests_on(final.data, name).get("priced_runs") and shown is not None:
             out.append(f"no run of {name} has dollars and `describe` shows a cost of {shown}")
     check = c.seam.cmd("record", "check", keep=False)
-    if c.frame.scenario.fault in ("none", "kill_restart", "same_line_twice", "adapter_twice", "failed_run",
-                                  "new_price_table", "acts_against") and check.code != 0 and not check.unbuilt:
+    if c.frame.scenario.fault in CLEAN and check.code != 0 and not check.unbuilt:
         out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
     return _named("end of scenario", out)
 
@@ -200,7 +274,40 @@ def same_end(straight: Step, killed: Step) -> Named:
              f"killed and started again: {b.get('verdict')} {b.get('candidate')} sure {b.get('sure')}")]
 
 
-def one_line_each(seam: Seam) -> Named:
-    """Assertion 3 of the integration test, for every scenario: no run has two lines."""
-    ids = Counter(json.loads(line).get("id") for line in seam.lines("run"))
-    return _named("one line for each run", [f"run {i} has {n} lines" for i, n in ids.items() if n > 1])
+def one_line_each(c: Customer) -> Named:
+    """Assertion 3 of the integration test, for every scenario, on what is written down in the log's files and
+    not on what the log shows of them: every row the customer recorded is there once, with every member it was
+    sent with."""
+    there: dict[str, list[dict[str, Any]]] = {}
+    for _, line in c.seam.written():
+        if "id" in line:
+            there.setdefault(line["id"], []).append(line)
+    out = []
+    for entry in c.entries():
+        row = entry["row"]
+        found = there.get(row["id"], [])
+        if entry["recorded"] and len(found) != 1:
+            out.append(f"run {row['id']} was recorded once and is written down {len(found)} times in the log's files")
+        elif entry["recorded"]:
+            lost = sorted(k for k, v in row.items() if found[0].get(k) != v)
+            if lost:
+                out.append(f"run {row['id']} was sent with {lost}, and the line in the log's file has other values "
+                           f"or none")
+        sent = [*(entry["now"] if entry["scored"] else []), *(entry["later"] if entry["delivered"] else [])]
+        for score in sent:  # a score line carries its own uncertainty from day one (D11): `sd` is a member too
+            found = there.get(score["id"], [])
+            lost = sorted(k for k, v in score.items() if not found or found[0].get(k) != v)
+            if len(found) != 1:
+                out.append(f"score line {score['id']} was sent once and is written down {len(found)} times")
+            elif lost:
+                out.append(f"score line {score['id']} was sent with {lost}, and the line in the log's file has "
+                           f"other values or none")
+    shown = Counter(json.loads(line).get("id") for line in c.seam.lines("run"))
+    out += [f"the log shows run {i} {n} times" for i, n in shown.items() if n > 1]
+    return _named("one line for each run", out)
+
+
+def receipts(c: Customer) -> Named:
+    """What the reports of `record add` and `score add` told the customer about its good lines. Read once."""
+    told, c.receipts[:] = list(c.receipts), []
+    return _named("receipts", told)

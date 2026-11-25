@@ -105,11 +105,12 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
     def look(step: Step) -> None:
         nonlocal answers
         answers += 1
-        if answers % deep == 1 % deep or (step.data or {}).get("action") == "stop":
+        note(checks.receipts(customer))
+        if deep and (answers % deep == 1 % deep or (step.data or {}).get("action") == "stop"):
             note(checks.after_answer(customer, step, added, strays))
 
     def born(dies_after: int | None) -> Customer:
-        return Customer(seam, fr, kill_after_rows=dies_after, on_answer=look if deep else None, runner=makes_runs)
+        return Customer(seam, fr, kill_after_rows=dies_after, on_answer=look, runner=makes_runs)
 
     customer = born(kill_after)
     define = customer.define()
@@ -122,6 +123,8 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
         try:
             step = customer.lap()
         except Killed:
+            note(checks.receipts(customer))
+            seam.restart()  # a new process: nothing of the old one is left but what it wrote
             customer = born(None)
             continue
         if not played.first_lap_rows:
@@ -143,7 +146,8 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
         if did is not None:
             note([(f"fault {scenario.fault}", text) for text in fault.expect(customer, did, played.final)])
         note(_after_the_act(customer, played.final))
-    note(checks.one_line_each(seam))
+    note(checks.receipts(customer))
+    note(checks.one_line_each(customer))
     note(checks.exits(seam.steps))
     played.commands, played.unbuilt = len(seam.steps), seam.unbuilt
 
@@ -183,7 +187,10 @@ def run(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kills: bool = T
         killed = play(scenario, make_app, Path(scratch) / f"killed-{i}", kill_after=at, main=main, deep=0,
                       runner=runner)
         straight.problems += [p for p in killed.problems
-                              if p.check in ("one line for each run", "scratch and network", "runner")]
+                              if p.check in ("one line for each run", "receipts", "scratch and network", "runner")]
+        if killed.skipped:
+            straight.problems.append(Problem(scenario.name, "kill and restart", 0, f"not played: {killed.skipped}"))
+            continue
         if killed.final is None:
             straight.problems.append(Problem(scenario.name, "kill and restart", killed.commands,
                                              f"killed after {at} rows and started again: no stop"))
@@ -199,6 +206,7 @@ class Report:
     rates: dict[str, dict[str, Any]]
     rate_problems: list[str]
     stories: dict[str, list[str]] = field(default_factory=dict)  # by name, what did not hold in each story
+    compared: bool = False  # whether no gain was held against a gain of 0.10 (`rates`)
 
     @property
     def problems(self) -> list[Problem]:
@@ -221,7 +229,8 @@ class Report:
 
     @property
     def ok(self) -> bool:
-        return not self.problems and not self.rate_problems and not self.overdue
+        """Nothing failed, and nothing was left out: a scenario that could not be played is not a pass."""
+        return not self.problems and not self.rate_problems and not self.overdue and not self.skipped
 
     def data(self) -> dict[str, Any]:
         """The report as plain data, for `--json`."""
@@ -229,7 +238,8 @@ class Report:
                 "stories": sorted(self.stories),
                 "problems": [{"scenario": p.scenario, "check": p.check, "after_commands": p.at, "text": p.text,
                               "times": p.times} for p in self.problems],
-                "rate_problems": self.rate_problems, "rates": self.rates, "not_built": self.unbuilt,
+                "rate_problems": self.rate_problems, "rates": self.rates, "rates_compared": self.compared,
+                "not_built": self.unbuilt,
                 "overdue": self.overdue,
                 "verdicts": {one.scenario.name: one.verdict for one in self.played if not one.skipped}}
 
@@ -239,10 +249,13 @@ class Report:
                  f"{len(self.skipped)} skipped, {len(self.problems) + len(self.rate_problems)} problems"]
         lines += [f"  {p}" for p in self.problems] + [f"  [rates] {text}" for text in self.rate_problems]
         lines += [f"  rate {name}: {r['got']} of {r['plays']} ({r['rate']:.0%})" for name, r in self.rates.items()]
+        if self.rates and not self.compared:
+            lines.append(f"  not compared here: no gain against a gain of 0.10. That takes {COMPARE_PLAYS} plays of "
+                         f"each, which the full tier has")
         why: dict[str, int] = {}
         for reason in self.skipped.values():
             why[reason] = why.get(reason, 0) + 1
-        lines += [f"  skipped {n}: {reason}" for reason, n in why.items()]
+        lines += [f"  [skipped] {n} scenarios could not be played: {reason}" for reason, n in why.items()]
         if self.overdue:
             lines.append(f"  [commands] not built, and their module is merged: {', '.join(self.overdue)}")
         if self.unbuilt:
@@ -252,22 +265,31 @@ class Report:
 
 def run_tier(scenarios: list[Scenario], make_app: MakeApp, root: Path, *, kills: bool = True,
              main: Callable[..., int | None] | None = None, deep: int = 1, runner: str | None = None,
-             said: Callable[[Played], None] | None = None) -> Report:
+             said: Callable[[Played], None] | None = None, compare: bool = False) -> Report:
     """Run every scenario, each in a folder of its own under `root`, and work out the rates. `said` is called
-    after each scenario, for a line of progress."""
+    after each scenario, for a line of progress. With `compare`, a tier that has too few plays to hold no gain
+    against a gain of 0.10 fails."""
     played = []
     for i, scenario in enumerate(scenarios):
         played.append(run(scenario, make_app, Path(root) / f"{i:04d}", kills=kills, main=main, deep=deep,
                           runner=runner))
         if said is not None:
             said(played[-1])
-    measured, problems = rates(played)
-    return Report(played, measured, problems)
+    measured, problems = rates(played, compare)
+    return Report(played, measured, problems, compared=comparable(measured))
 
 
-def rates(played: list[Played]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+COMPARE_PLAYS = 10  # plays of no gain, and of a gain of 0.10, before their rates are held against each other
+
+
+def comparable(measured: dict[str, dict[str, Any]]) -> bool:
+    return all(measured.get(name, {}).get("plays", 0) >= COMPARE_PLAYS for name in ("side +0.00", "side +0.10"))
+
+
+def rates(played: list[Played], compare: bool = False) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """How often the planted candidate got the verdict, by how far the truth is on the right side of the goal.
-    Only plays whose goal can be decided count; the others are checked one by one, and have no rate."""
+    Only plays whose goal can be decided count; the others are checked one by one, and have no rate. With
+    `compare`, too few plays to hold no gain against a gain of 0.10 is a problem by itself."""
     groups: dict[str, list[Played]] = {}
     for one in played:
         expects = one.frame.expects
@@ -284,6 +306,12 @@ def rates(played: list[Played]) -> tuple[dict[str, dict[str, Any]], list[str]]:
             problems.append(f"{name}: the planted candidate got the verdict in {out[name]['rate']:.0%} of "
                             f"{out[name]['plays']} plays; the limit is {limit:.0%}")
     none, small = out.get("side +0.00"), out.get("side +0.10")
-    if none and small and min(none["plays"], small["plays"]) >= 10 and none["rate"] >= small["rate"]:
-        problems.append(f"no gain got the verdict as often as a gain of 0.10: {none['rate']:.0%} and {small['rate']:.0%}")
+    if comparable(out):
+        if none["rate"] >= small["rate"]:
+            problems.append(f"no gain got the verdict as often as a gain of 0.10: {none['rate']:.0%} of "
+                            f"{none['plays']} plays and {small['rate']:.0%} of {small['plays']}")
+    elif compare:
+        problems.append(f"no gain was not held against a gain of 0.10: {(none or {}).get('plays', 0)} and "
+                        f"{(small or {}).get('plays', 0)} plays that could be decided, and it takes "
+                        f"{COMPARE_PLAYS} of each")
     return out, problems

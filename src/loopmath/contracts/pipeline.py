@@ -74,11 +74,17 @@ def _fit(app: Any, *also: str) -> dict[str, Any]:
     return {"kind": "quick", **{name: app.name_of(name) for name in (*_FIT, *also)}}
 
 
+def key_of(app: Any, what: str, experiment: str, options: Mapping[str, Any] | None = None) -> str:
+    """The key under which the answer of `next` or of `describe` is cached, on a store that was refreshed."""
+    made_by = {"next": "policy", "describe": "describer"}[what]
+    return answers.key(what, experiment, options or {}, _fit(app, made_by), app.store.as_of)
+
+
 def next_answer(app: Any, experiment: str, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The answer of `next`, from the cache when the question and the state are the same."""
     table = refresh(app)
     found = app.store.experiment(experiment)
-    key = answers.key("next", experiment, options or {}, _fit(app, "policy"), app.store.as_of)
+    key = key_of(app, "next", experiment, options)
     held = app.store.cached(key)
     if held is not None:
         return held
@@ -94,7 +100,7 @@ def describe_answer(app: Any, experiment: str | None, options: Mapping[str, Any]
     if experiment is None:
         return app.describer.describe(None, None, overview(app.store))
     found = app.store.experiment(experiment)
-    key = answers.key("describe", experiment, options or {}, _fit(app, "describer"), app.store.as_of)
+    key = key_of(app, "describe", experiment, options)
     held = app.store.cached(key)
     if held is not None:
         return held

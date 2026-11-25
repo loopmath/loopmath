@@ -20,7 +20,7 @@ AXES: dict[str, tuple[str, ...]] = {
     "fault": ("none", "kill_restart", "same_line_twice", "same_id_other_content", "unasked_run",
               "unlisted_candidate", "invented_run_id", "failed_run", "torn_last_line", "broken_middle_line",
               "score_no_scale", "score_unknown_run", "score_wrong_scale", "adapter_twice", "new_price_table",
-              "retry_of_good_run", "acts_against"),
+              "retry_of_good_run", "acts_against", "same_id_two_files"),
 }
 
 
