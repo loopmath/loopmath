@@ -112,3 +112,17 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
 - `PluginHost.added` is in the protocol: what was added, under `("command", group, name)`, `("generator", name)` or
   `("adapter", name)`. Whoever uses a plugin's generator or adapter reads it there; there is no `generators()`.
   (`8eedf48`)
+
+### Priors
+
+- `PriorSource` names `shared(experiment=None)` and `documents(experiment=None)` beside `statements(experiment)`.
+  `statements` is what the engine of one experiment takes; `documents` is what an engine over everything takes, the
+  runs of the shared priors that are active, each with its source; `shared` lists those shared priors for a person.
+  The fake gives none. (`6b9c61b`)
+- The units of a statement are in the docstring of `PriorSource`: a quality is on 0 to 1 and higher is better, also
+  as a difference from `versus`, and may be exactly 0 or 1; under `cost_per_accepted` it is the share accepted; a cost
+  is the dollars of one run. Whoever takes a customer's number converts it at the door. (`6b9c61b`)
+- The factory of `prior_source` is called with the log and the root folder, `(log, home)`; `home` may be None. The
+  salt of what was exported is kept under the root folder, and the log may be elsewhere. (`6b9c61b`, and the
+  line in `app.py` at lane `prior`'s merge)
+

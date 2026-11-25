@@ -16,7 +16,7 @@ REAL: dict[str, Callable[..., Any]] = {}
 #   log           (folders) -> Log. It writes to the first folder and only reads the others
 #   store         (home) -> Store. `home` is the root folder, or None
 #   engine        it is itself the EngineFactory: (experiment, design, statements, prices) -> Engine
-#   prior_source  (log) -> PriorSource
+#   prior_source  (log, home) -> PriorSource. `home` is the root folder, or None
 #   live_belief   (app) -> LiveBelief, made when it is asked for
 #   plugins       () -> PluginHost
 #   the others    () -> the station
@@ -143,7 +143,7 @@ class App:
     @property
     def prior_source(self) -> Any:
         """The PriorSource."""
-        return self._get("prior_source", self.log)
+        return self._get("prior_source", self.log, self.home)
 
     @property
     def plugins(self) -> Any:
@@ -203,10 +203,11 @@ from .generate import Edits  # noqa: E402
 from .log import FolderLog  # noqa: E402
 from .logstore import LogStore  # noqa: E402
 from .plugin import load_plugins  # noqa: E402
+from .prior import Priors  # noqa: E402
 from .score import JudgeScorer  # noqa: E402
 
 REAL.update(designer=PartsDesigner, policy=ThinPolicy, describer=FullDescriber, scorer=JudgeScorer, log=FolderLog,
             store=LogStore, engine=FrontierEngine)
 # Stage 3 (plans/03-widen.md section 6.2). The generator of the application makes the base with one edit, for each
 # edit of a list; the commands `generate grid` and `generate screen` make their own.
-REAL.update(generator=Edits, plugins=load_plugins)
+REAL.update(generator=Edits, plugins=load_plugins, prior_source=Priors)
