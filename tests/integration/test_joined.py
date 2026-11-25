@@ -319,6 +319,38 @@ def test_00_the_report_on_everything_says_of_a_decision_what_the_report_on_the_e
     assert text.code == 0 and all(name in text.out for name in c.frame.names), text.said
 
 
+def test_00_while_runs_are_taken_next_and_describe_show_the_same_dollars_left(shop):
+    """No row of the plan's table. It joins `decide-many` with the `budget` that every answer shows (the contracts'
+    `goals.left_with_takes`): a run that is taken and not here yet is going to be paid, so what it was planned to cost
+    is off the dollars left, in `next` and in `describe` alike, until it is here."""
+    usd = 60.0
+    c = shop.customer(change=lambda given: {**given, "id": "purse", "budget": {**given["budget"], "usd": usd}})
+    c.lap()  # so that runs with dollars are in the log, and a run has a planned price
+
+    def left(told) -> float:
+        held = told.data["budget"]
+        assert held["usd"] == usd and told.data["spent"]["unknown"] == 0
+        return held["usd_left"]
+
+    def paid(told) -> float:
+        return told.data["spent"]["runs_usd"] + told.data["spent"]["judging_usd"]
+
+    before = c.ask()
+    assert before.data["action"] == "run" and left(before) == pytest.approx(usd - paid(before))
+    planned = before.data["price_usd"]["usd"]
+    taken = c.seam.cmd("next", "--experiment", c.experiment, "--take", "--by", "runner-a")
+    assert taken.code == 0 and taken.data["action"] == "run", taken.said
+    asked, told = c.ask(), describe(c)
+    assert asked.data["budget"] == told.data["budget"] and paid(asked) == paid(before)
+    assert planned is not None and planned > 0
+    assert left(asked) == pytest.approx(left(before) - planned)
+    c.hand_in(c.launch(taken.data["runs"]))
+    asked, told = c.ask(), describe(c)
+    assert asked.data["budget"] == told.data["budget"] and paid(asked) > paid(before)
+    if asked.data["action"] != "wait":  # every run that was taken is here, with its score
+        assert left(asked) == pytest.approx(usd - paid(asked))
+
+
 @pytest.mark.capability(stage=3, station="decide-many, describe-full")
 def test_05_the_last_runs_are_on_the_held_back_tasks_and_describe_never_shows_them_per_task(shop):
     answers: list = []
