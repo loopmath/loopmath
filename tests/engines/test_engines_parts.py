@@ -14,7 +14,7 @@ from loopmath.contracts.fakes import FakeEngine
 from loopmath.contracts.state import RunRow
 from loopmath.contracts.testing import EngineThinContract, a_truth
 from loopmath.engines import parts
-from loopmath.engines.frontier import FrontierEngine, FullFrontierEngine
+from loopmath.engines.frontier import FrontierEngine
 from loopmath.frontier.model import N_EFFORT, step_prior
 
 SEEDS = 50
@@ -30,8 +30,8 @@ def designed(arms, tasks=12, shifts=None, **plan):
     return experiment, with_columns(design, base, {n: {**arms[base].parts, **a.parts} for n, a in arms.items()}), rows
 
 
-def filled(experiment, design, rows, make=FrontierEngine, statements=()):
-    engine = make(experiment, design, statements, None)
+def filled(experiment, design, rows, statements=()):
+    engine = FrontierEngine(experiment, design, statements, None)
     engine.add(rows)
     return engine
 
@@ -66,6 +66,34 @@ def test_an_effort_the_prior_does_not_know_is_a_column():
     terms = read({"a": Arm(0.5, 1.0, {"model": "m", "effort": "low"}),
                   "b": Arm(0.5, 1.0, {"model": "m", "effort": "very"})})
     assert terms.columns.T.tolist() == [[0.0, 1.0]] and terms.effort.tolist() == [0, 2]
+
+
+@pytest.mark.parametrize("values", [(False, True), (1, 2), ("slow", "fast"), (None, 0.5), (["a"], ["b"])])
+def test_an_effort_that_is_no_word_the_prior_knows_keeps_its_column_beside_a_model(values):
+    """Both parts change together here, so the column of the effort marks what the one of the model does."""
+    terms = read({"a": Arm(0.5, 1.0, {"model": "m1", "effort": values[0]}),
+                  "b": Arm(0.5, 1.0, {"model": "m2", "effort": values[1]})}, columns=False)
+    assert terms.columns.shape == (2, 0)
+    experiment, design, _ = planted({"a": Arm(0.5, 1.0, {"model": "m1", "effort": values[0]}, base=True),
+                                     "b": Arm(0.5, 1.0, {"model": "m2", "effort": values[1]})}, {"t1": 0.0}, blocks=1)
+    for columns in (("model=m2", "effort=x"), ("model=m2",), ("model=m2 + effort=x",)):
+        rows = {"a": (0.0,) * len(columns), "b": (1.0,) * len(columns)}
+        terms = parts.read(replace(design, columns=columns, rows=rows), experiment, ["a", "b"])
+        assert terms.columns.T.tolist() == [[0.0, 1.0]]  # one term, whatever the designer put it in
+    plain = replace(design, columns=("effort=high",), rows={"a": (0.0,), "b": (1.0,)},
+                    parts={"a": {"model": "m1", "effort": "low"}, "b": {"model": "m1", "effort": "high"}})
+    assert parts.read(plain, experiment, ["a", "b"]).columns.shape == (2, 0)  # and a known word keeps to the tuned term
+
+
+@pytest.mark.parametrize("columns", [("model=m2", "prompt=v2"), ("model=m2 + prompt=v2",)])
+def test_a_part_that_moves_with_the_model_keeps_its_column(columns):
+    arms = {"a": Arm(0.5, 1.0, {"model": "m1", "prompt": "v1"}, base=True), "b": Arm(0.5, 1.0, {"model": "m2", "prompt": "v2"})}
+    experiment, design, _ = planted(arms, {"t1": 0.0}, blocks=1)
+    design = replace(design, columns=columns, rows={"a": (0.0,) * len(columns), "b": (1.0,) * len(columns)})
+    terms = parts.read(design, experiment, ["a", "b"])
+    assert terms.columns.T.tolist() == [[0.0, 1.0]]
+    alone = parts.read(replace(design, parts={"a": {"model": "m1"}, "b": {"model": "m2"}}), experiment, ["a", "b"])
+    assert alone.columns.shape == (2, 0)  # with the model alone, the tuned term is the whole of it
 
 
 def test_keys_whose_parts_name_no_model_have_one_together():
@@ -323,10 +351,19 @@ def test_the_next_run_is_worth_what_the_runs_so_far_are():
 
 def test_the_full_fit_is_the_same_model_and_says_so():
     (experiment, design, rows), _ = interacting(0)
-    quick, full = filled(experiment, design, rows), filled(experiment, design, rows, FullFrontierEngine)
+    quick, full = filled(experiment, design, rows), filled(experiment, design, rows)
+    assert quick.fit_kind == full.fit_kind == "quick"
+    before = full.normal(quick.keys)
+    full.refit()
     assert (quick.fit_kind, full.fit_kind) == ("quick", "full") and quick.name == full.name
     for one, two in zip(quick.normal(quick.keys), full.normal(quick.keys)):
         assert np.allclose(one, two, atol=2e-3)
+    assert not np.array_equal(before[0], full.normal(quick.keys)[0])  # the steps went further
     assert np.allclose(quick.c(quick.keys), full.c(quick.keys), rtol=0.02)
-    again = filled(experiment, design, rows[::-1], FullFrontierEngine)
+    again = FrontierEngine(experiment, design)
+    again.refit()
+    again.add(rows[::-1])
     assert np.array_equal(full.normal(quick.keys)[1], again.normal(quick.keys)[1])
+    once = full.normal(quick.keys)
+    full.refit()
+    assert np.array_equal(once[1], full.normal(quick.keys)[1])

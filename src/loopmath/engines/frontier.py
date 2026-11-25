@@ -33,6 +33,7 @@ from . import parts
 
 ROUNDS = 10  # at most that many fits to learn the spread of a run ...
 CLOSE = 0.01  # ... and no more once it moves by less than that share
+FULL_ROUNDS, FULL_CLOSE, FULL_REFITS = 100, 1e-6, 20  # the same of a full fit, and how often it refits at the most
 STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
 RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
 
@@ -115,6 +116,11 @@ class FrontierEngine:
 
     # The fit.
 
+    def refit(self) -> None:
+        """A full fit, for `self refit --full`: the same model, with every step of its fit done until nothing moves. From
+        here on this engine fits so."""
+        self.fit_kind, self._fitted = "full", None
+
     def _belief(self) -> AdaptiveBelief:
         if self._fitted is None:
             self._fitted = self._fit([self._rows[run] for run in sorted(self._rows)])
@@ -128,17 +134,16 @@ class FrontierEngine:
         of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
-        for _ in range(self._rounds):
+        rounds, close = (FULL_ROUNDS, FULL_CLOSE) if self.fit_kind == "full" else (ROUNDS, CLOSE)
+        for _ in range(rounds):
             spread = toss * RUN_VARIANCE + (1 - toss) * learned
             belief = self._fed(rows, spread)
             if np.all(toss == 1):
                 break
             learned, before = belief.run_spreads(s, t, y, sd, spread), learned
-            if np.all(np.abs(learned / before - 1) < self._close):
+            if np.all(np.abs(learned / before - 1) < close):
                 break
         return belief
-
-    _rounds, _close = ROUNDS, CLOSE
 
     def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
         belief = AdaptiveBelief(self._prior, self._weights(None), self._cost_head(rows), self._terms.models,
@@ -150,6 +155,12 @@ class FrontierEngine:
             belief.add(s, self._column[r.task], r.quality, r.usd or None, weight=weight)
             worth[:, s] += weight, 1.0
         belief.refit()
+        for _ in range(FULL_REFITS if rows and self.fit_kind == "full" else 0):
+            before = np.vstack([*belief.normal(), belief.c()])
+            belief.last_full = -1  # so that it is done once more on the same runs
+            belief.refit()
+            if np.allclose(np.vstack([*belief.normal(), belief.c()]), before, rtol=1e-6, atol=1e-9):
+                break
         # The next run of a key is worth what its runs are on average, or with none what all runs are.
         usual = worth[0].sum() / worth[1].sum() if rows else 1.0
         belief.worth = np.divide(worth[0], worth[1], out=np.full(len(self.keys), usual), where=worth[1] > 0)
@@ -366,20 +377,3 @@ class FrontierEngine:
             out.append({"part": part, "value": shown, "effect": effect, "sd": sd, "lo": effect - RANGE * sd,
                         "hi": effect + RANGE * sd})
         return out
-
-
-class FullFrontierEngine(FrontierEngine):
-    """The same model with every step of its fit done until nothing moves, for `self refit`. The class is the factory."""
-
-    fit_kind = "full"
-    _rounds, _close = 100, 1e-6
-
-    def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
-        belief = super()._fed(rows, spread)
-        for _ in range(20 if rows else 0):
-            before = np.vstack([*belief.normal(), belief.c()])
-            belief.last_full = -1  # so that it is done once more on the same runs
-            belief.refit()
-            if np.allclose(np.vstack([*belief.normal(), belief.c()]), before, rtol=1e-6, atol=1e-9):
-                break
-        return belief

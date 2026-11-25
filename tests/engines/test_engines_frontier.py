@@ -7,10 +7,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from engine_worlds import full
+
 from loopmath.contracts import builders
 from loopmath.contracts.testing import EngineFullContract, EngineThinContract, a_truth
 from loopmath.engines import parts
-from loopmath.engines.frontier import FrontierEngine, FullFrontierEngine
+from loopmath.engines.frontier import FrontierEngine
 from loopmath.frontier.belief import RUN_VARIANCE, AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
 from loopmath.frontier.model import N_EFFORT
@@ -22,8 +24,10 @@ class TestFrontierEngine(EngineFullContract):
 
 
 class TestFullFrontierEngine(EngineFullContract):
+    """After `refit` it is the same interface."""
+
     def make(self, experiment, design, statements=(), prices=None):
-        return FullFrontierEngine(experiment, design, statements, prices)
+        return full(experiment, design, statements, prices)
 
 
 def filled(truth=None, change=None, seed=0, **plan):

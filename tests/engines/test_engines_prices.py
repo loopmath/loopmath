@@ -5,13 +5,13 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from engine_worlds import RATES, planted, price_table
+from engine_worlds import RATES, full, planted, price_table
 
 from loopmath.app import build
 from loopmath.contracts import builders, pipeline
 from loopmath.contracts.builders import Arm
 from loopmath.engines import parts
-from loopmath.engines.frontier import FrontierEngine, FullFrontierEngine
+from loopmath.engines.frontier import FrontierEngine
 
 TASKS = {f"t{i:02d}": 0.0 for i in range(10)}
 OPUS, HAIKU, SOL = RATES
@@ -180,7 +180,7 @@ def test_a_price_is_a_plan_price_and_no_hint_moves_with_it(tmp_path):
     assert prices[0][0] == prices[1][0] == 0.4 and prices[1][1] == pytest.approx(3 * prices[0][1])
 
 
-@pytest.mark.parametrize("make", [FrontierEngine, FullFrontierEngine])
+@pytest.mark.parametrize("make", [FrontierEngine, full])
 def test_nothing_outlives_a_price_table(tmp_path, make):
     """An engine on the first table, one on the second, and one on the first again: the first and the third are equal."""
     arms, tables = models(opus=4.0, haiku=0.02), [price_table(tmp_path, times=x) for x in (1.0, 2.0, 1.0)]

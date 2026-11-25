@@ -5,12 +5,12 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from engine_worlds import planted, price_table
+from engine_worlds import full, planted, price_table
 
 from loopmath.contracts import builders
 from loopmath.contracts.builders import Arm
 from loopmath.contracts.testing import a_truth
-from loopmath.engines.frontier import FrontierEngine, FullFrontierEngine
+from loopmath.engines.frontier import FrontierEngine
 
 TASKS = {f"t{i:02d}": 0.0 for i in range(10)}
 ARMS = {"old": Arm(0.5, 1.0, base=True), "new": Arm(0.55, 1.0), "more": Arm(0.5, 1.0)}
@@ -90,7 +90,7 @@ def test_the_order_of_statements_and_of_runs_does_not_matter():
     assert np.allclose(one.c(one.keys), two.c(one.keys), rtol=1e-12)
 
 
-@pytest.mark.parametrize("make", [FrontierEngine, FullFrontierEngine])
+@pytest.mark.parametrize("make", [FrontierEngine, full])
 def test_a_statement_that_is_far_off_is_taken(make):
     """A statement no run agrees with, and one that is almost exact: the fit ends, and is what it should be."""
     far = filled([{**QUALITY, "value": 1.0, "sd": 1e-12}, {**QUALITY, "candidate": "more", "value": -0.9, "sd": 0.01}],

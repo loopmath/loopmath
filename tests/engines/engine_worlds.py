@@ -42,3 +42,12 @@ def with_columns(design, base, parts):
 def planted(arms, tasks, **plan):
     """An experiment with these arms, its design, and its rows."""
     return EngineThinContract().setup_one(builders.Truth(arms, tasks), **plan)
+
+
+def full(experiment, design, statements=(), prices=None):
+    """The engine after `refit`, as a factory."""
+    from loopmath.engines.frontier import FrontierEngine
+
+    engine = FrontierEngine(experiment, design, statements, prices)
+    engine.refit()
+    return engine
