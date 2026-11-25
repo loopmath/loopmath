@@ -154,7 +154,13 @@ class Scorer(Protocol):
     """Readings to quality."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
-        """A quality on 0 to 1, with its sd, for every run with at least one reading."""
+        """A quality on 0 to 1, with its sd, for every run with at least one reading.
+
+        The sd is how far the quality may be from what the run was worth, by the judges alone. The spread between runs
+        of one candidate is not in it: the engine learns that itself, from what is left after the sd. A scorer cannot
+        always tell the two apart. With one judge per run only their sum is in the readings, and the sd then holds a
+        part of both. The engine's learned spread takes up the rest, so the sum is right, and an engine that is told
+        the spread between runs must not add such an sd to it."""
 
 
 @runtime_checkable
