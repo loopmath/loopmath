@@ -36,6 +36,7 @@ REPLACED = "a later reading replaces it"
 NULL = "the judge gave no score"
 REPEAT = "a newer reading of the same judge is used"
 TOTAL = "the judge gave a total"
+WEIGHT = "the experiment gives its criterion no weight"
 
 
 def from_line(line: dict[str, Any]) -> Reading:
@@ -110,7 +111,7 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
     true when it gave only some of them. Each skipped item is `{id, run, judge, name, why}`.
     """
     ordered = sorted(readings, key=reading_order)
-    replaced = {r["replaces"] for r in ordered if r.get("replaces")}
+    replaced = {(r["run"], r["replaces"]) for r in ordered if r.get("replaces") and not r.get("study")}
     judges = {j.id: j for j in experiment.judges}
     skipped: list[dict[str, Any]] = []
 
@@ -135,12 +136,26 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
         if total is not None:
             for reading in of.values():
                 skip(reading, TOTAL)
-        used.append(_total(run, judge, judges[judge].by, total, of, experiment))
+        item = _total(run, judge, judges[judge].by, total, of, experiment)
+        if item is not None:
+            used.append(item)
+        else:
+            for reading in of.values():
+                skip(reading, WEIGHT)
     skipped.sort(key=lambda s: (s["run"], s["id"]))
     return used, skipped
 
 
-def _why_not(reading: Reading, experiment: Any, judges: dict[str, Any], replaced: set[str]) -> str | None:
+def scale_differs(reading: Reading, scoring: Any) -> str | None:
+    """Why a reading is not on the scale and in the direction of an experiment's score, or None."""
+    if reading.get("scale") != scoring.scale or (scoring.scale == "linear" and
+                                                 list(reading.get("range") or ()) != list(scoring.range)):
+        return SCALE
+    return DIRECTION if (reading.get("better") or "higher") != scoring.better else None
+
+
+def _why_not(reading: Reading, experiment: Any, judges: dict[str, Any],
+             replaced: set[tuple[str, str]]) -> str | None:
     if reading.get("study"):
         return STUDY
     if reading["judge"] not in judges:
@@ -150,12 +165,10 @@ def _why_not(reading: Reading, experiment: Any, judges: dict[str, Any], replaced
         return NAME
     if reading["name"] != experiment.goal.score:
         return OTHER
-    if reading.get("scale") != scoring.scale or (scoring.scale == "linear" and
-                                                 list(reading.get("range") or ()) != list(scoring.range)):
-        return SCALE
-    if (reading.get("better") or "higher") != scoring.better:
-        return DIRECTION
-    if reading["id"] in replaced:
+    why = scale_differs(reading, scoring)
+    if why is not None:
+        return why
+    if (reading["run"], reading["id"]) in replaced:
         return REPLACED
     if reading.get("value") is None:
         return NULL
@@ -171,7 +184,8 @@ def unit(value: float, scoring: Any) -> float:
 
 
 def _total(run: str, judge: str, by: str, total: Reading | None, of: dict[Any, Reading],
-           experiment: Any) -> dict[str, Any]:
+           experiment: Any) -> dict[str, Any] | None:
+    """What one judge said of one run, or None when the experiment weighs no criterion that it gave."""
     scoring = experiment.scoring_of(experiment.goal.score)
     lo, hi = scoring.bounds
     sds = {c: None if r.get("sd") is None else r["sd"] / (hi - lo) for c, r in of.items()}
@@ -183,9 +197,9 @@ def _total(run: str, judge: str, by: str, total: Reading | None, of: dict[Any, R
         return out
     stated = dict(experiment.criteria)
     weights = {c: stated.get(c, 0.0) if stated else 1.0 for c in criteria}
-    if math.fsum(weights.values()) <= 0:  # it scored none of the criteria the experiment weighs
-        weights = {c: 1.0 for c in criteria}
     whole = math.fsum(weights.values())
+    if whole <= 0:
+        return None
     weights = {c: w / whole for c, w in weights.items()}
     known = [(weights[c] * sds[c]) ** 2 for c in criteria if sds[c] is not None]
     newest = max(of.values(), key=reading_order)
@@ -236,22 +250,40 @@ def to_signal(reading: Reading, default: str = START) -> dict[str, Any]:
     return signal
 
 
-def from_signal(signal: dict[str, Any]) -> Reading | None:
-    """The reading of a signal that `to_signal` made, else None."""
-    ext = signal.get("ext") if isinstance(signal, dict) else None
-    rest = ext.get(READING_KEY) if isinstance(ext, dict) else None
-    if not isinstance(rest, dict):
+def from_signal(signal: dict[str, Any], run: str | None = None, experiment: Any = None) -> Reading | None:
+    """The reading of a signal of a run's document, or None for a signal that is no judge's score. `run` is the id of
+    the run's line. A signal that `to_signal` did not make may leave out its scale, range and direction: they are then
+    the experiment's, as with a row's outcome."""
+    if not isinstance(signal, dict):
         return None
-    out: Reading = {"id": signal["id"], "judge": signal["source"]["ref"], "name": signal["name"],
-                    "value": signal["value"], "at": signal["observed_at"]}
+    ext = signal.get("ext") if isinstance(signal.get("ext"), dict) else {}
+    rest, judge = ext.get(READING_KEY), ext.get(JUDGE_KEY)
+    source = signal.get("source") if isinstance(signal.get("source"), dict) else {}
+    value = signal.get("value")
+    if signal.get("kind") != "score" or source.get("kind") not in ("judge", "user") or not (
+            isinstance(source.get("ref"), str) and source["ref"]) or not (value is None or is_number(value)):
+        return None
+    out: Reading = {"id": signal["id"], "judge": source["ref"], "name": signal["name"], "value": value,
+                    "at": signal["observed_at"]}
     for member in ("better", "scale"):
         if member in signal:
             out[member] = signal[member]
-    judge = ext.get(JUDGE_KEY)
-    if isinstance(judge, dict) and "range" in judge:
+    if isinstance(judge, dict) and isinstance(judge.get("range"), list):
         out["range"] = list(judge["range"])
-    out.update(rest)
-    return out
+    if isinstance(rest, dict):
+        out.update(rest)
+    else:
+        known = experiment.scoring_of(out["name"]) if experiment is not None else None
+        out.setdefault("better", known.better if known is not None else "higher")
+        if known is not None:
+            out.setdefault("scale", known.scale)
+            if out["scale"] == "linear" and known.range is not None:
+                out.setdefault("range", list(known.range))
+        if source["kind"] == "user":
+            out["by"] = "person"
+    if run is not None:
+        out["run"] = run
+    return out if isinstance(out.get("run"), str) else None
 
 
 def holds_text(reading: Reading) -> bool:

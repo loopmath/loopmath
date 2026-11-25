@@ -51,7 +51,7 @@ How the run counts (`spec/log.md` section 2). It is shown to people. The rules r
 
 ### `dev.loopmath.cost`
 
-The run's dollars, exactly. `source` is `paid` for a stated amount and `worked_out` for one priced from tokens, with the sha256 of the price table in `prices`; all three are null when the dollars are not known. `contracts.cost.run_usd` is the only way to read them back.
+The run's dollars, exactly. `source` is `paid` for a stated amount and `worked_out` for one priced from tokens, with the sha256 of the price table in `prices`; all three are null when the dollars are not known. `contracts.cost.run_usd` is the only way to read them back. On an attached document it is honored: a paid amount stays exactly as it is, and one that was worked out is worked out again with the price table of now when the document's tokens and models allow it.
 
 ```json
 {"dev.loopmath.cost": {"usd": 0.0000004, "source": "paid", "prices": null}}

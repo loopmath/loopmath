@@ -10,6 +10,7 @@ from . import prices as price_tables
 from .values import is_amount
 
 COST_KEY = "dev.loopmath.cost"
+ADAPTER_KEY = "dev.loopmath.adapter.harness-runs"
 PAID, WORKED_OUT = "paid", "worked_out"
 
 
@@ -36,21 +37,56 @@ def of_row(row: Mapping[str, Any], prices: Any) -> tuple[float | None, str | Non
     return _sum([_of_cost(s.get("cost"), s.get("model") or row.get("model"), prices) for s in stages])
 
 
-def of_document(document: Mapping[str, Any], prices: Any) -> tuple[float | None, str | None]:
-    """The dollars of an OCP run document: the sum over its attempts when each of them has dollars."""
-    parts = []
+def of_document(document: Mapping[str, Any], prices: Any) -> dict[str, Any]:
+    """The record of an attached OCP run document's dollars. A record the document holds already says what was paid,
+    exactly; dollars that were worked out are worked out again, or stay as they are when that cannot be done. Without a
+    record it is the sum over the attempts when each of them has dollars."""
+    held = document["run"].get("ext", {}).get(COST_KEY)
+    if not _is_record(held):
+        return _of_attempts(document, prices)
+    if held["source"] != WORKED_OUT or held.get("prices") == price_tables.digest(prices):
+        return {"usd": held["usd"], "source": held["source"], "prices": held.get("prices")}
+    found = _of_attempts(document, prices)
+    again = found["source"] == WORKED_OUT and found["prices"] is not None
+    return found if again else {"usd": held["usd"], "source": WORKED_OUT, "prices": held.get("prices")}
+
+
+def _is_record(held: Any) -> bool:
+    if not isinstance(held, Mapping) or "usd" not in held or "source" not in held:
+        return False
+    if held["usd"] is None:
+        return held["source"] is None
+    return is_amount(held["usd"]) and held["source"] in (PAID, WORKED_OUT)
+
+
+_OURS = ("loopmath-prices", "price-table")  # `usd_source` of dollars worked out from tokens
+
+
+def _of_attempts(document: Mapping[str, Any], prices: Any) -> dict[str, Any]:
+    parts, now = [], True
     for attempt in document.get("attempts") or []:
         cost = attempt.get("cost") if isinstance(attempt.get("cost"), Mapping) else {}
-        model = attempt.get("model")
-        model = model.get("id") or model.get("raw") if isinstance(model, Mapping) else model
-        if is_amount(cost.get("usd")):
+        marks = (attempt.get("ext") or {}).get(ADAPTER_KEY, {}).get("cost") or {}
+        worked = cost.get("tariff") is not None or marks.get("usd_source") in _OURS
+        if is_amount(cost.get("usd")) and not worked:
             parts.append((float(cost["usd"]), PAID))
             continue
-        tokens = {"input": cost.get("input_tokens"), "cache_read": cost.get("cached_input_tokens"),
-                  "cache_write": cost.get("cache_creation_tokens"), "output": cost.get("output_tokens")}
-        usd = price_tokens(model, tokens, prices)[0] if any(tokens.values()) else None
+        usd = _of_tokens(attempt.get("model"), cost, prices)
+        if usd is None and is_amount(cost.get("usd")):
+            usd, now = float(cost["usd"]), False  # at the table it was worked out with
         parts.append((usd, WORKED_OUT if usd is not None else None))
-    return _sum(parts) if parts else (None, None)
+    usd, source = _sum(parts) if parts else (None, None)
+    return {**record(usd, source, prices), **({} if now else {"prices": None})}
+
+
+def _of_tokens(model: Any, cost: Mapping[str, Any], prices: Any) -> float | None:
+    model = model.get("id") or model.get("raw") if isinstance(model, Mapping) else model
+    write = cost.get("cache_creation_tokens")
+    if write is None:
+        write = (cost.get("cache_creation_5m_tokens") or 0) + (cost.get("cache_creation_1h_tokens") or 0)
+    tokens = {"input": cost.get("input_tokens"), "cache_read": cost.get("cached_input_tokens"), "cache_write": write,
+              "output": cost.get("output_tokens")}
+    return price_tokens(model, tokens, prices)[0] if any(tokens.values()) else None
 
 
 def _of_cost(cost: Any, model: Any, prices: Any) -> tuple[float | None, str | None]:

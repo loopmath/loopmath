@@ -135,8 +135,42 @@ def test_a_flow_of_another_kind_is_no_experiment():
 def test_a_goal_and_an_objective_that_disagree_are_named():
     doc = experiments.from_input(given(GOALS[0][0]))
     doc["flow"]["objective"] = {"kind": "cost_per_accepted", "score": "quality"}
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
     found = experiments.read(doc)
     assert [w["code"] for w in found.problems] == ["goal_disagrees"] and found.goal.kind == "best_under_cost"
+
+
+@pytest.mark.parametrize("change, says", [
+    (lambda f, e: e.pop("candidates"), "candidates"), (lambda f, e: e.update(candidates=[]), "candidates"),
+    (lambda f, e: e.update(candidates=[{"name": "a"}, {"name": "a"}]), "there twice"),
+    (lambda f, e: e.pop("goal"), "goal"), (lambda f, e: e["goal"].update(score="speed"), "goal.score"),
+    (lambda f, e: e["goal"].update(base="nobody"), "goal.base"),
+    (lambda f, e: e["goal"].update(kind="cost_per_accepted"), "accept_at"),
+    (lambda f, e: e["scoring"][0].update(range=[5, 1]), "range"), (lambda f, e: f.pop("inputs"), "inputs"),
+    (lambda f, e: f.pop("acceptance_rule"), "acceptance_rule"), (lambda f, e: f.update(judges=[]), "judges"),
+    (lambda f, e: e.update(budget=3), "budget"),
+])
+def test_a_flow_with_a_member_missing_is_no_experiment(change, says):
+    doc = experiments.from_input(given(GOALS[0][0]))
+    assert experiments.document_problems(doc) == []
+    change(doc["flow"], doc["flow"]["ext"][experiments.EXPERIMENT_KEY])
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    assert says in " ".join(experiments.document_problems(doc))
+    with pytest.raises(ValueError, match=says):
+        experiments.read(doc)
+
+
+def test_parts_are_compared_as_json():
+    two = [{"name": "old", "base": True}, {"name": "new", "parts": {"n": 1}}]
+    doc = experiments.from_input(given(GOALS[0][0], two))
+
+    def joins(value):
+        line = {"event": "candidate", "id": "e-1", "candidate": {"name": "new", "parts": {"n": value}}}
+        return experiments.read(doc, [line]).refused
+
+    assert not joins(1) and not joins(1.0)
+    for other in (True, "1", [1], None, 2):
+        assert "never changes its parts" in joins(other)["e-1"]
 
 
 def test_lines_that_join():

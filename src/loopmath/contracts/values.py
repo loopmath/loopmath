@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import math
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 MAX_ID = 200  # the longest id and name the formats take, as OCP's
 WIDEST = 2 ** 53  # the widest bound of a score's range, as OCP's
@@ -54,3 +54,14 @@ def near(word: str, known: Iterable[str]) -> str:
 def unknown(members: Iterable[str], known: Iterable[str]) -> list[str]:
     """The members that are not known, sorted."""
     return sorted(set(members) - set(known))
+
+
+def same_json(a: Any, b: Any) -> bool:
+    """Whether two JSON values are the same. `true` is not 1; 1 and 1.0 are one number."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(same_json(v, b[k]) for k, v in a.items())
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(map(same_json, a, b))
+    return bool(a == b)

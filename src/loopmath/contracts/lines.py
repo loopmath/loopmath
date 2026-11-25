@@ -136,8 +136,11 @@ def check_line(line: Any) -> list[str]:
 
 
 def _check_run(row: Line) -> list[str]:
-    out = rows.check_row(row)
-    if out or not row.get("experiment"):
+    if not row.get("experiment"):
+        return rows.check_row(row)
+    out = rows.check_row({k: v for k, v in row.items() if k != "outcome"})
+    rows._check_outcome(row.get("outcome"), out, True)  # as on a row of a flow: several judges may score one run
+    if out:
         return out
     ident = line_id(row)
     if not is_name(row.get("arm")):
@@ -238,7 +241,7 @@ def _check_as_of(value: Any, members: Sequence[str]) -> list[str]:
 
 
 def _check_decision(line: Line) -> list[str]:
-    from .answers import answer_problems
+    from .answers import answer_problems, next_problems
 
     did, out = line.get("did"), []
     if did not in DID:
@@ -251,13 +254,15 @@ def _check_decision(line: Line) -> list[str]:
         out.append("candidate: the name of the candidate is required")
     elif line.get("candidate") is not None and not is_name(line["candidate"]):
         out.append("candidate: a name")
+    elif did == "keep" and line.get("candidate") is not None:
+        out.append("candidate: a line that keeps the base names no candidate")
     out += _check_as_of(line.get("as_of"), ("log", "prices", "software"))
-    answer = line.get("answer")
+    answer, of_next = line.get("answer"), did in ("adopt", "keep", "take")
     if answer is None:
-        if did in ("adopt", "keep", "take"):
+        if of_next:
             out.append("answer: the whole answer that was acted on is required")
     else:
-        out += answer_problems(answer)
+        out += next_problems(answer) if of_next else answer_problems(answer)
         if isinstance(answer, dict) and did != "pick" and answer.get("experiment") != line.get("experiment"):
             out.append(f"answer: it is about experiment {answer.get('experiment')!r}")
     if did == "overrule" and not is_name(line.get("target"), 1000):
@@ -341,6 +346,8 @@ def statement_problems(value: Any) -> list[str]:
 
 def check_attached(line: Line, data: bytes) -> list[str]:
     """What is wrong between a line and the attached file it names."""
+    from . import experiment as experiments
+
     kind = kind_of(line)
     if kind == "experiment" and line.get("event") != "define":
         return []
@@ -358,6 +365,7 @@ def check_attached(line: Line, data: bytes) -> list[str]:
         ident = flow.get("id") if isinstance(flow, dict) else None
         if ident != line.get("experiment"):
             return [f"document: it is experiment {ident!r} and the line names {line.get('experiment')!r}"]
+        return [f"document: {why}" for why in experiments.document_problems(doc)]
     return []
 
 
@@ -411,7 +419,7 @@ def stamp(files: Iterable[tuple[str, bytes]], named: Iterable[str], attached: At
 def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
     """The lines of a log's files. The answer does not depend on the order of the files, or of lines in them."""
     problems: list[dict[str, Any]] = []
-    found: dict[tuple[str, str], list[tuple[str, Line]]] = {}
+    found: dict[str, list[tuple[str, Line]]] = {}  # by id: an id names one line, whatever its kind
     names: set[str] = set()
     counts, duplicates = [], 0
 
@@ -436,11 +444,11 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
                 refuse(place + ident, "; ".join(why))
                 continue
             names.update(named_files(line))
-            found.setdefault((kind_of(line) or "", line_id(line)), []).append((place, line))
+            found.setdefault(line_id(line), []).append((place, line))
 
     lines: list[Line] = []
     held: list[Line] = []
-    for (kind, ident), several in sorted(found.items()):
+    for ident, several in sorted(found.items()):
         by_content: dict[str, tuple[str, Line]] = {}
         for place, line in sorted(several, key=lambda item: item[0]):
             text = canonical(line)
@@ -450,10 +458,11 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
             ranked = sorted(by_content.items(), key=lambda kv: _holds(kv[1][1], kv[0]))
             kept = ranked[0][1]
             for _, (place, _) in ranked[1:]:
-                problems.append(warnings.make("duplicate_id", kind=kind, id=ident, kept=kept[0], refused=place))
+                problems.append(warnings.make("duplicate_id", id=ident, kept=kept[0], refused=place))
         else:
             kept = next(iter(by_content.values()))
         place, line = kept
+        kind = kind_of(line) or ""
         missing = _missing(line, attached)
         if missing is not None:
             held.append(line)
@@ -529,7 +538,7 @@ class AppendReport:
 
 def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> tuple[list[Line], list[AppendItem]]:
     """The lines an append writes, and what it says of each line given. A refused line does not stop the others."""
-    known = {(kind_of(line), line_id(line)): canonical(line) for line in (*snapshot.lines, *snapshot.held)}
+    known = {line_id(line): (kind_of(line), canonical(line)) for line in (*snapshot.lines, *snapshot.held)}
     items: list[AppendItem] = []
     write: list[tuple[AppendItem, Line]] = []
     for line in new:
@@ -541,13 +550,15 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
             continue
         ident = line_id(line)
         text = canonical(line)
-        before = known.get((kind, ident))
+        other, before = known.get(ident, (None, None))
         item = AppendItem(kind, ident, "written", unknown=len(unknown_members(line)))
         items.append(item)
         if before is not None:
             item.status = "unchanged" if before == text else "refused"
             if before != text:
-                item.reason = (f"{kind} {ident!r} is in the log with different content; give this one a new id "
+                what = f"{kind} {ident!r} is in the log with different content" if other == kind else \
+                    f"{ident!r} is the id of a {other} in the log, and this is a {kind}"
+                item.reason = (f"{what}; give this one a new id "
                                f"(in the log {short('', before)}, here {short('', text)})")
             continue
         missing = _missing(line, attached)
@@ -556,19 +567,27 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
         if bad:
             item.status, item.reason = "refused", "; ".join(bad)
             continue
-        known[(kind, ident)] = text
+        known[ident] = (kind, text)
         write.append((item, line))
     before_refused = set(resolve(snapshot.lines, attached).refused)
+
+    def linked_with(count: int) -> tuple[Linked, list[tuple[str, str]]]:
+        """The log and the first new lines linked, and the lines of the log that those new lines would undo."""
+        found = resolve([*snapshot.lines, *(line for _, line in write[:count])], attached)
+        ours = {(item.kind, item.id) for item, _ in write[:count]}
+        return found, sorted(set(found.refused) - before_refused - ours)
+
     while True:  # a line refused for what it points at may leave another with nothing to point at
-        linked = resolve([*snapshot.lines, *(line for _, line in write)], attached)
-        ours = {(item.kind, item.id) for item, _ in write}
+        linked, undone = linked_with(len(write))
         bad_lines = [(item, linked.refused[(item.kind, item.id)]) for item, _ in write
                      if (item.kind, item.id) in linked.refused]
-        undone = sorted(set(linked.refused) - before_refused - ours)
-        if not bad_lines and undone:  # a line in the log stays: the new lines that would undo it go
-            kinds = {kind for kind, _ in undone}
-            bad_lines = [(item, f"it would undo {undone[0][0]} {undone[0][1]!r}, which is in the log")
-                         for item, _ in write if item.kind in kinds]
+        if not bad_lines and undone:  # a line in the log stays: the first new line that would undo one goes
+            low, high = 0, len(write)
+            while high - low > 1:
+                middle = (low + high) // 2
+                low, high = (low, middle) if linked_with(middle)[1] else (middle, high)
+            kind, ident = linked_with(high)[1][0]
+            bad_lines = [(write[high - 1][0], f"it would undo {kind} {ident!r}, which is in the log")]
         if not bad_lines:
             break
         for item, why in bad_lines:
@@ -597,6 +616,7 @@ class Linked:
     decisions: list[Line] = field(default_factory=list)
     experiments: dict[str, Any] = field(default_factory=dict)  # by id, as `experiment.read` gives them
     replaced: dict[str, str] = field(default_factory=dict)  # a run's id, by the id of the run it replaces
+    not_failed: dict[str, str] = field(default_factory=dict)  # the run a run names in `replaces`, which did not fail
     taken: set[tuple[str, str, str, str]] = field(default_factory=set)
     waiting: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
     refused: dict[tuple[str, str], str] = field(default_factory=dict)
@@ -610,15 +630,22 @@ class Linked:
         out = [w for several in self.waiting.values() for w in several]
         out += [warnings.make("line_refused", place=f"{kind} {ident!r}", why=why)
                 for (kind, ident), why in self.refused.items()]
+        out += [warnings.make("replaces_not_failed", run=ident, target=target,
+                              experiment=self.runs[ident]["experiment"]) for ident, target in self.not_failed.items()]
         for ident, found in sorted(self.experiments.items()):
             out += list(found.problems)
         return warnings.unique(out)
 
     def notes(self, line: Line) -> list[str]:
-        """What to know about a run line of an experiment: whether it was asked for."""
+        """What to know about a line of an experiment: whether a run was asked for, and whether a score is on the
+        experiment's scale."""
+        if kind_of(line) == "score":
+            return self._score_notes(line)
         if kind_of(line) != "run" or line.get("experiment") not in self.experiments:
             return []
         found, out = self.experiments[line["experiment"]], []
+        if line_id(line) in self.not_failed:
+            out.append(f"run {self.not_failed[line_id(line)]!r} did not fail, so this run replaces none")
         if line["arm"] not in found.names:
             out.append(f"candidate {line['arm']!r} is not in experiment {found.id!r}: kept as a run not asked for")
         elif not was_asked(line.get("chosen"), key_of(line) in self.taken):
@@ -626,6 +653,16 @@ class Linked:
         if line["task_id"] not in found.tasks and line["task_id"] not in found.held_back:
             out.append(f"task {line['task_id']!r} is not in experiment {found.id!r}: kept, not used")
         return out
+
+
+    def _score_notes(self, line: Line) -> list[str]:
+        from . import readings
+
+        row = self.runs.get(line["run"]) or {}
+        found = self.experiments.get(row.get("experiment") or "")
+        scoring = found.scoring_of(line["name"]) if found is not None and not line.get("study") else None
+        why = readings.scale_differs(line, scoring) if scoring is not None else None
+        return [f"not used: {why}"] if why is not None else []
 
 
 def was_asked(chosen: Any, taken: bool) -> bool:
@@ -726,19 +763,26 @@ def _link_runs(by_id: dict[str, Line], out: Linked, wait: Any, refuse: Any) -> N
                 refuse(row, f"replaces: run {target!r} has another key; a run replaces one of the same candidate, "
                             "task and block")
                 continue
-            elif _loops(ident, by_id):
+            elif _failed(other) and _loops(ident, by_id):
                 refuse(row, f"replaces: run {ident!r} and run {target!r} replace each other")
                 continue
         out.runs[ident] = row
     for ident, row in out.runs.items():
         target = row.get("replaces")
         if target in out.runs and row.get("experiment"):
-            out.replaced[target] = ident
+            if _failed(out.runs[target]):
+                out.replaced[target] = ident
+            else:
+                out.not_failed[ident] = target
+
+
+def _failed(row: Line) -> bool:
+    return (row.get("status") or "done") == "failed"
 
 
 def _loops(start: str, by_id: dict[str, Line]) -> bool:
     seen, at = {start}, by_id[start].get("replaces")
-    while at in by_id:
+    while at in by_id and _failed(by_id[at]):  # a run that did not fail is not replaced
         if at == start:
             return True
         if at in seen:
@@ -801,6 +845,10 @@ def _link_decisions(decisions: list[Line], out: Linked, wait: Any, refuse: Any) 
             if not line_order(target) < line_order(line):
                 refuse(line, f"target: decision {line['target']!r} is not an earlier one")
                 continue
+        found = out.experiments.get(ident or "")
+        if line["did"] == "keep" and found is not None and found.base is None:
+            refuse(line, f"did: experiment {ident!r} has no base to keep")
+            continue
         out.decisions.append(line)
         if line["did"] == "take":
             out.taken.update(taken_keys(line))

@@ -129,6 +129,16 @@ def test_a_correction_is_used_in_place_of_what_it_replaces():
     assert used[0]["ids"] == ["s-2"] and skipped[0]["why"] == rd.REPLACED
 
 
+def test_a_correction_in_a_study_replaces_nothing_of_the_experiment():
+    later = reading("s-2", value=1, replaces="s-1", study="st-1", at="2026-11-03T00:00:00+00:00")
+    given = [reading("s-1", value=5), later]
+    for order in (given, given[::-1]):
+        used, skipped = rd.select(order, linear())
+        assert used[0]["ids"] == ["s-1"] and [(s["id"], s["why"]) for s in skipped] == [("s-2", rd.STUDY)]
+    other = [reading("s-1", "r-1"), reading("s-2", "r-2", replaces="s-1")]
+    assert len(rd.select(other, linear())[0]) == 2, "a reading of another run is another reading"
+
+
 def test_two_judges_are_two_readings():
     used, skipped = rd.select([reading("s-1"), reading("s-2", judge="ana", by="person")], linear())
     assert [u["judge"] for u in used] == ["ana", "j1"] and not skipped
@@ -149,6 +159,17 @@ def test_a_judge_that_gave_some_of_the_criteria():
                               weighed)
     assert used[0]["value"] == 0.75 and used[0]["partial"] and not skipped
     assert "criteria_partial" in {w["code"] for w in rd.skipped_warnings(skipped, used)}
+
+
+def test_criteria_of_no_weight_give_no_quality():
+    weighed = linear(criteria={"tone": 1, "facts": 0})
+    for given in ([reading("s-1", criterion="facts", value=5)], [reading("s-1", criterion="length", value=5)]):
+        used, skipped = rd.select(given, weighed)
+        assert not used and [s["why"] for s in skipped] == [rd.WEIGHT]
+        assert [w["code"] for w in rd.skipped_warnings(skipped, used)] == ["reading_skipped"]
+    used, skipped = rd.select([reading("s-1", criterion="facts", value=5), reading("s-2", criterion="tone", value=1)],
+                              weighed)
+    assert used[0]["value"] == 0.0 and used[0]["criteria"] == {"facts": 1.0, "tone": 0.0} and not skipped
 
 
 def test_a_total_is_used_in_place_of_its_criteria():
@@ -203,3 +224,29 @@ def test_a_signal_of_another_is_no_reading():
     assert rd.from_signal({"id": "s", "kind": "score", "name": "quality", "value": 1}) is None
     assert rd.from_signal({"id": "s", "ext": {"dev.loopmath.judge": {"range": [0, 1]}}}) is None
     assert rd.from_signal(None) is None
+
+
+def signal(**more):
+    return {"id": "g-1", "kind": "score", "name": "quality", "value": 4, "scale": "linear", "better": "higher",
+            "observed_at": testing.AT, "tier": "reported", "source": {"kind": "judge", "ref": "j1"},
+            "ext": {"dev.loopmath.judge": {"range": [1, 5]}}, **more}
+
+
+def test_a_judges_score_on_a_document_is_a_reading():
+    found = rd.from_signal(signal(), "r-7", linear())
+    assert found == {"id": "g-1", "run": "r-7", "judge": "j1", "name": "quality", "value": 4, "at": testing.AT,
+                     "better": "higher", "scale": "linear", "range": [1, 5]}
+    assert rd.select([found], linear())[0][0]["value"] == 0.75
+    bare = {k: v for k, v in signal().items() if k not in ("scale", "better", "ext")}
+    assert rd.from_signal(bare, "r-7", linear()) == found, "what it does not say is the experiment's"
+    person = rd.from_signal(signal(source={"kind": "user", "ref": "ana"}), "r-7", linear())
+    assert person["by"] == "person" and person["judge"] == "ana"
+    ours = rd.to_signal({**found, "run": "r-1"})
+    assert rd.from_signal(ours, "r-7", linear())["run"] == "r-7", "the run is the one whose line names the document"
+
+
+@pytest.mark.parametrize("more", [{"kind": "verdict", "value": "accept"}, {"source": {"kind": "ci", "ref": "j1"}},
+                                  {"source": {"kind": "judge"}}, {"source": {"kind": "judge", "ref": ""}},
+                                  {"source": None}, {"value": "4"}, {"value": True}])
+def test_another_signal_of_a_document_is_no_reading(more):
+    assert rd.from_signal(signal(**more), "r-7", linear()) is None

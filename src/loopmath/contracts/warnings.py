@@ -64,6 +64,8 @@ register("candidate_not_listed", "run {run} is of candidate {candidate}, which {
          "Add the candidate to the experiment, or fix the row's arm.")
 register("task_not_listed", "run {run} is on task {task}, which {experiment} does not list; it is not used",
          "The tasks of an experiment are fixed. Define a new experiment to use other tasks.")
+register("replaces_not_failed", "run {run} says that it replaces run {target}, which did not fail; it replaces none",
+         "Name in `replaces` a run that failed. A second run of a key counts as extra.")
 register("key_taken_twice", "{arm} on {task} in {pair} was taken twice; the earlier take holds it",
          "Let runners that share an experiment write to the same log folder.")
 register("cost_missing", "{count} runs of {candidate} have no dollars",
@@ -76,7 +78,7 @@ register("harness_text", "run {run} names its harness as text, {harness!r}; its 
 register("torn_line", "the last line of {file} is cut; the rest is read",
          "`loopmath record repair` cuts it, then send that record again.")
 register("line_refused", "{place}: {why}", "Write a corrected line with a new id.")
-register("duplicate_id", "two lines have {kind} id {id!r} with different content; the one kept is {kept}",
+register("duplicate_id", "two lines have id {id!r} with different content; the one kept is {kept}",
          "Write the other one again under a new id.")
 register("waiting_run", "{kind} {id!r} is waiting for run {waits!r}", "Record the run.")
 register("waiting_experiment", "{kind} {id!r} is waiting for experiment {waits!r}", "Define the experiment.")

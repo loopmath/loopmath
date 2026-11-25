@@ -38,7 +38,8 @@ def fold(snapshot: Snapshot, attached: Attached, prices: Any) -> Folded:
     report = [*snapshot.problems, *linked.warnings()]
     counted: dict[str, Counted] = {}
     for ident, found in linked.experiments.items():
-        facts = [fact(row) for row in linked.runs.values() if row.get("experiment") == ident]
+        facts = [fact(row, run not in linked.not_failed) for run, row in linked.runs.items()
+                 if row.get("experiment") == ident]
         counted.update(classify(facts, found, takes_of([d for d in out.decisions if d.get("experiment") == ident])))
     for row in sorted(linked.runs.values(), key=line_order):
         ident, named = line_id(row), row.get("experiment")
@@ -52,7 +53,8 @@ def fold(snapshot: Snapshot, attached: Attached, prices: Any) -> Folded:
                 if row.get("document") is not None else None
             out.documents[ident] = project_run(
                 row, found, rd.of_run(row, found, linked.scores.get(ident, ())), prices, document=document,
-                asked={"used": how.used, "counts": list(how.counts)} if how is not None else None)
+                asked={"used": how.used, "counts": list(how.counts)} if how is not None else None,
+                replaces=ident not in linked.not_failed)
         except ValueError as exc:
             report.append(warnings.make("not_projected", run=ident, why=str(exc)))
             continue

@@ -14,12 +14,13 @@ from ..harness_runs import rows
 from ..ocp import conformance
 from ..ocp.canonical import flow_digest
 from . import LOG_SCHEMA, SOFTWARE, warnings
+from . import ext as exts
 from . import prices as price_tables
 from .canon import canonical, sha256, short
 from .lines import Line, candidate_problems
 from .readings import OUTCOME
 from .times import START
-from .values import MAX_ID, is_amount, is_name, is_number, near, range_problem, unknown
+from .values import MAX_ID, is_amount, is_name, is_number, near, range_problem, same_json, unknown
 
 EXPERIMENT_KEY = "dev.loopmath.experiment"
 KINDS = ("best_under_cost", "cheapest_within_margin", "cost_per_accepted")
@@ -461,13 +462,43 @@ def _configuration(candidates: list[dict[str, Any]]) -> dict[str, Any]:
 # From the flow document to the experiment.
 
 
+def document_problems(doc: Any) -> list[str]:
+    """Why a document is not the flow document of an experiment of ours; empty when it is one that `read` can read."""
+    flow = doc.get("flow") if isinstance(doc, dict) else None
+    ext = flow.get("ext") if isinstance(flow, dict) else None
+    ext = ext.get(EXPERIMENT_KEY) if isinstance(ext, dict) else None
+    if not isinstance(ext, dict):
+        return [f"the document holds no experiment: flow.ext has no {EXPERIMENT_KEY}"]
+    out = [f"{f.path}: {f.message}" for f in conformance.validate_doc(doc) if f.level == "error"]
+    out += [f"flow.{m}: missing" for m in ("digest", "inputs", "judges", "objective", "acceptance_rule")
+            if not flow.get(m)]
+    out += [f"flow.ext.{EXPERIMENT_KEY}: {why}" for why in exts.problems(EXPERIMENT_KEY, ext)]
+    if out:
+        return out
+    names, scores = [c["name"] for c in ext["candidates"]], [s["name"] for s in ext["scoring"]]
+    base = [c["name"] for c in ext["candidates"] if c.get("base")]
+    for what, several in (("candidates", names), ("scoring", scores)):
+        out += [f"{what}: {n!r} is there twice" for n in sorted({n for n in several if several.count(n) > 1})]
+    if ([ext["goal"].get("base")] if ext["goal"].get("base") is not None else []) != base:
+        out.append("goal.base: not the one candidate marked as the base")
+    out += [f"scoring.{s['name']}.range: {why}" for s in ext["scoring"] if s["scale"] == "linear"
+            if (why := range_problem(s.get("range"))) is not None]
+    out += [f"{where}: {n!r} is not a score of the experiment" for where, n in
+            [("goal.score", ext["goal"]["score"]),
+             *(("judges", j["score"]) for j in flow["judges"] if j.get("score"))] if n not in scores]
+    needs = {"cheapest_within_margin": "margin", "cost_per_accepted": "accept_at"}.get(ext["goal"]["kind"])
+    if needs is not None and ext["goal"].get(needs) is None:
+        out.append(f"goal.{needs}: missing")
+    return out
+
+
 def read(doc: Mapping[str, Any], lines: Iterable[Mapping[str, Any]] = ()) -> Experiment:
     """The experiment of a flow document and the experiment lines that name it. Raises ValueError for a document that
     holds no experiment of ours. A line that cannot hold is in `refused`, by its id."""
-    flow = doc.get("flow") if isinstance(doc, Mapping) else None
-    ext = flow.get("ext", {}).get(EXPERIMENT_KEY) if isinstance(flow, Mapping) else None
-    if not isinstance(ext, Mapping):
-        raise ValueError(f"the document holds no experiment: flow.ext has no {EXPERIMENT_KEY}")
+    wrong = document_problems(doc)
+    if wrong:
+        raise ValueError("; ".join(wrong))
+    flow, ext = doc["flow"], doc["flow"]["ext"][EXPERIMENT_KEY]
     ident = flow["id"]
     candidates = [Candidate(c["name"], dict(c.get("parts") or {}), bool(c.get("base")), c.get("cost_hint_usd"))
                   for c in ext["candidates"]]
@@ -518,6 +549,6 @@ def _join(candidates: list[Candidate], given: Mapping[str, Any]) -> str | None:
     if known is None:
         candidates.append(Candidate(name, parts, False, given.get("cost_hint_usd"), joined=True))
         return None
-    if known.parts == parts:
+    if same_json(known.parts, parts):
         return None
     return f"candidate {name!r} has parts {known.parts!r} and a candidate never changes its parts"

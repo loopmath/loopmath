@@ -358,7 +358,7 @@ A row that names an `experiment` may be a line of a log ([`log.md`](log.md)). Th
 
 - **`chosen`**: `{"by": "plan" | "draw" | "person", "p": <number or null>, "predicted": <number or null>}`. `by` is `plan` for a run chosen by its value, `draw` for one drawn by chance as a probe, and `person`. `p` is the chance of that draw. `predicted` is the quality that was expected of the run when it was handed out. A runner copies the whole object from the answer that handed the run out.
 - **`document`**: `{"sha256": "<64 hex characters>"}`, the digest of an OCP run document in the log's `docs/` folder. The document's `run.id` equals the row's `id`.
-- **`replaces`**: the id of an earlier run with the same `experiment`, `arm`, `task_id` and `pair` that gave no result.
+- **`replaces`**: the id of an earlier run with the same `experiment`, `arm`, `task_id` and `pair` that gave no result (`status: failed`). When that run did not fail, the link does not hold.
 
 The log refuses a row of an experiment where one of them has another shape. A reader of 0.4.6 keeps them as unknown fields, and so does every reader on a row with no `experiment`.
 

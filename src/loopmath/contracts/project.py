@@ -19,11 +19,13 @@ ASKED_KEY = "dev.loopmath.asked"
 
 
 def project_run(row: Mapping[str, Any], experiment: Any, readings: Iterable[Reading], prices: Any, *,
-                document: Mapping[str, Any] | None = None, asked: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                document: Mapping[str, Any] | None = None, asked: Mapping[str, Any] | None = None,
+                replaces: bool = True) -> dict[str, Any]:
     """The OCP document of a run line. The same line, readings and price table give the same bytes.
 
     `readings` are those of `readings.of_run`. `document` is the attached document, for a line that names one. `asked`
-    is how the run counts, as `state.classify` gives it. Raises ValueError for a row that cannot be a document.
+    is how the run counts, as `state.classify` gives it. `replaces` is whether the row's own `replaces` holds. Raises
+    ValueError for a row that cannot be a document.
     """
     if row.get("document") is not None:
         doc = _attached(row, document)
@@ -41,12 +43,12 @@ def project_run(row: Mapping[str, Any], experiment: Any, readings: Iterable[Read
     if any(holds_text(r) for r in own):
         doc["privacy"] = {**doc.get("privacy", {}), "profile": "full"}
     ext = run.setdefault("ext", {})
-    ext[cost.COST_KEY] = cost.record(*_dollars(row, doc, prices), prices)
-    if row.get("chosen") is not None and row.get("experiment"):
-        ext[CHOSEN_KEY] = copy.deepcopy(row["chosen"])
-    if asked is not None:
-        ext[ASKED_KEY] = dict(asked)
-    ext[LOG_KEY] = _log(row, own)
+    ext[cost.COST_KEY] = _dollars(row, doc, prices)
+    for member, said in ((CHOSEN_KEY, row.get("chosen") if row.get("experiment") else None), (ASKED_KEY, asked)):
+        ext.pop(member, None)  # the line says it, not an attached document
+        if said is not None:
+            ext[member] = copy.deepcopy(dict(said))
+    ext[LOG_KEY] = _log(row, own, replaces)
     return doc
 
 
@@ -78,14 +80,14 @@ def _converted(row: Mapping[str, Any], experiment: Any, default: str, prices: An
     return doc
 
 
-def _dollars(row: Mapping[str, Any], doc: Mapping[str, Any], prices: Any) -> tuple[float | None, str | None]:
+def _dollars(row: Mapping[str, Any], doc: Mapping[str, Any], prices: Any) -> dict[str, Any]:
     usd, source = cost.of_row(row, prices)
     if usd is None and row.get("document") is not None and not is_number((row.get("cost") or {}).get("usd")):
         return cost.of_document(doc, prices)
-    return usd, source
+    return cost.record(usd, source, prices)
 
 
-def _log(row: Mapping[str, Any], readings: list[Reading]) -> dict[str, Any]:
+def _log(row: Mapping[str, Any], readings: list[Reading], replaces: bool) -> dict[str, Any]:
     ident = line_id(dict(row))
     key = key_of(dict(row))
     folded = sorted(r["id"] for r in readings if not r["id"].startswith(f"{ident}#outcome/"))
@@ -93,7 +95,7 @@ def _log(row: Mapping[str, Any], readings: list[Reading]) -> dict[str, Any]:
                            "status": row.get("status") or "done"}
     if key is not None:
         out.update(experiment=key[0], arm=key[1], task=key[2], pair=row.get("pair") or None)
-    if row.get("replaces") is not None:
+    if row.get("replaces") is not None and replaces:
         out["replaces"] = row["replaces"]
     if isinstance(row.get("harness"), str):
         out["harness"] = row["harness"]

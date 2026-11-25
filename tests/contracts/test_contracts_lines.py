@@ -151,8 +151,41 @@ def test_two_lines_of_one_append():
     assert len(log.read()) == 1
 
 
-def test_a_run_and_a_score_may_have_one_id():
-    assert fakes.FakeLog().append([a_row("x"), a_score("x", "x")]).count("written") == 2
+def test_an_id_names_one_line_whatever_its_kind():
+    run, score = a_row("x", ended_at="2026-11-03T00:00:00+00:00"), a_score("x", "x")
+    for given in ([run, score], [score, run]):
+        report = fakes.FakeLog().append(given)
+        assert [i.status for i in report.items] == ["written", "refused"] and "is the id of a" in report.items[1].reason
+    for order in ([run, score], [score, run]):
+        log = fakes.FakeLog()
+        log.files["a.jsonl"] = b"".join(map(lines.to_bytes, order))
+        assert log.read() == [score], "the earlier holds, in any order"
+        assert [w["code"] for w in log.diagnostics()] == ["duplicate_id"]
+
+
+def test_several_judges_on_a_row():
+    """A row of an experiment may hold its scores by judge alone."""
+    log = defined()
+    held = {"judges": [{"id": "j1", "score": 0.8, "observed_at": testing.AT}]}
+    row = a_row("r-1", experiment="exp-1", arm="new", outcome=held)
+    assert lines.check_line(row) == [] and log.append([row]).ok
+    for bad, says in (({"judges": []}, "non-empty list"), ({"judges": [{"id": "j1"}]}, "score"),
+                      ({"judges": [{"id": "", "score": 1}]}, "judge id"), ({"judges": [3]}, "an object"),
+                      ({"judges": [{"id": "j1", "score": 1, "observed_at": "now"}]}, "observed_at"),
+                      ({}, "exactly one")):
+        assert says in " ".join(lines.check_line({**row, "outcome": bad})), bad
+    both = {**held, "score": 0.7, "judge": "j2"}
+    assert lines.check_line({**row, "outcome": both}) == []
+    assert lines.check_line({k: v for k, v in row.items() if k != "experiment"}), "a row of no experiment is as it was"
+
+
+def test_a_score_on_another_scale_is_kept_and_says_so():
+    log = mem(defined(), a_row("r-1", experiment="exp-1", arm="new"))
+    report = log.append([a_score("s-1", "r-1", scale="linear", range=[1, 5], value=3), a_score("s-2", "r-1"),
+                         a_score("s-3", "r-1", better="lower"), a_score("s-4", "r-1", name="speed")])
+    assert report.ok
+    assert [bool(i.notes) for i in report.items] == [True, False, True, False]
+    assert "scale" in report.items[0].notes[0] and "direction" in report.items[2].notes[0]
 
 
 def test_the_id_of_a_row_that_states_none():
@@ -224,11 +257,37 @@ def test_a_run_replaces_one_of_its_own_key(more, says):
     assert not report.ok and says in report.items[0].reason
 
 
+def test_a_run_that_did_not_fail_is_not_replaced():
+    from loopmath.contracts import pipeline
+
+    key = {"experiment": "exp-1", "arm": "old", "pair": "t1#1"}
+    good = a_row("r-1", **key, ended_at="2026-11-02T00:00:00+00:00")
+    other = a_row("r-2", **key, ended_at="2026-11-03T00:00:00+00:00", replaces="r-1")
+    scores = [a_score("s-1", "r-1", value=0.9), a_score("s-2", "r-2", value=0.1)]
+    for order in itertools.permutations([good, other, *scores]):
+        app = on_fakes()
+        for line in order:
+            assert app.log.append([line]).ok
+        seen = pipeline.look(app, "exp-1")
+        assert {r: (c.used, c.counts[0]) for r, c in seen.state.counted.items()} == {
+            "r-1": (True, "own"), "r-2": (True, "extra")}
+        assert seen.state.scored == {"r-1", "r-2"} and seen.engine.support("old")["own_runs"] == 1
+        assert [w["text"] for w in seen.state.warnings if w["code"] == "replaces_not_failed"] == [
+            "run r-2 says that it replaces run r-1, which did not fail; it replaces none"]
+        assert "replaces" not in app.store.run("r-2")["run"]["ext"]["dev.loopmath.log"]
+    assert lines.resolve(app.log.read()).replaced == {}
+
+
 def test_two_runs_that_replace_each_other():
     log = defined()
-    rows = [a_row("r-1", experiment="exp-1", arm="old", pair="t1#1", replaces="r-2"),
-            a_row("r-2", experiment="exp-1", arm="old", pair="t1#1", replaces="r-1")]
+    rows = [a_row("r-1", experiment="exp-1", arm="old", pair="t1#1", status="failed", replaces="r-2"),
+            a_row("r-2", experiment="exp-1", arm="old", pair="t1#1", status="failed", replaces="r-1")]
     assert lines.resolve(log.read() + rows).refused.keys() == {("run", "r-1"), ("run", "r-2")}
+    done = [{**r, "status": "done"} for r in rows]
+    got = lines.resolve(log.read() + done)
+    assert not got.refused and not got.replaced and got.not_failed == {"r-1": "r-2", "r-2": "r-1"}
+    one = lines.resolve([*log.read(), rows[0], done[1]])
+    assert not one.refused and one.replaced == {"r-1": "r-2"} and one.not_failed == {"r-1": "r-2"}
     waits = a_row("r-3", experiment="exp-1", arm="old", pair="t1#1", replaces="r-0")
     got = lines.resolve([*log.read(), waits])
     assert "r-3" in got.runs and ("run", "r-3") in got.waiting
@@ -308,6 +367,35 @@ def test_an_answer_whose_bytes_were_changed_is_refused():
     assert "do not match its id" in " ".join(lines.check_line(changed))
     report = app.log.append([changed])
     assert not report.ok
+
+
+@pytest.mark.parametrize("did", ["adopt", "keep"])
+def test_an_act_needs_an_answer_of_next(did):
+    from loopmath.contracts import pipeline
+
+    app = on_fakes()
+    answer, report = next_of(app), pipeline.describe_answer(app, "exp-1")
+    line = answers.act_line(did, answer, by="ana", at=testing.AT, now=answer["as_of"],
+                            candidate="new" if did == "adopt" else None)
+    assert lines.check_line(line) == []
+    assert "is not an answer of next" in " ".join(lines.check_line({**line, "answer": report}))
+    with pytest.raises(ValueError, match="not an answer of next"):
+        answers.act_line(did, report, by="ana", at=testing.AT, now=answer["as_of"], candidate="new")
+
+
+def test_to_keep_is_to_keep_the_base():
+    app = on_fakes()
+    answer = next_of(app)
+    line = answers.act_line("keep", answer, by="ana", at=testing.AT, now=answer["as_of"])
+    assert "names no candidate" in " ".join(lines.check_line({**line, "candidate": "new"}))
+    no_base = testing.an_input(candidates=[{"name": "one"}, {"name": "two"}])
+    other, data = builders.define_line({**no_base, "id": "exp-2"})
+    app.log.attach(data)
+    assert app.log.append([other]).ok
+    answer = next_of(app, "exp-2")
+    line = answers.act_line("keep", answer, by="ana", at=testing.AT, now=answer["as_of"])
+    report = app.log.append([line])
+    assert not report.ok and "no base to keep" in report.items[0].reason
 
 
 def on_fakes(**more):

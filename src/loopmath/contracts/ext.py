@@ -159,11 +159,12 @@ def check_ext(document: Any) -> list[dict[str, Any]]:
             if known.new and holder not in known.on:
                 out.append(warnings.make("bad_ext_value", where=where, key=key,
                                          why=f"it sits on a {' or a '.join(known.on)}, not here"))
-            out += [warnings.make("bad_ext_value", where=where, key=key, why=why) for why in _problems(key, value)]
+            out += [warnings.make("bad_ext_value", where=where, key=key, why=why) for why in problems(key, value)]
     return warnings.unique(out)
 
 
-def _problems(key: str, value: Any) -> list[str]:
+def problems(key: str, value: Any) -> list[str]:
+    """Why a value is not what a key holds."""
     validator = _validator(key)
     if validator is None:
         return []

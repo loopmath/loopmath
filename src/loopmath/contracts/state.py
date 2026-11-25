@@ -56,10 +56,10 @@ class Counted:
     block: str | None = None
 
 
-def fact(line: Line) -> Run:
-    """The facts of a run line of an experiment."""
+def fact(line: Line, replaces: bool = True) -> Run:
+    """The facts of a run line of an experiment. `replaces` is whether the line's own `replaces` holds."""
     return Run(line_id(line), line["arm"], line["task_id"], line.get("pair") or None, line_time(line),
-               line.get("status") or "done", line.get("chosen"), line.get("replaces"))
+               line.get("status") or "done", line.get("chosen"), line.get("replaces") if replaces else None)
 
 
 def fact_of(document: Mapping[str, Any]) -> Run:
@@ -162,23 +162,25 @@ def spent(documents: Iterable[Mapping[str, Any]], experiment: Experiment | None)
     a minute costs."""
     runs, judging, unknown = [], [], 0
     minute = (experiment.usd_per_minute if experiment is not None else None) or 0.0
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for document in documents:
         usd = run_usd(document)[0]
         unknown += usd is None
         runs.append(usd or 0.0)
         for reading in readings_of(document):
             price = reading.get("cost")
-            if reading["id"] in seen or reading.get("study") or not isinstance(price, Mapping):
+            at = (reading["run"], reading["id"])
+            if at in seen or reading.get("study") or not isinstance(price, Mapping):
                 continue
-            seen.add(reading["id"])
+            seen.add(at)
             judging.append(float(price.get("usd") or 0.0) + minute * float(price.get("minutes") or 0.0))
     return Spent(math.fsum(runs), math.fsum(judging), unknown)
 
 
-def readings_of(document: Mapping[str, Any]) -> list[rd.Reading]:
-    """The readings a document holds."""
-    found = (rd.from_signal(s) for s in document["run"].get("signals") or [])
+def readings_of(document: Mapping[str, Any], experiment: Experiment | None = None) -> list[rd.Reading]:
+    """The readings a document holds: those that were folded in, and the judges' scores of an attached document."""
+    run = document["run"]
+    found = (rd.from_signal(s, run["ext"][LOG_KEY]["run"], experiment) for s in run.get("signals") or [])
     return [r for r in found if r is not None]
 
 
@@ -247,7 +249,7 @@ def loop_state(store: Any, experiment: Experiment) -> LoopState:
         state.keys.setdefault(run.key, []).append(run.id)
     state.counted = classify(ordered, experiment, state.takes)
     state.filler = {state.runs[r].key: r for r, c in state.counted.items() if OWN in c.counts}
-    readings = [r for run in ordered for r in readings_of(state.documents[run.id])]
+    readings = [r for run in ordered for r in readings_of(state.documents[run.id], experiment)]
     state.used, state.skipped = rd.select(readings, experiment)
     state.scored = frozenset(u["run"] for u in state.used)
     state.no_score = _no_score(state, readings, experiment)

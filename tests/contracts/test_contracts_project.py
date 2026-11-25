@@ -178,6 +178,90 @@ def test_a_line_with_a_document():
     assert "s-1" in [s["id"] for s in got["run"]["signals"]] and doc == attached(), "what was given is not changed"
 
 
+def again(doc, table=TABLE, ident="run_a", **row):
+    """A document as it is after it was attached and folded in."""
+    doc = copy.deepcopy(doc)
+    doc["run"]["id"] = ident
+    line = plain(id=ident, document={"sha256": "a" * 64}, **row)
+    return good(made(line, document=doc, table=table))
+
+
+def plain(**row):
+    return {k: v for k, v in ours(**row).items() if k != "cost" or "cost" in row}
+
+
+@pytest.mark.parametrize("usd", [0.0000004, 0, 0.1 + 0.2, 123456.789012345])
+def test_a_document_keeps_the_dollars_that_were_paid(usd, tmp_path):
+    other = prices.load(testing.dearer(tmp_path))
+    for row in (ours(cost={"usd": usd}), a_row("r-1", cost={"usd": usd})):
+        assert cost.run_usd(again(made(row))) == cost.run_usd(again(made(row), other)) == (usd, "paid")
+    assert cost.run_usd(again(made(plain()))) == (None, None)
+
+
+def test_a_document_keeps_the_word_that_dollars_were_worked_out(tmp_path):
+    other = prices.load(testing.dearer(tmp_path))
+    doc = made(ours(model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}}))
+    usd, source = cost.run_usd(doc)
+    assert source == "worked_out" and cost.run_usd(again(doc)) == (usd, "worked_out")
+    dear = again(doc, other)
+    assert cost.run_usd(dear) == (pytest.approx(3 * usd), "worked_out")
+    assert dear["run"]["ext"][cost.COST_KEY]["prices"] == prices.digest(other)
+    unknown = copy.deepcopy(doc)
+    for attempt in unknown["attempts"]:
+        attempt["model"] = {"raw": "no-such-model"}
+    kept = again(unknown, other)
+    assert cost.run_usd(kept) == (usd, "worked_out")
+    assert kept["run"]["ext"][cost.COST_KEY]["prices"] == prices.digest(TABLE), "the table it was worked out with"
+
+
+def test_a_document_of_another_program(tmp_path):
+    other = prices.load(testing.dearer(tmp_path))
+    worked = to_ocp(a_row("r-1", model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}}),
+                    observed_default=testing.AT, prices=TABLE)
+    usd = cost.run_usd(made(ours(model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}})))[0]
+    assert cost.run_usd(again(worked)) == (pytest.approx(usd), "worked_out")
+    assert cost.run_usd(again(worked, other)) == (pytest.approx(3 * usd), "worked_out")
+    paid = to_ocp(a_row("r-1", cost={"usd": 0.25}), observed_default=testing.AT, prices=TABLE)
+    assert cost.run_usd(again(paid)) == cost.run_usd(again(paid, other)) == (0.25, "paid")
+    settled = copy.deepcopy(paid)
+    settled["attempts"][0]["cost"]["tariff"] = {"id": "t", "date": "2026-01-01", "source": "x"}
+    assert cost.run_usd(again(settled)) == (0.25, "worked_out")
+    for held in ({"usd": -1, "source": "paid"}, {"usd": 1, "source": "guess"}, 3, {}):
+        odd = copy.deepcopy(paid)
+        odd["run"].setdefault("ext", {})[cost.COST_KEY] = held
+        assert cost.run_usd(again(odd)) == (0.25, "paid"), held
+
+
+def test_the_judges_scores_of_a_document_are_read():
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    app = build()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    score = {"score": 0.8, "judge": "j1", "scale": "fraction"}
+    given = (ours(id="r-1", outcome=score), a_row("r-2", outcome={**score, "name": "quality"}))
+    for i, held in enumerate(given):
+        doc, ident = copy.deepcopy(made(held)), f"run_{i}"
+        doc["run"]["id"] = ident
+        sha = app.log.attach(json.dumps(doc).encode())
+        line = a_row(ident, experiment="exp-1", arm="new", pair=f"t1#{i + 1}", document={"sha256": sha})
+        assert app.log.append([line]).ok
+        seen = pipeline.look(app, "exp-1")
+        assert ident in seen.state.scored and not seen.state.waiting()
+        assert seen.scores.quality[ident][0] == 0.8
+    late = a_score("s-9", "run_0", value=0.2, at="2026-12-01T00:00:00+00:00")
+    assert app.log.append([late]).ok
+    assert pipeline.look(app, "exp-1").scores.quality["run_0"][0] == 0.2, "a newer reading of the judge is used"
+
+
+def test_the_line_says_how_a_run_was_chosen_and_not_its_document():
+    doc = made(ours(chosen={"by": "draw", "p": 0.5, "predicted": 0.6}, replaces="r-0"),
+               asked={"used": True, "counts": ["own"]})
+    ext_ = again(doc)["run"]["ext"]
+    assert "dev.loopmath.chosen" not in ext_ and "dev.loopmath.asked" not in ext_
+    assert ext_["dev.loopmath.log"]["run"] == "run_a" and "replaces" not in ext_["dev.loopmath.log"]
+
+
 @pytest.mark.parametrize("change, says", [
     (lambda d: d["run"].update(id="run_b"), "another id"), (lambda d: d.pop("run"), "document|id"),
     (lambda d: d.update(ocp="9.9"), "document"),
