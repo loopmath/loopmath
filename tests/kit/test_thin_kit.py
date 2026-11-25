@@ -34,7 +34,7 @@ from loopmath.kit.thin.guard import watch  # noqa: E402
 from loopmath.kit.thin.seam import Seam, Step, build, core  # noqa: E402
 
 Scenario = matrix.Scenario
-NOT_MERGED_YET = {"self rebuild"}  # the commands of the lanes that are not merged; empty when lane `logstore` is in
+NOT_MERGED_YET: set[str] = set()  # the commands of the lanes that are not merged: every command is there now
 
 
 def default_app(scratch: Path):
