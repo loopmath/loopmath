@@ -61,7 +61,7 @@ Unknown top-level fields are kept, not refused: they land in the run's ext with 
 
 ## 3. `outcome`
 
-Exactly one of these shapes, or null. A row with `flow` may add `judges` to a score or a verdict, or give it alone; on any other row `judges` is an unknown member of the outcome:
+Exactly one of these shapes, or null. A row with `flow`, or with `experiment` (section 11), may add `judges` to a score or a verdict, or give it alone; on any other row `judges` is an unknown member of the outcome:
 
 - **A score:** `{"name": "judge", "score": <number or null>, "judge": "<who scored>", "scale": "linear" | "log" | "fraction", "better": "higher" | "lower", "observed_at": "<RFC 3339>", ...}`.
   - `score` is required as a key. **null means the judge ran but gave no score.** It is never 0, and it imports as a declared signal with value null.
@@ -359,6 +359,8 @@ A row that names an `experiment` may be a line of a log ([`log.md`](log.md)). Th
 - **`chosen`**: `{"by": "plan" | "draw" | "person", "p": <number or null>, "predicted": <number or null>}`. `by` is `plan` for a run chosen by its value, `draw` for one drawn by chance as a probe, and `person`. `p` is the chance of that draw. `predicted` is the quality that was expected of the run when it was handed out. A runner copies the whole object from the answer that handed the run out.
 - **`document`**: `{"sha256": "<64 hex characters>"}`, the digest of an OCP run document in the log's `docs/` folder. The document's `run.id` equals the row's `id`.
 - **`replaces`**: the id of an earlier run with the same `experiment`, `arm`, `task_id` and `pair` that gave no result (`status: failed`). When that run did not fail, the link does not hold.
+
+Such a row may hold its scores by judge, as `outcome.judges`, alone or beside a score or a verdict, with no stages. One judge may be there more than once: the newest of its scores is the one that is used.
 
 The log refuses a row of an experiment where one of them has another shape. A reader of 0.4.6 keeps them as unknown fields, and so does every reader on a row with no `experiment`.
 

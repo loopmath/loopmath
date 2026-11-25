@@ -548,9 +548,29 @@
         }
       },
       "else": {
-        "properties": {
-          "outcome": {
-            "$ref": "#/$defs/outcome"
+        "if": {
+          "required": [
+            "experiment"
+          ],
+          "properties": {
+            "experiment": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/flow_outcome"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/outcome"
+            }
           }
         }
       }

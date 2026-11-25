@@ -95,6 +95,25 @@ def test_a_row_of_an_experiment_in_the_schema_file():
         assert not list(check.iter_errors(row)) and not lines.check_line(row), more
 
 
+def test_the_schema_file_and_the_check_agree_on_an_outcome():
+    """A row of an experiment may hold its scores by judge, with no stages."""
+    jsonschema = pytest.importorskip("jsonschema")
+    check = jsonschema.Draft202012Validator(json.loads((SPEC / "harness-runs-0.1.schema.json").read_text("utf-8")))
+    item = {"id": "j1", "score": 0.8, "observed_at": testing.AT}
+    good = [None, {"judges": [item]}, {"judges": [item, {**item, "score": None}]}, {"accepted": True, "judges": [item]},
+            {"score": 0.7, "judge": "j2", "judges": [item]}, {"score": None}, {"accepted": False, "by": "ana"},
+            {"judges": [{"id": "j1", "score": 1}], "observed_at": testing.AT}]
+    bad = [{}, {"judges": []}, {"judges": [{"id": "j1"}]}, {"judges": [{"id": "", "score": 1}]}, {"judges": [3]},
+           {"judges": {}}, {"judges": [{**item, "observed_at": "now"}]}, {"judges": [{**item, "score": "x"}]},
+           {"accepted": True, "score": 1, "judges": [item]}]
+    for held, wanted in [(x, True) for x in good] + [(x, False) for x in bad]:
+        row = testing.a_row("r-1", experiment="exp-1", arm="new", outcome=held)
+        assert (lines.check_line(row) == []) is check.is_valid(row) is wanted, held
+        old = testing.a_row("r-1", outcome=held)
+        assert (lines.check_line(old) == []) is check.is_valid(old), held
+    assert not check.is_valid(testing.a_row("r-1", outcome={"judges": [item]})), "a row of no experiment is as it was"
+
+
 def test_the_examples_of_rows_in_a_log():
     for value in examples("harness-runs.md", "## 11. Rows in a log"):
         assert lines.check_line(value) == []
