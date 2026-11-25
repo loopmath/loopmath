@@ -167,6 +167,17 @@ def test_an_answer_that_is_not_sealed_is_not_kept(wrong, tmp_path):
     assert not (tmp_path / "store").exists()
 
 
+def test_an_answer_that_cannot_be_written_as_json_is_not_kept(tmp_path):
+    deep = []
+    for _ in range(100_000):
+        deep = [deep]
+    for more in (float("nan"), {3, 4}, deep, "\ud800"):
+        for store in (LogStore(tmp_path), LogStore()):
+            store.cache("key_1", {"schema": "loopmath.scores/1", "id": "ans_1", "more": more})
+            assert store.cached("key_1") is None and store.answer("ans_1") is None
+    assert not (tmp_path / "store").exists()
+
+
 def test_score_show_is_worked_out_once(tmp_path, capsys, monkeypatch):
     """The real command and the real scorer, on one application, on the same again, and on another of the same home."""
     log, scored, score = small_log(), [], JudgeScorer.score

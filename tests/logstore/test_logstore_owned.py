@@ -305,6 +305,25 @@ def test_a_file_is_deleted_only_when_it_holds_what_it_should(tmp_path):
     assert not path.exists()
 
 
+def test_a_file_that_becomes_a_link_in_the_middle_of_a_delete_stays(tmp_path, monkeypatch):
+    (tmp_path / "gen").mkdir()
+    (tmp_path / "theirs").write_bytes(b"same")
+    (tmp_path / "gen" / "x").write_bytes(b"same")
+    look = os.stat
+
+    def swapped(path, *given, **more):
+        found = look(path, *given, **more)
+        if path == "x":  # it was found to be a plain file, and now it is a link to another with the same bytes
+            os.unlink(tmp_path / "gen" / "x")
+            os.symlink(tmp_path / "theirs", tmp_path / "gen" / "x")
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", swapped)
+        owned.delete_file(tmp_path, "gen", "x", holding=sha256(b"same"))
+    assert (tmp_path / "gen" / "x").is_symlink() and (tmp_path / "theirs").read_bytes() == b"same"
+
+
 def test_every_folder_that_was_opened_is_closed(tmp_path):
     (tmp_path / "a" / "b").mkdir(parents=True)
     (tmp_path / "a" / "link").symlink_to(tmp_path / "a" / "b")
