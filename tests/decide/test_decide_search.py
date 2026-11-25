@@ -615,6 +615,44 @@ def test_the_tasks_of_a_candidate_that_joins_are_those_of_tasks_pick():
     assert answer != picked({run: sum(said) / len(said) for run, said in both.items()})
 
 
+@pytest.mark.parametrize("twin", ["c5", "late"])
+def test_names_with_the_same_parts_are_one_in_the_pick_of_tasks(twin):
+    """c4 and its twin are one candidate: one arm of the history, or when the twin joins the candidate itself."""
+    from loopmath.tasks.data import Run, split
+    from loopmath.tasks.fit import fit_bank
+    from loopmath.tasks.posterior import CandidatePosterior
+    from loopmath.tasks.select import next_tasks
+
+    class Same(FakeDesigner):
+        def design(self, experiment, observed):
+            made = super().design(experiment, observed)
+            return builders.replace(made, keys={**made.keys, **({twin: "c4"} if twin in made.keys else {})})
+
+    truth = five(best=0.5, tasks=12)
+    if twin == "c5":
+        truth = builders.replace(truth, arms={**truth.arms, "c5": truth.arms["c4"]})
+    one = loop(truth, builders.Plan(budget={"runs": 300}, more={"sure": 0.9999, "min_runs": 20 if twin == "late" else 6}),
+               0, designer=Same)
+    while one.look().state.made() < 60:
+        one.make(asked(one))
+    join(one, "late", builders.Arm(0.6, 1.0, {"prompt": "late"} if twin == "c5" else dict(truth.arms["c4"].parts)))
+    seen = one.look()
+    key = seen.engine.design.key_of("late")
+    runs = [Run(task=row.task, value=row.quality, name=row.run, arm=row.key) for row in seen.state.rows]
+    found = split(runs, [row.key == key for row in seen.state.rows])
+    assert found.bank.arms == [f"arm=c{i}" for i in range(5 if twin == "c5" else 4)]
+    assert bool(found.results) == (twin == "late")
+    fit = fit_bank(found.bank, model="rasch", slope_sd=0.3, sigma_u=0.5).for_suite(list(seen.experiment.tasks))
+    picked = [t["task"] for t in next_tasks(CandidatePosterior(fit, found.results), "loss", 12, seen.experiment.seed,
+                                            "late")]
+    had = {row.task for row in seen.state.rows if row.key == key}
+    want = [t for t in picked if t not in had]
+    got = joined.tasks(Seen(seen.experiment, seen.engine, seen.state), "late", 6)
+    assert got[:len(want)] == want[:6] and (want or twin == "late")
+    if twin == "c5":
+        assert [r["task_id"] for r in asked(one)] == want[:6]
+
+
 def test_a_candidate_that_joins_where_nothing_was_scored_gets_its_least_run_tasks():
     one = loop(five(best=0.5), builders.Plan(budget={"runs": 100}))
     one.make(asked(one))
