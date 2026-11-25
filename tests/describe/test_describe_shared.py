@@ -7,7 +7,7 @@ from loopmath.app import INTERFACES, build
 from loopmath.contracts import answers, fakes, pipeline, render, testing
 from loopmath.contracts.builders import Plan
 from loopmath.contracts.state import run_rows
-from loopmath.describe import ThinDescriber
+from loopmath.describe import FullDescriber
 
 
 class Kestrel(fakes.FakeEngine):
@@ -18,7 +18,7 @@ class Kestrel(fakes.FakeEngine):
 
 def an_app(*lines, **use):
     """An application whose log holds the definition of an experiment, and some lines."""
-    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": ThinDescriber, **use})
+    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber, **use})
     testing.define(app, testing.a_truth(criteria={"accuracy": 0.0}), Plan())
     assert app.log.append(list(lines)).ok
     return app

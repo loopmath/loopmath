@@ -8,16 +8,17 @@ from loopmath.app import INTERFACES, build
 from loopmath.contracts import LOG_SCHEMA, answers, builders, fakes, goals, pipeline, render, testing
 from loopmath.contracts.builders import Arm, Plan, Truth
 from loopmath.contracts.interfaces import Describer
-from loopmath.describe import ThinDescriber
+from loopmath.describe import FullDescriber, ThinDescriber
+from loopmath.describe.text import more
 
 
-class TestThinDescriber(testing.DescriberContract):
+class TestFullDescriber(testing.DescriberContract):
     def make(self):
-        return ThinDescriber()
+        return FullDescriber()
 
 
 def an_app(**use):
-    return build({**dict.fromkeys(INTERFACES, "fake"), "describer": ThinDescriber, **use})
+    return build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber, **use})
 
 
 def filled(*extra, truth=None, plan=Plan(blocks=2), **use):
@@ -59,7 +60,7 @@ def codes(report):
 
 
 def test_it_is_a_describer():
-    assert isinstance(ThinDescriber(), Describer)
+    assert isinstance(FullDescriber(), Describer) and ThinDescriber is FullDescriber
 
 
 # A cost that is not known.
@@ -351,7 +352,8 @@ def test_runs_of_no_experiment_are_said_only_when_there_are_some():
 
 def test_an_empty_log_has_a_report():
     report = report_of(an_app(), None)
-    assert report["numbers"] == {"experiments": [], "runs": 0} and report["warnings"] == []
+    assert (report["numbers"]["experiments"], report["numbers"]["runs"], report["warnings"]) == ([], 0, [])
+    assert report["numbers"]["was_right"]["decisions"] == [] and more(report) == ""
     assert render(report).startswith("experiment  everything in the log\n")
 
 

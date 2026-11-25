@@ -10,31 +10,35 @@ from ..contracts import state as st
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import NotBuilt, Report
 from ..contracts.state import LoopState, Overview
+from .everything import everything
+from .frontier_view import frontier_view
+from .second_look import second_look
+from .was_right import summary, was_right
 
-LOST_MOST = 3  # how many tasks are named for a candidate that lost to the base on them
+LOST_MOST = 3  # how many tasks, and how many criteria, are named for a candidate that lost to the base on them
 
-class ThinDescriber:
-    """What the belief holds of each candidate and of each task, what was decided, and what the log says is wrong."""
+
+class FullDescriber:
+    """What the belief holds of each candidate, task, criterion and part, the frontier of quality and cost, what was
+    decided and whether it held, and what the log says is wrong."""
 
     def describe(self, experiment: Experiment | None, engine: Any, state: LoopState | Overview) -> Report:
-        """The report on an experiment, or with None on everything."""
+        """The report on an experiment, or with None on everything. With None, `engine` is the belief over everything
+        in the log, or None when there is none."""
         if experiment is None:
-            return _everything(state)
+            return everything(engine, state)
         candidates = _candidates(experiment, engine, state)
         tasks = _tasks(experiment, engine, [c["name"] for c in candidates if c["name"] in engine.design.keys])
+        criteria = answers.criteria_means(experiment, state)
+        decisions = was_right(experiment, engine, state)
         return answers.describe_answer(
-            experiment, engine, state, candidates=candidates, tasks=tasks,
-            criteria=answers.criteria_means(experiment, state), lost_where=_lost(experiment, tasks),
+            experiment, engine, state, candidates=candidates, tasks=tasks, criteria=criteria,
+            lost_where=[*_lost(experiment, "task", tasks), *_lost(experiment, "criterion", criteria)],
             parts=_parts(engine),
-            warn=answers.engine_says(engine, [c["name"] for c in candidates if c["quality"] is not None]))
-
-
-def _everything(state: Overview) -> Report:
-    """Every experiment with its count of runs, and the count of runs that name none. That count is no warning: a
-    run of a judge study names no experiment, and neither does a run that was made before there was one."""
-    held = [{"id": e.id, "goal": goals.describe_goal(e), "runs": len(state.states[e.id].runs)}
-            for e in state.experiments]
-    return answers.describe_answer(None, None, state, numbers={"experiments": held, "runs": len(state.others)})
+            warn=answers.engine_says(engine, [c["name"] for c in candidates if c["quality"] is not None]),
+            numbers={"frontier": frontier_view(experiment, engine),
+                     "was_right": {"decisions": decisions, "summary": summary(decisions)},
+                     "second_look": second_look(experiment, engine, state)})
 
 
 def _candidates(experiment: Experiment, engine: Any, state: LoopState) -> list[dict[str, Any]]:
@@ -68,15 +72,15 @@ def _tasks(experiment: Experiment, engine: Any, names: Sequence[str]) -> list[di
     return out + [{"task": task, "means": None} for task in experiment.held_back]
 
 
-def _lost(experiment: Experiment, tasks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The search tasks on which each candidate lost most to the base, from the means that are shown."""
+def _lost(experiment: Experiment, by: str, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The search tasks or the criteria on which each candidate lost most to the base, from the means that are shown.
+    One without a mean of both says nothing."""
     base, out = experiment.base, []
-    if base is None:
-        return []
-    shown = [t for t in tasks if t["means"] is not None]
+    shown = [(r[by], r["means"]) for r in rows if r["means"] is not None and base in r["means"]]
     for name in experiment.names:
-        lost = sorted(((t["means"][base] - t["means"][name], t["task"]) for t in shown), key=lambda x: (-x[0], x[1]))
-        out += [{"candidate": name, "by": "task", "where": task, "lost": by} for by, task in lost[:LOST_MOST] if by > 0]
+        lost = sorted(((means[base] - means[name], where) for where, means in shown if name in means),
+                      key=lambda x: (-x[0], x[1]))
+        out += [{"candidate": name, "by": by, "where": where, "lost": x} for x, where in lost[:LOST_MOST] if x > 0]
     return out
 
 
