@@ -519,10 +519,12 @@ class FitState:
             return 1.0
         return self.timebox_effort if self.resolve_task(task)[1]["horizon"]["used"] else 1.0
 
-    def _plan(self, config: Configuration, effort: float = 1.0, factors: Sequence[str] = ()) -> dict:
+    def _plan(self, config: Configuration, effort: float = 1.0, factors: Sequence[str] = (), flow: str | None = None,
+              candidate: tuple[str, ...] = ()) -> dict:
         """The configuration's rows without the task part; `effort` from `effort_for(task)`, `factors` the harness
-        factors every piece runs with (`spec/harness.md`; none: the bare harness labels, as in 0.2.8)."""
-        st = structure(config, factors)
+        factors every piece runs with (`spec/harness.md`; none: the bare harness labels, as in 0.2.8). `flow` and
+        `candidate` (`design.candidate_nodes`) are those of the runs the rows are to be read with."""
+        st = structure(config, factors, flow, candidate)
         cost = {}
         for piece in st.pieces:
             rounds = st.k_max if st.piece_loop.get(piece) is not None else 1
