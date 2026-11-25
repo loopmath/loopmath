@@ -285,3 +285,27 @@ def test_a_report_on_everything_gets_each_experiment_as_a_look_leaves_it():
     assert state.warnings == whole.state.warnings
     assert st.overview(app.store).states["exp-1"].rows is None  # an overview that nothing scored says so
 
+
+def test_a_report_on_everything_gets_the_engine_of_everything_that_the_application_has():
+    """With no experiment the describer is handed the application's `everything()`: none from the fake, and the engine
+    of an application that has one."""
+    from loopmath.app import INTERFACES, build
+    from loopmath.contracts import fakes, pipeline
+
+    def one_engine(app):
+        return marker
+
+    marker = object()
+    assert fakes.no_everything(None) is None
+    for use, want in (({}, None), ({"everything": one_engine}, marker)):
+        app, got = build({**dict.fromkeys(INTERFACES, "fake"), **use}), []
+        assert app.everything() is want
+
+        class Spy:
+            def describe(self, experiment, engine, state):
+                got.append((experiment, engine))
+                return {}
+
+        app._made["describer"] = Spy()
+        assert pipeline.describe_answer(app, None) == {}
+        assert got == [(None, want)]

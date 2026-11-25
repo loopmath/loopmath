@@ -192,6 +192,22 @@ def a_run(ident, arm, value=None, **more):
     return [row] if value is None else [row, a_score(f"s-{ident}", ident, criterion="accuracy", value=value)]
 
 
+def test_next_and_describe_show_the_same_dollars_left_while_runs_are_taken():
+    exp = an_experiment(budget={"runs": 40, "usd": 10.0})
+    engine = Full({"old": [0.5], "new": [0.6]}, {"old": [0.4], "new": [0.4]}, runs={"old": 3, "new": 3},
+                  priced={"old": 3, "new": 3}, price=0.2)
+    state = st.LoopState(exp.id, {"log": "sha256:" + "0" * 64, "prices": "0" * 64, "software": "1", "files": []})
+    state.spent.runs_usd = 2.0
+    state.decisions = [{"id": "d-1", "experiment": exp.id, "did": "take", "by": "a", "at": "2026-11-02T00:00:00+00:00",
+                        "runs": [{"id": "r-1", "arm": "new"}],
+                        "answer": {"numbers": {"planned_usd": {"new": 1.25}}, "price_usd": {"usd": 1.25}}}]
+    state.takes = st.Takes(held={("new", "t1", "t1#1"): ["r-1"]})
+    asked = answers.next_answer(exp, engine, state, action="wait", wait={"reason": "runs are out", "blocking": ["r-1"]})
+    told = answers.describe_answer(exp, engine, state, candidates=[], tasks=[], criteria=[], lost_where=[], parts=[])
+    assert asked["budget"] == told["budget"] == {"runs": 40, "usd": 10.0, "runs_left": 39, "usd_left": 6.75}
+    assert goals.left(exp, state) == {**asked["budget"], "usd_left": 8.0}, "`left` takes off only what was paid"
+
+
 def test_the_mean_of_a_criterion_is_over_the_runs_the_belief_uses():
     _, seen = looked(*a_run("good", "new", 0.8), *a_run("bad", "new", 0.0, status="failed"),
                      *a_run("off", "new", 0.0, task_id="t9"), *a_run("x-1", "stray", 0.2), *a_run("x-2", "stray", 0.4),
@@ -236,6 +252,10 @@ def test_the_text_of_describe_says_in_plain_words_what_is_no_fault():
     assert not [w for w in everything["warnings"] if "no experiment" in w["text"]]  # a count, and no warning
     assert "holds       2 runs that name no experiment; the belief of an experiment uses none of them" in \
         printing.render(everything).splitlines()
+    # A report on everything has no goal, so a candidate in it has no `sure` line: `sure unknown` read as a fault.
+    shown = {**everything, "candidates": [{**report["candidates"][1], "sure": None}]}
+    said = printing.render(shown).splitlines()
+    assert "candidate   new" in said and not [x for x in said if x.startswith("  sure")]
 
 
 def test_what_the_engine_has_to_say_is_the_same_in_next_and_in_describe():

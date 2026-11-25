@@ -242,6 +242,37 @@ def test_what_is_left_of_the_budget():
     assert nothing is None, "a price that cannot be planned does not end it"
 
 
+def test_what_an_answer_shows_as_left_takes_off_what_a_taken_run_was_planned_to_cost():
+    exp = an_experiment(budget={"runs": 10, "usd": 5})
+    engine = Hand({"old": EVEN, "new": UP + DOWN}, price=0.4)
+
+    def take(ident, runs, numbers=None, usd=None):
+        return {"id": ident, "did": "take", "runs": [{"id": run, "arm": arm} for run, arm in runs],
+                "answer": {"numbers": numbers or {}, "price_usd": {"usd": usd}}}
+
+    state = empty(exp, spent=1.0)
+    state.decisions = [take("d-1", [("r-1", "old"), ("r-2", "new")], {"planned_usd": {"old": 0.5, "new": 0.75}}),
+                       take("d-2", [("r-3", "old"), ("r-4", "new")], usd=1.0),  # says only what both cost together
+                       take("d-3", [("r-5", "new")]),  # says no price: as of now, 0.4
+                       take("d-4", [("r-6", "old")], usd=2.0),  # was overruled, so it holds nothing
+                       {"id": "d-5", "did": "adopt", "candidate": "new"}]
+    state.takes = st.Takes(held={("k", run, None): [run] for run in ("r-1", "r-2", "r-3", "r-4", "r-5")})
+    assert goals.left(exp, state)["usd_left"] == 4.0
+    assert goals.taken_usd(exp, engine, state) == pytest.approx(0.5 + 0.75 + 0.5 + 0.5 + 0.4)
+    assert goals.taken_usd(exp, None, state) == pytest.approx(0.5 + 0.75 + 0.5 + 0.5)
+    shown = goals.left_with_takes(exp, engine, state)
+    assert shown == {**goals.left(exp, state), "usd_left": pytest.approx(4.0 - 2.65)}
+    state.runs["r-2"] = object()  # the run is here: what it cost is among what was spent
+    assert goals.left_with_takes(exp, engine, state)["usd_left"] == pytest.approx(4.0 - 1.9)
+    state.spent.runs_usd = 4.5
+    assert goals.left_with_takes(exp, engine, state)["usd_left"] == 0.0, "never below nothing"
+    free = an_experiment(budget={"runs": 10})
+    assert goals.left_with_takes(free, engine, state) == goals.left(free, state)
+    assert goals.left(free, state)["usd_left"] is None
+    nothing_taken = empty(exp, spent=1.0)
+    assert goals.left_with_takes(exp, engine, nothing_taken) == goals.left(exp, nothing_taken)
+
+
 def test_a_verdict_comes_before_the_budget_and_before_an_ending():
     exp = an_experiment(budget={"runs": 10, "usd": 5})
     engine = Hand({"old": EVEN, "new": UP})

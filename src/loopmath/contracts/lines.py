@@ -20,8 +20,8 @@ from ..ocp import finite
 from . import LOG_SCHEMA, warnings
 from .canon import canonical, digest, sha256, short
 from .times import instant, order
-from .values import (MAX_DEPTH, MAX_ID, is_amount, is_name, is_number, is_sha256, loads, range_problem, too_deep,
-                     unknown)
+from .values import (MAX_DEPTH, MAX_ID, is_amount, is_name, is_number, is_sha256, loads, near, range_problem,
+                     too_deep, unknown)
 
 Line = dict[str, Any]
 Attached = Callable[[str], "bytes | None"]  # the bytes of an attached file by its sha256, or None
@@ -173,7 +173,8 @@ def _check_run(row: Line) -> list[str]:
 
 
 def chosen_problems(chosen: Any) -> list[str]:
-    """Why a value is not the `chosen` of a run: `{by, p, predicted}`."""
+    """Why a value is not the `chosen` of a run: `{by, p, predicted}`. A policy may add members of its own, which a
+    runner copies to the row with the others; `block`, the runs that were chosen together, is one."""
     if not isinstance(chosen, dict):
         return ["chosen: an object with by, p and predicted"]
     out = []
@@ -337,8 +338,8 @@ def candidate_problems(value: Any, where: str = "candidate") -> list[str]:
         out.append(f"{where}.cost_hint_usd: a number of dollars not below 0")
     if value.get("base"):
         out.append(f"{where}.base: a candidate that joins cannot be the base")
-    return out + [f"{where}: unknown member {m!r}" for m in
-                  unknown(value, ("name", "parts", "cost_hint_usd", "base"))]
+    known = ("name", "parts", "cost_hint_usd", "base")
+    return out + [f"{where}: unknown member {m!r}{near(m, known)}" for m in unknown(value, known)]
 
 
 def statement_problems(value: Any) -> list[str]:

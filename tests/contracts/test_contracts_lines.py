@@ -545,3 +545,16 @@ def test_canonical_bytes_are_the_content():
     assert canonical({"b": 1, "a": [1.0, "é"]}) == '{"a":[1.0,"é"],"b":1}'
     log = mem(None, a_row("r-1", note={"a": 1, "b": 2}))
     assert log.append([json.loads(json.dumps(a_row("r-1", note={"b": 2, "a": 1})))]).count("unchanged") == 1
+
+
+def test_the_chosen_of_a_run_may_hold_more_than_the_contract_names():
+    """A policy may add members of its own to `chosen`, and a row that copies them is a good line."""
+    block = {"arms": ["old", "new"], "pairs": ["t1#1"], "look": 1}
+    assert lines.chosen_problems({"by": "plan", "p": None, "predicted": 0.5, "block": block}) == []
+    assert lines.check_line(a_row("r-1", experiment="exp-1", arm="old", chosen={"by": "plan", "block": block})) == []
+
+
+def test_an_unknown_member_of_a_candidate_that_joins_is_named_with_the_word_that_was_meant():
+    said = lines.candidate_problems({"name": "x", "prats": {}, "zz": 1})
+    assert said == ["candidate: unknown member 'prats' (did you mean 'parts'?)", "candidate: unknown member 'zz'"]
+    assert lines.candidate_problems({"name": "x", "parts": {"a": "b"}, "cost_hint_usd": 0.5}) == []

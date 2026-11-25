@@ -174,6 +174,7 @@ def describe_answer(app: Any, experiment: str | None, options: Mapping[str, Any]
         table = refresh(app)
         as_of = dict(app.store.as_of)
         seen = look_at_all(app, table)
+        engine = app.everything()  # it reads the store itself; one of another state is caught just below
         if seen.as_of == as_of == app.store.as_of and all(state.as_of == as_of for state in seen.states.values()):
-            return app.describer.describe(None, None, seen)
+            return app.describer.describe(None, engine, seen)
     raise Moved

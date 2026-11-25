@@ -21,7 +21,7 @@ AT = "2026-11-20T00:00:00+00:00"
 class Imported:
     """A `PriorSource` that gives the runs of the shared priors whose lines hold, each with its source."""
 
-    def __init__(self, log):
+    def __init__(self, log, home=None):  # the application gives a prior source the log and the root folder
         self.log = log
 
     def statements(self, experiment):

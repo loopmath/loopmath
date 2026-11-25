@@ -115,8 +115,9 @@ def _describe(answer: Mapping[str, Any]) -> str:
             out.append("  parts     " + ", ".join(f"{k}={v}" for k, v in sorted(held["parts"].items())))
         sure = "the base, which the others are held against" if held.get("base") and held.get("sure") is None \
             else _num(held.get("sure"))
-        out += [f"  quality   {_range(held.get('quality'))}", f"  cost      {_range(held.get('cost_usd'), True)}",
-                f"  sure      {sure}"]
+        out += [f"  quality   {_range(held.get('quality'))}", f"  cost      {_range(held.get('cost_usd'), True)}"]
+        if answer["goal"] is not None:  # a report on everything has no goal, so nothing in it is sure or not
+            out.append(f"  sure      {sure}")
         if not held.get("listed", True) and held.get("not_asked_runs") is not None:
             out.append(f"  runs      {held['not_asked_runs']}, none of them asked for")  # a listed one: "rests on"
         if held.get("misfit") and held["misfit"] != NOT_CHECKED:

@@ -154,3 +154,39 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
 - Docstrings only: `plan_price` names a stated cost and the price of a model in its order; a row of a `Design` is 1
   or 0 for each column; the `sd` of a statement is in the units of its `value`, and a statement on a `part` or a
   cost against `versus` has no meaning yet.
+
+### Experiment full
+
+- `lines.candidate_problems` names the known member that an unknown one is close to, as the check of an experiment's
+  input does. (`test_an_unknown_member_of_a_candidate_that_joins_is_named_with_the_word_that_was_meant`)
+- Not done: an input member that states the spread of a part. A part has a known spread when it names a model or an
+  effort, or when a stated prior names it; that is the one door.
+- No change: `parts_nearly_together` stays a warning that the lane registers, and the order of `criteria` is the
+  order of `Experiment.criteria`.
+
+### Engine main
+
+- The application has one more interface, `everything`: `(app) -> Engine`, one engine of everything that the log
+  holds, made when it is asked for, or None. `App.everything()` asks for it. The fake is `fakes.no_everything`,
+  which gives none. `pipeline.describe_answer(app, None)` hands it to the describer in place of None, and makes the
+  answer again when the store moved meanwhile. The real one is `engines.main_fit.everything`.
+  (`test_a_report_on_everything_gets_the_engine_of_everything_that_the_application_has`)
+- `live_belief` has a real one: `engines.main_fit.live_belief`. The engine of one experiment stays the frontier's.
+- The text of a report on everything has no `sure` line under a candidate: the report has no goal, and `sure
+  unknown` read as a fault. The JSON is as it was. (`test_the_text_of_describe_says_in_plain_words_what_is_no_fault`)
+- Not done: no command asks for the full fit of everything (`everything(app, full=True)`). `self refit --full` makes
+  the full fit of each experiment's engine, as before.
+
+### Decide many
+
+- Docstring only: the `chosen` of a run may hold further members that a policy adds, such as `block`. The check of a
+  line took them already. (`test_the_chosen_of_a_run_may_hold_more_than_the_contract_names`)
+- `goals.left_with_takes(experiment, engine, state)` is new, and is the `budget` of every answer of `next` and of
+  `describe`: `goals.left`, less what the runs that a take holds and that are not here yet were planned to cost
+  (`goals.taken_usd`). A take keeps its answer, and with it `numbers.planned_usd`. It is the rule of the lane's
+  `decide/purse.py`, so `next` and `describe` show the same dollars left while runs are out. `goals.left` is as it
+  was, and `verdict` and `fits` read it: the planned dollars of a run that is still out do not end an experiment.
+  `experiment show` prints `goals.left`, so it shows the dollars with nothing taken off.
+  (`test_what_an_answer_shows_as_left_takes_off_what_a_taken_run_was_planned_to_cost`,
+  `test_next_and_describe_show_the_same_dollars_left_while_runs_are_taken`)
+- Not done, and an engine question: a covariance for the cost of a run.

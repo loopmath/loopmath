@@ -18,10 +18,11 @@ REAL: dict[str, Callable[..., Any]] = {}
 #   engine        it is itself the EngineFactory: (experiment, design, statements, prices) -> Engine
 #   prior_source  (log, home) -> PriorSource. `home` is the root folder, or None
 #   live_belief   (app) -> LiveBelief, made when it is asked for
+#   everything    (app) -> the Engine of everything that the log holds, made when it is asked for, or None
 #   plugins       () -> PluginHost
 #   the others    () -> the station
-INTERFACES = ("log", "store", "scorer", "designer", "engine", "live_belief", "policy", "describer", "generator",
-              "prior_source", "plugins")
+INTERFACES = ("log", "store", "scorer", "designer", "engine", "live_belief", "everything", "policy", "describer",
+              "generator", "prior_source", "plugins")
 
 
 class NotReal(ValueError):
@@ -68,6 +69,7 @@ def _fakes() -> dict[str, Callable[..., Any]]:
 
     return {"log": fakes.FakeLog, "store": fakes.FakeStore, "scorer": fakes.FakeScorer,
             "designer": fakes.FakeDesigner, "engine": fakes.FakeEngine, "live_belief": lambda app: fakes.FakeLiveBelief(),
+            "everything": fakes.no_everything,
             "policy": fakes.FakePolicy, "describer": fakes.FakeDescriber, "generator": fakes.FakeGenerator,
             "prior_source": fakes.FakePriorSource, "plugins": fakes.FakePluginHost}
 
@@ -154,6 +156,10 @@ class App:
         """A LiveBelief of what the log holds now."""
         return self.use["live_belief"](self)
 
+    def everything(self) -> Any:
+        """The Engine of everything that the log holds now, or None where the application has none."""
+        return self.use["everything"](self)
+
     def name_of(self, interface: str) -> str:
         """The name of the implementation of an interface, for the key of a cached answer. A class or a function of a
         module has one; what is made on the spot, such as a lambda, has a name that no other application shares."""
@@ -198,6 +204,7 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
 from .decide import Policy  # noqa: E402
 from .describe import FullDescriber  # noqa: E402
 from .engines.frontier import FrontierEngine  # noqa: E402
+from .engines.main_fit import everything, live_belief  # noqa: E402
 from .experiment import PartsDesigner  # noqa: E402
 from .generate import Edits  # noqa: E402
 from .log import FolderLog  # noqa: E402
@@ -211,3 +218,6 @@ REAL.update(designer=PartsDesigner, policy=Policy, describer=FullDescriber, scor
 # Stage 3 (plans/03-widen.md section 6.2). The generator of the application makes the base with one edit, for each
 # edit of a list; the commands `generate grid` and `generate screen` make their own.
 REAL.update(generator=Edits, plugins=load_plugins, prior_source=Priors)
+# The belief of everything that the log holds (plans/03-widen.md section 3.3): `describe` with no experiment reads
+# it, and a route reads the live belief. The engine of one experiment stays the frontier's.
+REAL.update(live_belief=live_belief, everything=everything)

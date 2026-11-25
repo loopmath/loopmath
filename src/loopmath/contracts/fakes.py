@@ -513,6 +513,12 @@ class FakePolicy:
             yield "held_back", st.open_blocks(experiment, state, experiment.held_back, 1, names)[:self.batch]
 
 
+def no_everything(app: Any) -> None:
+    """The fake of the application's `everything`: no engine of everything in the log. A report on everything is whole
+    without one."""
+    return None
+
+
 class FakeLiveBelief:
     """Counts: the share of accepted runs of a configuration, and their mean dollars. Runs are `{task, config, accepted,
     usd}`."""

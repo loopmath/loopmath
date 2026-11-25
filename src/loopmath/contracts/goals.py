@@ -15,6 +15,7 @@ import numpy as np
 from ..output import counted
 from .experiment import SURE, Experiment, Goal
 from .state import LoopState, block_name
+from .values import is_amount
 
 DRAWS = 8192
 SEED = 20251124
@@ -189,6 +190,41 @@ def left(experiment: Experiment, state: LoopState) -> dict[str, Any]:
     runs, usd = experiment.budget["runs"], experiment.budget.get("usd")
     return {"runs": runs, "usd": usd, "runs_left": max(0, runs - state.made()),
             "usd_left": None if usd is None else max(0.0, usd - state.spent.usd)}
+
+
+def taken_usd(experiment: Experiment, engine: Any, state: LoopState) -> float:
+    """What the runs that a take holds and that are not here yet were planned to cost when they were taken. A take
+    keeps its answer. Where that says what one run of each candidate was planned to cost (`numbers.planned_usd`), a
+    run costs that; else each run of the take has an equal share of the answer's price; else it is priced as of now,
+    when there is an engine to ask."""
+    held, out = state.takes.runs, []
+    for line in state.decisions:
+        if line["did"] != "take":
+            continue
+        answer = line.get("answer") or {}
+        each, usd = (answer.get("numbers") or {}).get("planned_usd"), (answer.get("price_usd") or {}).get("usd")
+        for run in line["runs"]:
+            if run["id"] not in held or run["id"] in state.runs:
+                continue
+            own = each.get(run["arm"]) if isinstance(each, dict) else None
+            if is_amount(own):
+                out.append(own)
+            elif is_amount(usd):
+                out.append(usd / len(line["runs"]))
+            elif engine is not None and run["arm"] in experiment.names:
+                out.append(price_of(engine, experiment, state, [run["arm"]]) or 0.0)
+    return math.fsum(out)
+
+
+def left_with_takes(experiment: Experiment, engine: Any, state: LoopState) -> dict[str, Any]:
+    """The budget and what is left of it, as an answer shows it: `left`, less what the runs that are taken and not
+    here yet were planned to cost. Such a run is going to be paid, so its planned dollars are spent until it is here
+    or its take is overruled. `runs_left` needs no such step: `left` counts a taken run among the runs that are made.
+    `verdict` and `fits` read `left`: the planned dollars of a run that is still out do not end an experiment."""
+    rest = left(experiment, state)
+    if rest["usd_left"] is not None:
+        rest["usd_left"] = max(0.0, rest["usd_left"] - taken_usd(experiment, engine, state))
+    return rest
 
 
 def price_of(engine: Any, experiment: Experiment, state: LoopState, names: Sequence[str]) -> float | None:

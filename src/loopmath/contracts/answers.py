@@ -139,7 +139,7 @@ def next_answer(experiment: Experiment, engine: Any, state: LoopState, *, action
         "action": action, "runs": [dict(r) for r in runs], "value": dict(value), "price_usd": price,
         "wait": dict(wait) if wait is not None else None, "stop": _stop(stop, experiment),
         "rests_on": rests_on(experiment, engine, state), "spent": spent_of(state),
-        "budget": goals.left(experiment, state),
+        "budget": goals.left_with_takes(experiment, engine, state),
         "warnings": warnings.unique([dict(w) for w in (*state.warnings, *engine_says(engine, experiment.names),
                                                        *warn)]),
         "numbers": dict(numbers or {})}
@@ -261,7 +261,8 @@ def describe_answer(experiment: Experiment | None, engine: Any, state: Any, *,
                        "candidate": d.get("candidate"), "by": d["by"], "at": d["at"],
                        "against": against(d), "overruled_by": gone.get(d["id"])} for d in state.decisions],
         "rests_on": rests_on(experiment, engine, state) if experiment is not None else rests_on_all(state),
-        "spent": spent_of(state), "budget": goals.left(experiment, state) if experiment is not None else None,
+        "spent": spent_of(state),
+        "budget": goals.left_with_takes(experiment, engine, state) if experiment is not None else None,
         "warnings": warnings.unique([dict(w) for w in (*state.warnings, *warn)]), "numbers": dict(numbers or {})}
     return seal(copy.deepcopy(answer))
 
