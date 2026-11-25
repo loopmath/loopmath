@@ -98,3 +98,11 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   run. Each used item is what one judge said of one run in one call, and carries `rubric` and `call`. Of two
   readings of one call the newer is used and the other is skipped as a repeat. A scorer averages the calls and
   takes two versions of a rubric for two judges. (`1b4bdd1`)
+
+### The report on everything
+
+- `pipeline.scored(app, experiment, table)` is the half of a look that reads, scores and designs one experiment,
+  with no belief; `pipeline.look_at` is that and the belief. `describe` with no experiment now hands the describer
+  an overview whose states come from it (`pipeline.look_at_all`): each state has its scored runs in `rows` and the
+  warnings of a look. Before, those states were not scored. It scores every experiment at each call, and the
+  answer is not kept. (`7aa3f95`)
