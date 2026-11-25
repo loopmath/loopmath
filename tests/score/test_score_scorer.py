@@ -12,6 +12,7 @@ from loopmath.contracts import state as st
 from loopmath.contracts.interfaces import ScoreInput
 from loopmath.flows import judges
 from loopmath.score import JudgeScorer
+from loopmath.score.scorer import ROUNDING
 from tests.flows.test_flow_judges import corpus, flow_folder
 
 EXPERIMENT = testing.an_experiment()
@@ -127,30 +128,50 @@ def test_below_the_range_is_cut_too():
     assert result.quality["r6"][0] == 0.0 and result.cut == ("r6",)
 
 
-@pytest.mark.parametrize("off", [0.0, 2.2204460492503131e-16, 1e-12, 1e-9, 1e-3])
-def test_every_run_that_is_cut_is_listed_however_little_is_cut(monkeypatch, off):
-    real = judges.fit_readings
+def moved_to(monkeypatch, real=judges.fit_readings, **values):
+    """The judge fit, with the estimates of some runs moved to the values given."""
 
     def moved(*given):
         fit = real(*given)
-        fit["runs"]["r0"]["unpooled"], fit["runs"]["r1"]["unpooled"] = 1.0 + off, -off
+        for ident, value in values.items():
+            fit["runs"][ident]["unpooled"] = value
         return fit
 
     monkeypatch.setattr(judges, "fit_readings", moved)
+
+
+@pytest.mark.parametrize("off", [0.0, 2.2204460492503131e-16, 1e-12, 1e-9, 1e-3])
+def test_every_run_that_is_cut_by_more_than_rounding_is_listed(monkeypatch, off):
+    moved_to(monkeypatch, r0=1.0 + off, r1=-off)
     result = score([run("r0"), run("r1")], [reading("r0", "j1", 1.0), reading("r1", "j1", 0.0)])
     assert (result.quality["r0"][0], result.quality["r1"][0]) == (1.0, 0.0)
-    assert result.cut == (("r0", "r1") if off else ()) and codes(result) == (["quality_cut"] if off else [])
+    cut = off > ROUNDING
+    assert result.cut == (("r0", "r1") if cut else ()) and codes(result) == (["quality_cut"] if cut else [])
 
 
-def test_a_quality_a_hair_below_the_range_is_listed_as_cut():
+def test_a_quality_one_float_step_past_the_range_is_not_called_cut(monkeypatch):
+    """Found at integration: the order of the runs moves the fit's last digit, so a judge that reads 1.0 gave a quality
+    of 1.0000000000000002 in some plays and a warning with it."""
+    readings = [reading("r0", "j1", 1.0), reading("r1", "j1", 0.0)]
+    for high, low in ((1.0 + 1e-15, -1e-15), (1.0000000000000002, -5e-324)):
+        moved_to(monkeypatch, r0=high, r1=low)
+        result = score([run("r0"), run("r1")], readings)
+        assert (result.quality["r0"][0], result.quality["r1"][0]) == (1.0, 0.0)
+        assert result.cut == () and "quality_cut" not in codes(result)
+    moved_to(monkeypatch, r0=1.2, r1=-1e-15)
+    result = score([run("r0"), run("r1")], readings)
+    assert result.quality["r0"][0] == 1.0 and result.cut == ("r0",)
+    assert codes(result) == ["quality_cut"] and result.warnings[0]["count"] == 1
+
+
+def test_a_quality_a_hair_below_the_range_is_put_on_it_and_not_called_cut():
     runs = [run(f"r{i}") for i in range(7)]
     readings = [reading(f"r{i}", judge, value) for i in range(6) for judge, value in (("j1", 1e-9), ("j2", 0.0))]
     readings.append(reading("r6", "j1", 0.0))
     fitted, sd = carried(runs, readings)["r6"]
     assert -1e-9 < fitted < 0
     result = score(runs, readings)
-    assert result.quality["r6"] == (0.0, sd) and "r6" in result.cut and codes(result) == ["quality_cut"]
-    assert result.warnings[0]["count"] == len(result.cut)
+    assert result.quality["r6"] == (0.0, sd) and result.cut == () and codes(result) == []
 
 
 # The fallback.

@@ -30,6 +30,7 @@ warnings.register(
 
 NOISE_UNKNOWN = ("it cannot be told from the spread between runs, since no run was read by two judges; a second judge "
                  "on some of the runs would tell them apart")
+ROUNDING = 1e-9  # a quality this close past 0 or 1 is put on the range and not called cut: the fit's last digits move
 
 Reading = Mapping[str, Any]
 
@@ -55,7 +56,7 @@ class JudgeScorer:
                 stated = {r["run"]: r["sd"] for r in readings if r["sd"] is not None}
                 found = {run: (value, stated.get(run, sd)) for run, (value, sd) in found.items()}
         kept = {run: min(1.0, max(0.0, value)) for run, (value, _) in found.items()}
-        cut = tuple(run for run, (value, _) in sorted(found.items()) if kept[run] != value)
+        cut = tuple(run for run, (value, _) in sorted(found.items()) if not -ROUNDING <= value <= 1.0 + ROUNDING)
         if cut:
             said.append(warnings.make("quality_cut", count=len(cut)))
         return ScoreResult(
