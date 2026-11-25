@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pytest
+import stage_done
 
 from loopmath import app as application
 from loopmath.kit.thin.customer import Customer
@@ -24,6 +25,14 @@ from loopmath.kit.thin.frame import frame
 from loopmath.kit.thin.guard import watch
 from loopmath.kit.thin.matrix import Scenario
 from loopmath.kit.thin.seam import Seam, build, owed
+
+
+def pytest_configure(config):
+    stage_done.register(config)
+
+
+def pytest_collection_modifyitems(items):
+    stage_done.expect_failures(items)  # a test that joins lanes of a later stage waits for them (`tests/stage_done.py`)
 
 
 def mixes() -> dict[str, dict[str, str]]:
