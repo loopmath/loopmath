@@ -47,8 +47,9 @@ def test_a_warning_is_printed_with_its_hint(shell):
     assert [w["code"] for w in shell.json(*args)["warnings"]] == ["edit_not_screened"]
     assert "warning     model=m2 is left out of the screen" in shell(*args)
     assert "  hint      Try it in another screen" in shell(*args)
-    assert "warning     grid: 1 candidates" not in shell("generate", "grid", *PARTS)
-    assert "Ask for more with --count." in shell("generate", "grid", *PARTS, "--count", 1)
+    assert "warning" not in shell("generate", "grid", *PARTS)
+    text = shell("generate", "grid", *PARTS, "--count", 1)
+    assert "warning     grid gives 1 of the candidates, and there are more\n  hint      Ask for more with" in text
 
 
 def test_nothing_new(shell):

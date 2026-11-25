@@ -13,9 +13,9 @@ from ..contracts.values import MAX_ID, is_name, same_json
 
 MOST = 200  # the most candidates a generator gives when no count is stated
 
-warnings.register("generate_cut", "{how}: {given} candidates are given, and there are more",
+warnings.register("generate_cut", "{how} gives {given} of the candidates, and there are more",
                   "Ask for more with --count.")
-warnings.register("generate_no_base", "{how}: {experiment} has no base, so there is nothing to change one part of",
+warnings.register("generate_no_base", "{how} changes parts of the base, and {experiment} has none",
                   "Mark a candidate as the base in a new experiment, or use `generate grid`.")
 
 
