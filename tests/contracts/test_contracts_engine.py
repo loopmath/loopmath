@@ -173,7 +173,7 @@ def test_effects_are_contrasts_of_the_listed_candidates():
 
 
 class TestHelper(testing.EngineThinContract):
-    """The thin part alone, as a lane of stage 2 runs it."""
+    """The thin part alone, as a station that has not built the full part runs it."""
 
     def make(self, experiment, design, statements=(), prices=None):
         return fakes.FakeEngine(experiment, design, statements, prices)

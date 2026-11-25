@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-# How to make the real one of each interface. The integrator adds a line here when a station is merged.
+# How to make the real one of each interface. A line is added here when a station is merged.
 REAL: dict[str, Callable[..., Any]] = {}
 
 # What a factory of each interface is called with.
