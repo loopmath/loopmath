@@ -1,8 +1,9 @@
 """The import rule of `loopmath.eval`.
 
-`loopmath.eval` imports nothing from `store`, `belief`, `flows`, `compare`, `recommend` or `gate`. Only
-`adapters/ocp.py` may import `loopmath.ocp` and `loopmath.harness_runs`. Only `engine_pymc.py` may import
-`pymc`. The first test reads every source file; the last one imports the package and looks at what loaded.
+`loopmath.eval` imports nothing from `store`, `belief`, `flows`, `compare`, `recommend` or `gate`, and nothing
+from the new packages: the contracts, the stations, the commands, `app` and the kit. Only `adapters/ocp.py` may
+import `loopmath.ocp` and `loopmath.harness_runs`. Only `engine_pymc.py` may import `pymc`. The first test reads
+every source file; the last one imports the package and looks at what loaded.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "src" / "loopmath" / "eval"
-FORBIDDEN = ("store", "belief", "flows", "compare", "recommend", "gate")
+NEW = ("contracts", "app", "cmd", "kit", "log", "logstore", "experiment", "score", "engines", "decide", "describe",
+       "prior", "generate", "route", "ui", "selfcmd", "plugin", "errors")
+FORBIDDEN = ("store", "belief", "flows", "compare", "recommend", "gate", *NEW)
 ADAPTER_ONLY = ("ocp", "harness_runs")
 ADAPTER = "adapters/ocp.py"
 ENGINE = "engine_pymc.py"
@@ -101,6 +104,27 @@ def test_the_check_fails_on_a_forbidden_package(tmp_path):
         "value.py:1: loopmath.compare (loopmath.eval imports nothing from loopmath.compare)",
         "value.py:1: loopmath.compare.value (loopmath.eval imports nothing from loopmath.compare)",
     ]
+
+
+def test_the_check_fails_on_a_new_package(tmp_path):
+    root = _tree(tmp_path, {
+        "fit.py": "from ..contracts import readings\nfrom . import contracts\nfrom .contracts import SCHEMA_RUNS\n",
+        "adapters/log.py": "from ... import log\nfrom .. import contracts\nfrom . import log as adapter\n",
+        "labels.py": "def run(args):\n    from loopmath.score.study import tables\n",
+    })
+    assert violations(root) == [
+        "adapters/log.py:1: loopmath.log (loopmath.eval imports nothing from loopmath.log)",
+        "fit.py:1: loopmath.contracts (loopmath.eval imports nothing from loopmath.contracts)",
+        "fit.py:1: loopmath.contracts.readings (loopmath.eval imports nothing from loopmath.contracts)",
+        "labels.py:2: loopmath.score.study (loopmath.eval imports nothing from loopmath.score)",
+        "labels.py:2: loopmath.score.study.tables (loopmath.eval imports nothing from loopmath.score)",
+    ]
+
+
+def test_the_new_packages_are_those_of_the_import_test_of_the_contracts():
+    tree = ast.parse((ROOT / "tests" / "contracts" / "test_contracts_imports.py").read_text(encoding="utf-8"))
+    named = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    assert set(ast.literal_eval(named["STATIONS"])) <= set(NEW)
 
 
 def test_the_check_fails_when_another_module_reads_ocp_or_imports_pymc(tmp_path):
