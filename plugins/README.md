@@ -8,6 +8,8 @@ loopmath self plugins list            which plugins are installed, what each add
 loopmath self plugins add harness     print the command that installs one; loopmath installs nothing itself
 ```
 
+A plugin runs inside loopmath, with all that you may do. Install only what you trust.
+
 ## loopmath's own
 
 | Name | Package | For |
@@ -17,7 +19,8 @@ loopmath self plugins add harness     print the command that installs one; loopm
 | `ocp-old` | `loopmath-ocp-old` | read OCP 0.1 and 0.2 |
 | `research` | `loopmath-research` | the older fits, and the tools that build the shipped priors |
 
-The table in the code is `loopmath.plugin.KNOWN`.
+None of them is published yet. Until one is, `self plugins add` says so and prints no command. The table in the code,
+with a mark for what is published, is `loopmath.plugin.KNOWN`.
 
 ## How to write one
 
@@ -46,8 +49,9 @@ def join(host):
 | `host.add_generator(name, factory)` | a way to propose candidates. `factory()` gives a `Generator`, see `loopmath.contracts.interfaces` |
 | `host.add_adapter(name, factory)` | a reader of another tool's logs. loopmath keeps it and calls none, so what it can do is yours to say |
 
-A name starts with a lower case letter; lower case letters, digits and single hyphens follow. A name that is taken
-raises `ValueError`.
+A name starts with a lower case letter; lower case letters, digits and single hyphens follow. A name that you gave
+already raises `ValueError`. The host is your plugin's own and does not show what others added. What you added is taken
+when your function ends without an error.
 
 **3. Write the command.** `add` gets the command's own `argparse` parser and gives the function to run. The first line
 of its docstring is the help. `--json`, `--home` and `--log` are there already; do not add them.
@@ -71,6 +75,9 @@ def run_count(args, app):
 
 The function to run gets the options and the application, and gives an exit code. `emit` prints the text, or with
 `--json` the object, and gives 0. `raise loopmath.cmd.common.Stop(message)` ends the command with an error and exit 1.
+
+`join` and `add` are each called once in a process, and what they print goes to standard error. What your command prints
+when it runs goes where it says.
 
 **Import inside the function that runs.** Every command of loopmath loads every plugin, so a slow import slows them all.
 
