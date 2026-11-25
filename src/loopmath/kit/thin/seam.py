@@ -64,6 +64,14 @@ class Seam:
     _colds: int = 0
     _can_forget: bool | None = None
 
+    @property
+    def fake(self) -> frozenset[str]:
+        """The stations of this application that are fakes, of those that have a real one."""
+        from loopmath import app as apps
+
+        use = getattr(self.app, "use", None) or {}
+        return frozenset(name for name, real in apps.REAL.items() if use.get(name) is not real)
+
     def cmd(self, *argv: str, as_json: bool = True, keep: bool = True) -> Step:
         """Run one public command in process and return what it printed. `keep=False` is for a question the
         kit asks for its own checks; it is not part of what the customer did."""
@@ -85,7 +93,7 @@ class Seam:
         step = Step(tuple(argv), int(code or 0), out.getvalue(), err.getvalue(),
                     _parse(out.getvalue()) if as_json else None)
         if step.unbuilt:  # not something the customer did, and what hangs on it cannot be checked
-            self.unbuilt.add(" ".join(a for a in argv[:2] if not a.startswith("-") and "/" not in a))
+            self.unbuilt.add(command_name(argv))
         elif keep:
             self.steps.append(step)
         return step
@@ -310,13 +318,23 @@ class Unwired(Exception):
 
 # A command that comes with a lane of the thin path may be missing until that lane's module is the real one.
 COMES_WITH = {"record check": "log", "record repair": "log", "self rebuild": "store", "score show": "scorer"}
+NAMED_BY_FLAG = ("--take", "--check")  # `next --take` is a command of its own, and comes with a lane of its own
+
+
+def command_name(argv: Sequence[str]) -> str:
+    """The name of a command, as the kit lists one that is not built: `record check`, `next --take`."""
+    words = [a for a in argv[:2] if not a.startswith("-") and "/" not in a]
+    flags = [a for a in argv if a in NAMED_BY_FLAG]
+    return " ".join(words[:1] + flags if flags else words)
 
 
 def owed() -> set[str]:
     """The commands that may still be missing: those whose lane is not merged yet."""
     from loopmath import app
 
-    return {command for command, interface in COMES_WITH.items() if interface not in app.REAL}
+    from . import later
+
+    return {command for command, interface in COMES_WITH.items() if interface not in app.REAL} | later.owed()
 
 
 def build(use: dict[str, Any], scratch: Path) -> Any:

@@ -1,4 +1,5 @@
-"""Play scenarios of the thin tier and say what did not hold (plans/02-thin-path.md section 6.3).
+"""Play scenarios of the kit and say what did not hold (plans/02-thin-path.md section 6.3, plans/03-widen.md
+section 6.4).
 
 `play` plays one scenario once. `run` plays it straight and then again with the customer killed and started
 again, and compares the two ends. `run_tier` does that for many scenarios and works out the rates over seeds.
@@ -12,7 +13,7 @@ from typing import Any, Callable
 
 from loopmath.contracts.builders import generator
 
-from . import checks
+from . import checks, events, later
 from .customer import MAX_LAPS, Customer, Killed
 from .faults import FAULTS, Injected
 from .frame import Frame, frame
@@ -52,6 +53,7 @@ class Played:
     first_lap_rows: int = 0
     commands: int = 0
     unbuilt: set[str] = field(default_factory=set)  # commands that are not there yet; what hangs on them was not checked
+    waits: tuple[str, ...] = ()  # the lanes of stage 3 it waits for (`later.py`); until then its problems fail no tier
 
     @property
     def verdict(self) -> str | None:
@@ -71,11 +73,12 @@ def play(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kill_after: in
     the made up runner (`runner.py`)."""
     scratch = Path(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
-    played = Played(scenario, frame(scenario))
+    played = Played(scenario, frame(scenario), waits=later.waits(scenario))
     seam = None
     with watch(scratch) as seen:
         try:
             seam = Seam(make_app(scratch), scratch, main)
+            played.waits = later.waits(scenario, fake=seam.fake)
             _play(played, seam, kill_after, deep, runner)
         except Unwired as why:
             played.skipped = str(why)
@@ -111,8 +114,10 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
         if deep and (answers % deep == 1 % deep or (step.data or {}).get("action") == "stop"):
             note(checks.after_answer(customer, step, added, strays))
 
+    team = events.start(scenario)  # what the team knows, whichever of its processes is alive
+
     def born(dies_after: int | None) -> Customer:
-        return Customer(seam, fr, kill_after_rows=dies_after, on_answer=look, runner=makes_runs)
+        return Customer(seam, fr, kill_after_rows=dies_after, on_answer=look, runner=makes_runs, team=team)
 
     customer = born(kill_after)
     define = customer.define()
@@ -121,6 +126,8 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
         played.commands = len(seam.steps)
         return
     did: Injected | None = None
+    happened = [(name, event, event.do(customer)) for name, event in events.of(scenario, "before")]
+    in_the_middle = events.of(scenario, "middle")
     for _ in range(MAX_LAPS):
         try:
             step = customer.lap()
@@ -131,6 +138,9 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
             continue
         if not played.first_lap_rows:
             played.first_lap_rows = sum(e["recorded"] for e in customer.entries())
+        if in_the_middle and played.first_lap_rows:
+            happened += [(name, event, event.do(customer)) for name, event in in_the_middle]
+            in_the_middle = []
         if fault is not None and did is None and played.first_lap_rows:
             did = fault.inject(customer)
             added, strays = fault.adds, fault.adds + fault.strangers
@@ -143,8 +153,11 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
     else:
         note(checks.at_end(customer, played.final))
         stop = played.final.data["stop"]
-        if fr.trap and stop.get("candidate") == fr.trap and stop.get("verdict") in WON:
-            note([("end of scenario", f"{fr.trap} breaks the cost cap and got the verdict {stop['verdict']}")])
+        if stop.get("candidate") in fr.traps and stop.get("verdict") in WON:
+            note([("end of scenario",
+                   f"{stop['candidate']} breaks the cost cap and got the verdict {stop['verdict']}")])
+        for name, event, done in happened:
+            note([(f"event {name}", text) for text in event.expect(customer, done, played.final)])
         if did is not None:
             note([(f"fault {scenario.fault}", text) for text in fault.expect(customer, did, played.final)])
         note(_after_the_act(customer, played.final))
@@ -213,7 +226,16 @@ class Report:
     @property
     def problems(self) -> list[Problem]:
         told = [Problem(name, "story", 0, text) for name, texts in self.stories.items() for text in texts]
-        return [p for one in self.played for p in one.problems] + told
+        return [p for one in self.played if not one.waits for p in one.problems] + told
+
+    @property
+    def waiting(self) -> dict[str, list[Played]]:
+        """By the lanes of stage 3 they wait for, the scenarios whose problems are not counted yet."""
+        out: dict[str, list[Played]] = {}
+        for one in self.played:
+            if one.waits:
+                out.setdefault(", ".join(one.waits), []).append(one)
+        return out
 
     @property
     def skipped(self) -> dict[str, str]:
@@ -243,6 +265,9 @@ class Report:
                 "rate_problems": self.rate_problems, "rates": self.rates, "rates_compared": self.compared,
                 "not_built": self.unbuilt,
                 "overdue": self.overdue,
+                "waiting": {lanes: {"scenarios": len(found),
+                                    "problems": [str(p) for one in found for p in one.problems]}
+                            for lanes, found in self.waiting.items()},
                 "verdicts": {one.scenario.name: one.verdict for one in self.played if not one.skipped}}
 
     def text(self) -> str:
@@ -258,6 +283,10 @@ class Report:
         for reason in self.skipped.values():
             why[reason] = why.get(reason, 0) + 1
         lines += [f"  [skipped] {n} scenarios could not be played: {reason}" for reason, n in why.items()]
+        for lanes, found in self.waiting.items():
+            lines.append(f"  [waits for {lanes}] {len(found)} scenarios, not counted: "
+                         f"{sum(len(one.problems) for one in found)} problems in "
+                         f"{sum(bool(one.problems) for one in found)} of them")
         if self.overdue:
             lines.append(f"  [commands] not built, and their module is merged: {', '.join(self.overdue)}")
         if self.unbuilt:
@@ -295,7 +324,7 @@ def rates(played: list[Played], compare: bool = False) -> tuple[dict[str, dict[s
     groups: dict[str, list[Played]] = {}
     for one in played:
         expects = one.frame.expects
-        if one.final is None or one.skipped or not expects["decidable"]:
+        if one.final is None or one.skipped or one.waits or not expects["decidable"]:
             continue
         name = "clear gain" if "at_least" in expects else "clear loss" if "at_most" in expects else f"side {expects['side']:+.2f}"
         groups.setdefault(name, []).append(one)

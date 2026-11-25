@@ -390,6 +390,21 @@ def _prices_hold(c: Customer, did: Injected, final: Step) -> list[str]:
     return out
 
 
+# The store is deleted in the middle
+
+def _store_gone(c: Customer) -> Injected:
+    """Somebody deletes the store while the loop runs. Nothing is lost: the next command builds it from the log."""
+    before = c.ask(keep=False)
+    could = c.seam.can_forget() and c.seam.forget_store()
+    return _wrap(c, [], [], before, could=could)
+
+
+def _store_gone_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    if not did.seen["could"]:
+        return []  # this store cannot be deleted from outside; the command for it is listed as not built
+    return [] if did.after.out == did.before.out else ["after the store was deleted, `next` printed other bytes"]
+
+
 def _nothing(c: Customer, did: Injected, final: Step) -> list[str]:
     return []
 
@@ -409,4 +424,5 @@ FAULTS: dict[str, Fault] = {
     "new_price_table": Fault(_prices, _prices_hold),
     "retry_of_good_run": Fault(_good_retry, _good_retry_holds, adds=1),
     "same_id_two_files": Fault(_two_files, _two_files_hold, own_file=True),
+    "store_deleted": Fault(_store_gone, _store_gone_holds),
 }

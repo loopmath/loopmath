@@ -1,7 +1,10 @@
-"""The scenarios of the thin tier, made from axes (plans/02-thin-path.md section 6.3).
+"""The scenarios of the kit, made from axes (plans/02-thin-path.md section 6.3, plans/03-widen.md section 6.4).
 
 A scenario is one value on each axis and a seed. The quick tier is the base scenario and every single change from
 it. The full tier holds every pair of values at least once, each on several seeds.
+
+`THIN` holds the axes and the values of stage 2. Everything else came with stage 3; `later.py` says which of it
+waits for a lane that is not merged yet.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from dataclasses import dataclass, fields, replace
 from itertools import combinations
 from typing import Iterator
 
-AXES: dict[str, tuple[str, ...]] = {
+THIN: dict[str, tuple[str, ...]] = {
     "truth": ("gain_0.30", "gain_0.10", "no_gain", "loss_0.10"),
     "goal": ("quality", "cost_cap", "margin", "per_accepted"),
     "candidates": ("2", "4", "2_no_base", "4_no_base"),
@@ -22,6 +25,18 @@ AXES: dict[str, tuple[str, ...]] = {
               "score_no_scale", "score_unknown_run", "score_wrong_scale", "adapter_twice", "new_price_table",
               "retry_of_good_run", "acts_against", "same_id_two_files"),
 }
+# The order of the axes is the order in a scenario's name. The first value of an axis is its base.
+AXES: dict[str, tuple[str, ...]] = {
+    "truth": THIN["truth"],
+    "goal": THIN["goal"],
+    "candidates": THIN["candidates"] + ("30", "shared_parts", "identical_parts", "overlapping_parts", "joins_late"),
+    "tasks": ("all", "held_back"),
+    "dollars": THIN["dollars"] + ("free", "model_priced"),
+    "scores": THIN["scores"] + ("repeats", "person", "weighted_criteria", "rubric_change", "judge_study"),
+    "machines": THIN["machines"] + ("two_take", "two_logs"),
+    "before": ("nothing", "stated_prior", "earlier_scores", "old_data"),
+    "fault": THIN["fault"] + ("plugin_fails", "store_deleted"),
+}
 
 
 @dataclass(frozen=True)
@@ -31,9 +46,11 @@ class Scenario:
     truth: str = AXES["truth"][0]
     goal: str = AXES["goal"][0]
     candidates: str = AXES["candidates"][0]
+    tasks: str = AXES["tasks"][0]
     dollars: str = AXES["dollars"][0]
     scores: str = AXES["scores"][0]
     machines: str = AXES["machines"][0]
+    before: str = AXES["before"][0]
     fault: str = AXES["fault"][0]
     seed: int = 1
 
@@ -45,9 +62,14 @@ class Scenario:
     @property
     def name(self) -> str:
         """What differs from the base, and the seed: `base.s1`, `goal=margin+fault=failed_run.s2`."""
-        changed = [f"{f.name}={getattr(self, f.name)}" for f in fields(self)
-                   if f.name != "seed" and getattr(self, f.name) != f.default]
+        changed = [f"{axis}={value}" for axis, value in self.changed]
         return ("+".join(changed) or "base") + f".s{self.seed}"
+
+    @property
+    def changed(self) -> list[tuple[str, str]]:
+        """The axes on which the scenario is not the base, each with its value."""
+        return [(f.name, getattr(self, f.name)) for f in fields(self)
+                if f.name != "seed" and getattr(self, f.name) != f.default]
 
 
 def quick(seed: int = 1) -> list[Scenario]:

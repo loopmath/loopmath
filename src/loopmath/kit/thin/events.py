@@ -1,0 +1,210 @@
+"""What a customer does on purpose in a scenario, beside the plain loop (plans/03-widen.md section 6.4): it states a
+prior, lets a candidate join, starts a judge study on its own runs, takes a new version of its rubric, or gets a new
+price table.
+
+An event of `before` is done when the experiment is defined, before the first lap. An event of `middle` is done after
+the first lap that recorded runs, before the scenario's fault. `do` goes through the doors a customer has. `expect`
+says what must be true at the end; it returns plain sentences, one for each thing that is not.
+
+Where a lane of stage 3 brings a command for an event, the event tries the command first. While the command is not
+built, the line goes to `record add`, which is the same line by another door.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from loopmath.contracts import LOG_SCHEMA
+from loopmath.contracts.builders import at_minute
+
+from .customer import Customer, failed
+from .faults import Injected, _same_answer, _wrap
+from .frame import PRICE_MOVE, PRIOR_SD, RUBRICS
+from .matrix import Scenario
+from .seam import Step, candidate, rests_on
+
+MOVED = 0.02  # how far a candidate's quality may move when another one joins with no run
+
+STUDY = "study-1"
+
+
+@dataclass(frozen=True)
+class Event:
+    when: str  # `before` or `middle`
+    do: Callable[[Customer], Injected]
+    expect: Callable[[Customer, Injected, Step], list[str]]
+
+
+def _line(c: Customer, event: str, ident: str, **more: Any) -> dict[str, Any]:
+    """An experiment line the customer writes some time into the experiment."""
+    return {"schema": LOG_SCHEMA, "kind": "experiment", "event": event, "id": ident, "experiment": c.experiment,
+            "at": at_minute(c.frame.plan.start, 3 * len(c.entries()) + 2), **more}
+
+
+def _own_runs(step: Step, c: Customer) -> dict[str, int]:
+    return {name: int(rests_on(step.data, name).get("own_runs") or 0) for name in c.frame.names}
+
+
+def _described(c: Customer) -> Step:
+    return c.seam.cmd("describe", "--experiment", c.experiment, keep=False)
+
+
+# A stated prior
+
+def _state_prior(c: Customer) -> Injected:
+    """The customer says how much better the planted candidate is than the first one, and is right and very sure.
+    `prior state` takes the value on the scale of the score. A line holds it on the scale of the belief, 0 to 1,
+    which is the scale `describe` shows a quality on."""
+    before, fr, was = c.ask(keep=False), c.frame, _described(c)
+    versus = fr.names[0]
+    gain = round(fr.truth.arms[fr.winner].quality - fr.truth.arms[versus].quality, 4)
+    low, high = fr.plan.range or (0.0, 1.0)
+    step = c.seam.cmd("prior", "state", "--experiment", c.experiment, "--about", "quality", "--candidate", fr.winner,
+                      "--versus", versus, "--value", repr(gain * (high - low)), "--sd", repr(PRIOR_SD * (high - low)))
+    if step.unbuilt:
+        said = {"about": "quality", "candidate": fr.winner, "versus": versus, "value": gain, "sd": PRIOR_SD}
+        step = c.seam.add([_line(c, "prior", "prior-1", statement=said)], "prior.jsonl")
+    return _wrap(c, [step], [], before, was=was, now=_described(c), gain=gain, versus=versus)
+
+
+def _ahead(step: Step, name: str, versus: str) -> float | None:
+    """How far `describe` puts one candidate ahead of another."""
+    one, other = (candidate(step.data, n)["quality"] for n in (name, versus))
+    return None if one is None or other is None else one - other
+
+
+def _prior_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    out = [f"stating a prior exited {step.code}: {step.said}" for step in did.steps if step.code != 0]
+    stated = [json.loads(text) for text in c.seam.lines("experiment")]
+    if not any(line.get("event") == "prior" and (line.get("statement") or {}).get("candidate") == c.frame.winner
+               for line in stated):
+        out.append("the stated prior is not in the log")
+    was, now, gain, versus = (did.seen[k] for k in ("was", "now", "gain", "versus"))
+    if was.code == 0 and now.code == 0 and abs(gain) >= 0.05:
+        old, new = _ahead(was, c.frame.winner, versus), _ahead(now, c.frame.winner, versus)
+        if old is not None and new is not None and abs(new - gain) > abs(gain) / 2:
+            out.append(f"the customer said that {c.frame.winner} is {gain:+.2f} against {versus}, give or take "
+                       f"{PRIOR_SD}, before any run. `describe` put it {old:+.3f} ahead before that, and {new:+.3f} "
+                       f"after")
+    if did.after.data.get("action") == "stop":
+        out.append(f"a stated prior and no run: `next` stops with {did.after.data['stop'].get('verdict')}")
+    if _own_runs(did.after, c) != _own_runs(did.before, c):
+        out.append(f"a stated prior changed the runs the answer rests on: {_own_runs(did.before, c)} before, "
+                   f"{_own_runs(did.after, c)} after")
+    if did.after.data.get("spent") != did.before.data.get("spent"):
+        out.append("a stated prior changed what was spent")
+    return out
+
+
+# A candidate that joins
+
+def _join(c: Customer) -> Injected:
+    before, name, was = c.ask(keep=False), c.frame.late, _described(c)
+    held = {"name": name, "parts": dict(c.frame.truth.arms[name].parts)}
+    step = c.seam.add([_line(c, "candidate", f"join-{len(c.frame.names)}", candidate=held)], "candidate.jsonl")
+    c.team["joined"] = True
+    return _wrap(c, [step], [], before, was=was, now=_described(c))
+
+
+def _join_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    name, was, now = c.frame.late, did.seen["was"], did.seen["now"]
+    out = [f"`record add` of a candidate that joins exited {step.code}: {step.said}" for step in did.steps if step.code]
+    if now.code != 0 or was.code != 0:
+        return out
+    if name not in [held.get("name") for held in now.data.get("candidates") or [] if held.get("listed", True)]:
+        out.append(f"{name} joined, and `describe` does not list it")
+    for other in c.frame.names:
+        old, new = candidate(was.data, other)["quality"], candidate(now.data, other)["quality"]
+        if other != name and old is not None and (new is None or abs(new - old) > MOVED):
+            out.append(f"{name} joined with no run, and the quality of {other} went from {old:.3f} to {new}")
+    if final.data["stop"]["verdict"] != "undecided" and not rests_on(final.data, name).get("own_runs"):
+        out.append(f"{name} joined after the first lap, and the experiment was decided before it got a run")
+    return out
+
+
+# A judge study on the experiment's own runs
+
+def _study(c: Customer) -> Injected:
+    """One more reading of every run that has a score, far from the first one and marked as a study's."""
+    before = c.ask(keep=False)
+    lines = [{**c.reading(entry, call=5, value=0.0), "study": STUDY} for entry in c.entries()
+             if entry["scored"] and entry["now"] and not failed(entry)]
+    step = c.seam.cmd("score", "add", c.seam.file("study.jsonl", lines))
+    return _wrap(c, [step], [line["id"] for line in lines], before)
+
+
+def _study_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    out = [f"`score add` of a study's readings exited {step.code}: {step.said}" for step in did.steps if step.code]
+    if not did.ids:
+        out.append("no run had a score when the study began")
+    return out + _same_answer(did.before, did.after, "a judge study on the experiment's own runs")
+
+
+# A new version of the rubric
+
+def _new_rubric(c: Customer) -> Injected:
+    before = c.ask(keep=False)
+    c.team["rubric"] = RUBRICS[1]
+    return _wrap(c, [], [], before)
+
+
+def _rubric_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    """The judge read with two versions of its rubric. That is said, in `next` and in `describe`."""
+    versions = {line.get("rubric") for entry in c.entries() if entry["scored"] for line in entry["now"]}
+    if not set(RUBRICS) <= versions:
+        return []  # the loop ended before a run was read with the new version
+    out = []
+    described = c.seam.cmd("describe", "--experiment", c.experiment, keep=False)
+    for what, step in (("next", final), ("describe", described)):
+        if step.code == 0 and not any("rubric" in json.dumps(w) for w in step.data.get("warnings") or []):
+            out.append(f"the judge read with two versions of its rubric, and `{what}` has no warning about it")
+    return out
+
+
+# A new price table, for candidates that are priced from their model
+
+def _move_prices(c: Customer) -> Injected:
+    before = c.ask(keep=False)
+    c.seam.raise_prices(PRICE_MOVE)
+    return _wrap(c, [], [], before)
+
+
+def _prices_moved(c: Customer, did: Injected, final: Step) -> list[str]:
+    was, now = did.before.data, did.after.data
+    out = []
+    if (was.get("as_of") or {}).get("prices") == (now.get("as_of") or {}).get("prices"):
+        out.append("a new price table did not change `as_of.prices`")
+    if not any("price" in json.dumps(w) for w in now.get("warnings") or []):
+        out.append("no warning that prices changed")
+    if was.get("action") == "run" and now.get("action") == "stop":
+        out.append(f"a new price table alone made `next` stop with {now['stop'].get('verdict')}")
+    old, new = ((step.get("price_usd") or {}).get("usd") for step in (was, now))
+    same_runs = [r["id"] for r in was.get("runs") or []] == [r["id"] for r in now.get("runs") or []]
+    if same_runs and old and new and not 0.9 * PRICE_MOVE < new / old < 1.1 * PRICE_MOVE:
+        out.append(f"every rate is {PRICE_MOVE} times as high, and the price of the same runs went from {old} to {new}")
+    return out
+
+
+EVENTS: dict[tuple[str, str], Event] = {
+    ("before", "stated_prior"): Event("before", _state_prior, _prior_holds),
+    ("candidates", "joins_late"): Event("middle", _join, _join_holds),
+    ("dollars", "model_priced"): Event("middle", _move_prices, _prices_moved),
+    ("scores", "judge_study"): Event("middle", _study, _study_holds),
+    ("scores", "rubric_change"): Event("middle", _new_rubric, _rubric_holds),
+}
+
+
+def of(scenario: Scenario, when: str) -> list[tuple[str, Event]]:
+    """The events of a scenario at one time, each with the value that brings it, in the order of the axes."""
+    return [(f"{axis}={value}", EVENTS[axis, value]) for axis, value in scenario.changed
+            if (axis, value) in EVENTS and EVENTS[axis, value].when == when]
+
+
+def start(scenario: Scenario) -> dict[str, Any]:
+    """What the team knows when the scenario starts."""
+    return {"rubric": RUBRICS[0]} if scenario.scores == "rubric_change" else {}
+
+
+__all__ = ["EVENTS", "Event", "of", "start"]

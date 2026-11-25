@@ -1,5 +1,5 @@
-"""What the thin tier checks in one scenario (plans/02-thin-path.md section 6.3): the checks after every step and
-the checks at the end. The rates over seeds are in `run.py`.
+"""What the kit checks in one scenario (plans/02-thin-path.md section 6.3, plans/03-widen.md section 6.4): the
+checks after every step and the checks at the end. The rates over seeds are in `run.py`.
 
 Every check returns plain sentences, one for each thing that does not hold. An empty list means it holds.
 """
@@ -17,7 +17,9 @@ from .seam import (DECIDED, KNOWN_EXITS, WON, Seam, Step, Unwired, candidate, co
 
 Named = list[tuple[str, str]]  # (the check's name, what does not hold)
 # The faults that leave no bad line in the log: `record check` finds nothing after them.
-CLEAN = ("none", "kill_restart", "same_line_twice", "adapter_twice", "failed_run", "new_price_table", "acts_against")
+CLEAN = ("none", "kill_restart", "same_line_twice", "adapter_twice", "failed_run", "new_price_table", "acts_against",
+         "plugin_fails", "store_deleted")
+POOLED, MERGED = "identical_parts", ("parts_merged", "parts_split_by_prior")  # the codes of the warnings
 __all__ = ["ADOPT_AT_LEAST", "ADOPT_AT_MOST", "Named"]
 
 
@@ -28,8 +30,8 @@ def _named(name: str, problems: Iterable[str]) -> Named:
 # After every answer of `next`, before the customer acts on it
 
 def after_answer(c: Customer, step: Step, injected: int = 0, strays: int = 0) -> Named:
-    """Checks 1, 2, 3, 5, 6, 7 and 8 on one answer. A fault added `strays` rows; `injected` of them are runs of
-    listed candidates."""
+    """Checks 1, 2, 3, 5, 6, 7 and 8 on one answer, and those that stage 3 added. A fault added `strays` rows;
+    `injected` of them are runs of listed candidates."""
     answer = step.data
     shape = shape_problems(answer)
     if step.code != 0:
@@ -43,6 +45,7 @@ def after_answer(c: Customer, step: Step, injected: int = 0, strays: int = 0) ->
     out += _named("run ids", run_ids(c.frame, answer))
     out += _named("missing cost", missing_cost(c, answer, strays) + price(c, answer, strays))
     out += _named("rests_on", rests(c, answer, injected))
+    out += _named("a verdict rests on runs", on_runs(c, answer))
     return out
 
 
@@ -51,9 +54,45 @@ def evidence(c: Customer, answer: dict[str, Any]) -> list[str]:
     rules say on the same evidence, and so is everything in the answer that every policy must fill in alike."""
     seen = c.seam.evidence(c.experiment)
     out = shared_problems(seen, answer)
-    listed = list(seen.design.listed)
-    if listed != c.frame.names:
-        out.append(f"the design lists {listed}; the experiment lists {c.frame.names}")
+    listed = [name for name in seen.design.keys if seen.design.keys[name] in seen.design.listed]
+    if listed != c.names:
+        out.append(f"the design lists {listed}; the experiment lists {c.names}")
+    return out + announced(seen.design, c.names, answer, "next")
+
+
+def announced(design: Any, names: list[str], answer: dict[str, Any], what: str) -> list[str]:
+    """Added in stage 3. Candidates that are fitted as one, and parts that are fitted as one term or told apart
+    by their priors alone, are always said: in a warning that names them."""
+    said = [json.dumps(w) for w in answer.get("warnings") or [] if w.get("code") in (POOLED, *MERGED)]
+    out = []
+    for key in dict.fromkeys(design.keys.values()):
+        shared = [name for name in names if design.keys.get(name) == key]
+        if len(shared) > 1 and not any(all(name in text for name in shared) for text in said):
+            out.append(f"{', '.join(shared)} are fitted as one candidate, and `{what}` has no warning that names them")
+    for held in design.merged:
+        parts = [str(part) for part in held.get("parts") or []]
+        if not any(all(part in text for part in parts) for text in said):
+            out.append(f"the parts {', '.join(parts)} are fitted as one term, and `{what}` has no warning that names "
+                       f"them")
+    for warning in design.warnings:
+        if warning.get("code") in (POOLED, *MERGED) and not any(
+                w.get("code") == warning["code"] for w in answer.get("warnings") or []):
+            out.append(f"the design warns of {warning['code']}, and `{what}` does not")
+    return out
+
+
+def on_runs(c: Customer, answer: dict[str, Any]) -> list[str]:
+    """Added in stage 3. A prior alone never gives a verdict: the candidate a verdict names has runs of its own,
+    and so has the base it is held against."""
+    stop = answer["stop"] if answer["action"] == "stop" else None
+    if stop is None or stop["verdict"] not in DECIDED or decision_shown(answer):
+        return []
+    held = [name for name in dict.fromkeys((stop.get("candidate"), c.frame.base)) if name in c.frame.truth.arms]
+    out = []
+    for name in held:
+        rest = rests_on(answer, name)
+        if rest.get("prior_only") or not (rest.get("own_runs") or rest.get("pooled_with")):
+            out.append(f"verdict {stop['verdict']} {stop.get('candidate')}, and {name} has no run of its own")
     return out
 
 
@@ -141,6 +180,8 @@ def price(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
     planned = (answer.get("price_usd") or {}).get("usd")
     if answer["action"] != "run" or planned is None:
         return []
+    if c.frame.scenario.dollars == "free" and not strays:  # every run is free, and that is known
+        return [] if planned == 0 else [f"every run is free, and `next` plans {planned} dollars for the runs"]
     if planned <= 0:
         return [f"`next` hands out {len(answer['runs'])} runs and plans {planned} dollars for them"]
     if not strays and not any("cost" in e["row"] for e in c.entries() if e["recorded"]):
@@ -255,6 +296,9 @@ def at_end(c: Customer, final: Step) -> Named:
         if c.seam.cmd(*argv, keep=False).out != described.out:
             out.append("`describe` asked twice on one snapshot printed other bytes")
         out += rebuilt(c, described, *argv)
+        design = c.seam.evidence(c.experiment).design
+        out += announced(design, c.names, described.data, "describe") + parts_as_planted(c, design)
+        out += held_back(c, final, described)
     for name in c.frame.truth.arms if described.code == 0 and not shape else ():
         shown = candidate(described.data, name)["cost"]
         if not rests_on(final.data, name).get("priced_runs") and shown is not None:
@@ -263,6 +307,46 @@ def at_end(c: Customer, final: Step) -> Named:
     if c.frame.scenario.fault in CLEAN and check.code != 0 and not check.unbuilt:
         out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
     return _named("end of scenario", out)
+
+
+def parts_as_planted(c: Customer, design: Any) -> list[str]:
+    """Added in stage 3. Two candidates with the very same parts are one thing and are fitted as one. Two parts
+    that always change together cannot be told apart by the runs: they are fitted as one term, or the design says
+    that their priors tell them apart."""
+    out = []
+    twins = [name for name in c.frame.twins if name in design.keys]
+    if len(twins) > 1 and len({design.keys[name] for name in twins}) > 1:
+        out.append(f"{' and '.join(twins)} have the very same parts and are fitted apart")
+    if c.frame.scenario.candidates == "overlapping_parts" and not design.merged and not any(
+            w.get("code") == MERGED[1] for w in design.warnings):
+        out.append("the prompt and the retrieval always change together, and the design neither fits them as one "
+                   "term nor says that their priors tell them apart")
+    return out
+
+
+def held_back(c: Customer, final: Step, described: Step) -> list[str]:
+    """Added in stage 3. A held back task never shows per task: no means, no place in `lost_where`, no number in
+    the text. And a candidate is named the one to use only after it ran on the held back tasks."""
+    held = set(c.frame.plan.held_back)
+    if not held:
+        return []
+    out = []
+    for task in described.data.get("tasks") or []:
+        if task.get("task") in held and (task.get("means") is not None or not task.get("held_back")):
+            out.append(f"`describe` shows the held back task {task['task']} with {json.dumps(task)[:120]}")
+    out += [f"`lost_where` of `describe` names the held back task {where['where']}"
+            for where in described.data.get("lost_where") or [] if where.get("where") in held]
+    text = c.seam.cmd("describe", "--experiment", c.experiment, keep=False, as_json=False).out
+    for line in text.splitlines():
+        name, _, said = line.partition(":")
+        if name.split()[-1:] and name.split()[-1] in held and any(ch.isdigit() for ch in said):
+            out.append(f"the text of `describe` shows numbers for a held back task: {line.strip()[:120]}")
+    stop = final.data["stop"]
+    if stop["verdict"] in WON and not decision_shown(final.data) and "held back" not in json.dumps(
+            [stop.get("claim"), stop.get("checked")]):
+        out.append(f"verdict {stop['verdict']} {stop['candidate']} in an experiment that holds tasks back, and the "
+                   f"verdict was not read on them: it claims {stop.get('claim')!r}")
+    return out
 
 
 def same_end(straight: Step, killed: Step) -> Named:

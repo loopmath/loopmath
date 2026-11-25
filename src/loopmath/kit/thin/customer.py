@@ -40,9 +40,13 @@ class Customer:
     kill_after_rows: int | None = None  # die when this many rows were recorded in this life
     on_answer: Callable[[Step], None] | None = None  # the kit looks at every answer before the customer acts on it
     runner: Runner | None = None  # makes the runs; the made up one when none is given
+    # What the team knows that is in no result file: whether its late candidate has joined, and the version of the
+    # rubric its judge reads with now. It is kept outside the loop's process, so one that is started again has it.
+    team: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         self.runner = self.runner or made_up(self.frame)
+        self.team = {} if self.team is None else self.team
         self.results = self.seam.scratch / "results" / self.experiment
         self.results.mkdir(parents=True, exist_ok=True)
         self.recorded_now = 0
@@ -53,6 +57,11 @@ class Customer:
     @property
     def experiment(self) -> str:
         return self.frame.experiment["id"]
+
+    @property
+    def names(self) -> list[str]:
+        """The candidates the experiment lists now: one that joins late is not among them before it has joined."""
+        return [name for name in self.frame.names if name != self.frame.late or self.team.get("joined")]
 
     # The steps a customer takes
 
@@ -70,8 +79,9 @@ class Customer:
             self.on_answer(step)
         answer = step.data or {}
         if answer.get("action") == "run":
-            for entry in self.launch(answer["runs"]):
-                self.record(entry)
+            made, size = self.launch(answer["runs"]), self.frame.bulk
+            for i in range(0, len(made), size):
+                self.record_all(made[i:i + size])
         elif answer.get("action") == "wait":
             self._deliver("late")
             self.score_unscored()
@@ -107,7 +117,7 @@ class Customer:
         if told["verdict"] in WON and base is not None:
             return ["--did", "keep"]
         named = None if told["verdict"] in WON else told.get("candidate")
-        others = [name for name in self.frame.names if name not in (base, told.get("candidate"))]
+        others = [name for name in self.names if name not in (base, told.get("candidate"))]
         return ["--did", "adopt", "--candidate", named if named not in (None, base) else others[0]]
 
     # The runner's side: one result file for each run
@@ -131,6 +141,8 @@ class Customer:
 
     def _result(self, run: Mapping[str, Any], drawn: Drawn) -> dict[str, Any]:
         seed = self.frame.scenario.seed
+        for line in (*drawn.scores, *drawn.late) if self.team.get("rubric") else ():
+            line["rubric"] = self.team["rubric"]
         entry = {"row": drawn.row, "quality": drawn.quality, "now": drawn.scores, "later": [], "kind": None,
                  "recorded": False, "scored": False}
         if drawn.late:
@@ -169,6 +181,8 @@ class Customer:
             line["range"] = list(plan.range)
         if replaces is not None:
             line["replaces"] = replaces
+        if self.team.get("rubric"):
+            line["rubric"] = self.team["rubric"]
         return line
 
     def _worth(self, entry: dict[str, Any]) -> float:
@@ -184,20 +198,28 @@ class Customer:
     def record(self, entry: dict[str, Any], scores: bool = True) -> dict[str, Any]:
         """Write the run's row, then its readings, unless `scores` says to leave them for later. A row that is in
         the log already comes back as unchanged."""
-        row = entry["row"]
+        return self.record_all([entry], scores)[0]
+
+    def record_all(self, entries: Sequence[dict[str, Any]], scores: bool = True) -> list[dict[str, Any]]:
+        """Write the rows of some runs with one command, then their readings with one more: a runner that hands
+        in several results at a time."""
+        rows = [entry["row"] for entry in entries]
         if self.frame.scenario.machines == "two":  # each machine's runner writes a file of its own in the log
-            machine = "ab"[sum(e["recorded"] for e in self.entries()) % 2]
-            self.seam.append_file(f"runner-{machine}.jsonl", json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+            done = sum(e["recorded"] for e in self.entries())
+            for i, row in enumerate(rows):
+                text = json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+                self.seam.append_file(f"runner-{'ab'[(done + i) % 2]}.jsonl", text)
         else:
-            self._receipt(self.seam.add([row], "row.jsonl"), [row])
-        entry["recorded"] = True
-        self._save(entry)
-        self.recorded_now += 1
+            self._receipt(self.seam.add(rows, "row.jsonl"), rows)
+        for entry in entries:
+            entry["recorded"] = True
+            self._save(entry)
+        self.recorded_now += len(entries)
         if self.kill_after_rows is not None and self.recorded_now >= self.kill_after_rows:
             raise Killed
         if scores:
-            self._score(entry)
-        return entry
+            self._score(entries)
+        return list(entries)
 
     def _receipt(self, step: Step, sent: Sequence[Mapping[str, Any]]) -> None:
         """Read the report of `record add` or `score add` as a customer's adapter does before it calls a line
@@ -212,17 +234,20 @@ class Customer:
         self.receipts += [f"{what} says line {ident} is {status}; it is a good line" for ident, status in told
                           if status not in ("written", "unchanged")]
 
-    def _score(self, entry: dict[str, Any]) -> None:
-        if entry["now"] and not entry["scored"]:
-            self._receipt(self.seam.cmd("score", "add", self.seam.file("scores.jsonl", entry["now"])), entry["now"])
-        entry["scored"] = True
-        self._save(entry)
+    def _score(self, entries: Sequence[dict[str, Any]]) -> None:
+        """Write the readings that are there at once, of the runs that have none in the log yet, with one command."""
+        lines = [line for entry in entries if not entry["scored"] for line in entry["now"]]
+        if lines:
+            self._receipt(self.seam.cmd("score", "add", self.seam.file("scores.jsonl", lines)), lines)
+        for entry in entries:
+            entry["scored"] = True
+            self._save(entry)
 
     def score_unscored(self) -> None:
         """A run may be recorded and not scored, as after a restart. `next` waits for it; score it now."""
         for entry in self.entries():
             if not entry["scored"]:
-                self._score(entry)
+                self._score([entry])
 
     def _deliver(self, kind: str) -> None:
         """Write the score lines that were held back: late scores when `next` waits, corrections a lap later."""
