@@ -5,14 +5,15 @@ from collections import Counter
 
 import numpy as np
 import pytest
-from decide_ways import Loop, blocks, keys
+from decide_ways import Loop, blocks, join, keys
 
-from loopmath.contracts import LOG_SCHEMA, answers, builders, goals, lines, testing
+from loopmath.contracts import answers, builders, goals, lines, testing
 from loopmath.contracts import state as st
 from loopmath.contracts.canon import canonical
-from loopmath.contracts.fakes import FakeDesigner
-from loopmath.decide import Policy, policy
+from loopmath.contracts.fakes import FakeDesigner, FakeScorer
+from loopmath.decide import Policy, joined, policy
 from loopmath.decide.search import EXPLORE
+from loopmath.decide.strategy import Seen
 
 PLAN = builders.Plan(budget={"runs": 120})
 
@@ -325,6 +326,81 @@ def test_a_candidate_with_no_cost_evidence_is_in_the_search():
     assert had["c3"] == max(had.values())  # the others are over the cap
 
 
+def test_an_affordable_candidate_is_found_wherever_it_stands():
+    """Nine of ten equal candidates cost more than what is left. The tenth is run alone."""
+    arms = {f"c{i}": builders.Arm(0.5, 1.0 if i == 9 else 10.0, {"v": i}, cost_hint_usd=1.0 if i == 9 else 10.0)
+            for i in range(10)}
+    one = loop(builders.Truth(arms, five().tasks), builders.Plan(budget={"runs": 50, "usd": 2.0}))
+    answer = one.ask()
+    assert answer["action"] == "run" and {r["arm"] for r in answer["runs"]} == {"c9"}
+
+
+# What was taken, and the dollars left.
+
+
+def take(one, answer, by="ana", n=0):
+    line = answers.take_line(answer, by=by, at=f"2026-11-02T00:00:{n:02d}+00:00", now=answer["as_of"], writer="w")
+    one.put(line)
+    return line
+
+
+def hinted(*names, usd=10.0):
+    arms = {n: builders.Arm(0.5, usd, {"v": n}, base=n == "a", cost_hint_usd=usd) for n in names}
+    return builders.Truth(arms, five().tasks, cost_sd=0.0)
+
+
+@pytest.mark.parametrize("names", ["abc", "ab"])
+def test_a_take_keeps_what_its_runs_were_planned_to_cost(names):
+    """A run of a that is much cheaper than its hint changes the price of a, and not what was taken."""
+    one = loop(hinted(*names), builders.Plan(budget={"runs": 100, "usd": 10.0 * len(names) + 0.5}), seed=1)
+    answer = one.ask()
+    runs = answer["runs"]
+    assert len(runs) == len(names) and answer["price_usd"]["usd"] == 10.0 * len(names)
+    line = take(one, answer)
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(0.5)
+    one.put(*one.draw({**runs[0], "id": "another", "pair": f"{runs[0]['task_id']}#9"}, cost={"usd": 0.5}).lines)
+    seen, after = one.look(), one.ask()
+    assert seen.state.spent.usd == pytest.approx(0.5)
+    assert after["action"] == "wait" and after["budget"]["usd_left"] == 0.0
+    one.make(line["runs"][1:])  # these are paid now, and the first is still taken
+    paid = one.look().state.spent.usd
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(max(0.0, 10.0 * len(names) + 0.5 - paid - 10.0))
+
+
+@pytest.mark.parametrize("names", ["abc", "ab"])
+def test_what_is_planned_and_what_is_printed_is_one_number(names):
+    """Three runners take, and make their runs two by two. At every step what was spent and what is taken, at the price it
+    was taken at, is within the budget, and the rest is what is printed."""
+    for seed in range(3):
+        truth = builders.replace(hinted(*names, usd=1.0), cost_sd=0.3)
+        one = loop(truth, builders.Plan(budget={"runs": 400, "usd": 21.0}), seed)
+        price, open_, n = {}, [], 0
+        for step in range(400):
+            answer, state = one.ask(), one.look().state
+            held = sum(price[k] for k in state.outstanding())
+            assert answer["budget"]["usd_left"] == pytest.approx(max(0.0, 21.0 - state.spent.usd - held))
+            if answer["action"] == "stop":
+                break
+            if answer["action"] == "run" and len(open_) < 3:
+                line, said = take(one, answer, f"r{n}", n % 60), answer["numbers"]["planned_usd"]
+                assert answer["price_usd"]["usd"] == pytest.approx(sum(said[r["arm"]] for r in answer["runs"]))
+                assert answer["price_usd"]["usd"] <= answer["budget"]["usd_left"] + 1e-9
+                price.update({k: said[k[0]] for k in keys(line["runs"])})
+                open_.append(list(line["runs"]))
+                n += 1
+            else:
+                one.make(open_[0][:2])
+                open_ = [runs for runs in (open_[0][2:], *open_[1:]) if runs]
+        assert answer["action"] == "stop" and n >= 3
+
+
+def test_a_take_that_says_no_price_is_planned_at_the_price_of_now():
+    one = loop(hinted("a", "b", "c"), builders.Plan(budget={"runs": 100, "usd": 60.0}), seed=1)
+    answer = one.ask()
+    take(one, answers.seal({**answer, "numbers": {}}))
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(30.0)
+
+
 # Dollars for a point of quality.
 
 
@@ -355,28 +431,33 @@ def test_the_more_a_point_is_worth_the_longer_the_search():
     assert made[0] < made[1] < made[2]
 
 
-@pytest.mark.parametrize("truth", [five(0.9), two(0.9)])
-@pytest.mark.parametrize("usd", [2e2, 2e6])
-def test_a_candidate_that_is_sure_gets_the_runs_that_its_verdict_lacks(truth, usd):
-    """After a few runs nothing is worth more runs: they tell nothing new. But a verdict needs its least number of
-    runs, and the adoption brings more than they cost."""
-    one = loop(truth, dollars(usd, sure=0.95), 3)
-    stop, seen = one.play()[-1]["stop"], one.look()
-    assert stop["verdict"] == "adopt" and stop["candidate"] in ("c3", "new")
-    own = {n: goals.own_runs(seen.engine, n) for n in seen.experiment.names}
-    need = seen.experiment.min_runs
-    assert own[seen.experiment.base] >= need and own[stop["candidate"]] >= need
-    if len(own) == 5:
-        assert max(own["c1"], own["c2"], own["c4"]) < need <= own["c3"] <= need + 1
+@pytest.mark.parametrize("truth", [five(0.9, cost_sd=0.0), two(0.9)])
+def test_the_search_ends_by_its_value_before_a_candidate_has_its_least_number_of_runs(truth):
+    """A clear winner after one run of each of five, or four of each of two, is not worth more runs at 40 dollars a
+    point. The verdict needs six of each and says so."""
+    one = loop(truth, dollars(40.0, sure=0.95), 3)
+    got = one.play()
+    stop, seen = got[-1]["stop"], one.look()
+    name = "c3" if len(truth.arms) == 5 else "new"
+    own = goals.own_runs(seen.engine, name)
+    assert seen.state.made() == (5 if name == "c3" else 8) and own < seen.experiment.min_runs
+    assert (stop["verdict"], stop["candidate"]) == ("undecided", name)
+    assert "no block of runs is worth more than its price" in stop["grounds"]
+    assert f"it has {own} run" in stop["grounds"] and "6 are needed" in stop["grounds"]
 
 
-def test_a_verdict_that_brings_less_than_its_runs_cost_is_not_waited_for():
-    """The same, where a point is worth too little for that: five more runs of two candidates cost about ten dollars,
-    and 0.4 of a point brings eight."""
-    for usd, word in ((20.0, "undecided"), (40.0, "adopt")):
-        one = loop(five(0.9, cost_sd=0.0), dollars(usd, sure=0.95), 3)
-        assert one.play()[-1]["stop"]["verdict"] == word
-        assert one.look().state.made() == (5 if word == "undecided" else 15)
+@pytest.mark.parametrize("usd", [2e2, 2e4])
+def test_with_dollars_and_a_lower_least_number_of_runs_the_winner_is_adopted(usd):
+    stop = loop(five(0.9), dollars(usd, sure=0.95, min_runs=1), 3).play()[-1]["stop"]
+    assert (stop["verdict"], stop["candidate"]) == ("adopt", "c3")
+
+
+def test_with_dollars_every_block_that_is_handed_out_is_worth_more_than_its_price():
+    """Also one that gives a candidate its least number of runs. No price is known before the first one."""
+    for seed in range(4):
+        one = loop(five(best=0.53, cost_sd=0.0), dollars(2e3, 400), seed)
+        for answer in one.play()[1:-1]:
+            assert answer["value"]["usd"] > answer["price_usd"]["usd"]
 
 
 def test_a_point_that_is_worth_nothing_much_ends_it_at_once():
@@ -408,12 +489,6 @@ def test_with_dollars_and_two_candidates_the_batches_are_those_of_the_thin_polic
 # A candidate that joins.
 
 
-def join(one, name, arm):
-    one.truth = builders.with_arm(one.truth, name, quality=arm.quality, usd=arm.usd, parts=arm.parts)
-    one.put({"schema": LOG_SCHEMA, "kind": "experiment", "event": "candidate", "id": f"x-{name}", "experiment": "exp-1",
-             "candidate": {"name": name, "parts": dict(arm.parts)}, "at": "2026-11-02T00:00:00+00:00"})
-
-
 @pytest.mark.parametrize("truth", [five(best=0.5), two()])
 def test_a_candidate_that_joins_gets_its_least_number_of_runs_alone(truth):
     one = loop(truth, builders.Plan(budget={"runs": 160}, more={"sure": 0.9999}))
@@ -436,27 +511,78 @@ def test_a_candidate_that_joins_gets_its_least_number_of_runs_alone(truth):
     assert goals.leader(one.look().engine, one.look().experiment)[0] == "late"
 
 
+@pytest.mark.parametrize("seed", [3, 4])
+def test_a_candidate_that_joins_gets_its_runs_before_another_is_adopted(seed):
+    one = loop(two(0.9), seed=seed)
+    for _ in range(2):
+        one.make(asked(one))
+    assert one.look().state.made() == 16
+    assert one.ask()["stop"]["verdict"] == "adopt"  # and before anybody acts on it
+    join(one, "late", builders.Arm(0.95, 1.0, {"prompt": "late"}))
+    while (own := goals.own_runs(one.look().engine, "late")) < one.look().experiment.min_runs:
+        runs = asked(one)
+        assert {r["arm"] for r in runs} == {"late"}
+        one.make(runs[:1 if own == 0 else None])  # also when somebody stops in the middle of a block
+    assert own == one.look().experiment.min_runs == 6
+    assert one.play()[-1]["stop"]["verdict"] == "adopt"
+
+
+def test_a_candidate_that_joins_when_its_runs_do_not_fit_is_not_waited_for():
+    """Four runs are left, and it needs six."""
+    one = loop(two(0.9), builders.Plan(budget={"runs": 20}), 3)
+    for _ in range(2):
+        one.make(asked(one))
+    join(one, "late", builders.Arm(0.95, 1.0, {"prompt": "late"}))
+    assert one.ask()["stop"]["verdict"] == "adopt" and one.ask()["budget"]["runs_left"] == 4
+
+
+class OnePreciseJudge(FakeScorer):
+    """The quality of a run is what the judge `good` says."""
+
+    def score(self, given):
+        return super().score(builders.replace(given, readings=tuple(r for r in given.readings if r["judge"] == "good")))
+
+
 def test_the_tasks_of_a_candidate_that_joins_are_those_of_tasks_pick():
+    """By the qualities that the engine took. The scorer trusts one of two judges, and the mean of both readings of a run
+    would pick other tasks."""
     from loopmath.tasks.data import read_log, split
     from loopmath.tasks.fit import fit_bank
     from loopmath.tasks.posterior import CandidatePosterior
     from loopmath.tasks.select import next_tasks
 
-    one = loop(five(best=0.5, tasks=12), builders.Plan(budget={"runs": 300}, more={"sure": 0.9999}))
-    while one.look().state.made() < 100:
+    truth = builders.replace(five(best=0.5, tasks=12), judges={"good": builders.Reader(noise=0.02),
+                                                               "bad": builders.Reader(noise=0.5)})
+    one = Loop(truth, builders.Plan(budget={"runs": 300}, more={"sure": 0.9999}), 0, Policy, scorer=OnePreciseJudge)
+    while one.look().state.made() < 60:
         one.make(asked(one))
     join(one, "late", builders.Arm(0.6, 1.0, {"prompt": "late"}))
     seen = one.look()
-    values = {}
+
+    def picked(values):
+        runs = read_log((seen.state.documents[run] for run in values), values)
+        assert len(runs) == one.look().state.made() and {r.arm for r in runs} == {f"c{i}" for i in range(5)}
+        bank = split(runs, [False] * len(runs)).bank
+        fit = fit_bank(bank, model="rasch", slope_sd=0.3, sigma_u=0.5).for_suite(list(seen.experiment.tasks))
+        return [t["task"] for t in next_tasks(CandidatePosterior(fit, {}), "loss", 6, seen.experiment.seed, "late")]
+
+    both = {}
     for item in seen.state.used:
-        values.setdefault(item["run"], []).append(item["value"])
-    runs = read_log(one.app.store.runs("exp-1"), {k: sum(v) / len(v) for k, v in values.items()})
-    assert len(runs) == len(seen.state.runs) and {r.arm for r in runs} == {f"c{i}" for i in range(5)}
-    bank = split(runs, [False] * len(runs)).bank
-    fit = fit_bank(bank, model="rasch", slope_sd=0.3, sigma_u=0.5).for_suite(list(seen.experiment.tasks))
-    picked = [t["task"] for t in next_tasks(CandidatePosterior(fit, {}), "loss", 6, seen.experiment.seed, "late")]
-    answer = one.ask()
-    assert [r["task_id"] for r in answer["runs"]] == picked and len(picked) == 6
+        both.setdefault(item["run"], []).append(item["value"])
+    answer = [r["task_id"] for r in one.ask()["runs"]]
+    assert answer == picked({row.run: row.quality for row in seen.state.rows})
+    assert answer != picked({run: sum(said) / len(said) for run, said in both.items()})
+
+
+def test_a_candidate_that_joins_where_nothing_was_scored_gets_its_least_run_tasks():
+    one = loop(five(best=0.5), builders.Plan(budget={"runs": 100}))
+    one.make(asked(one))
+    join(one, "late", builders.Arm(0.6, 1.0, {"prompt": "late"}))
+    seen = one.look()
+    for rows in ([], None):
+        seen.state.rows = rows
+        now = Seen(seen.experiment, seen.engine, seen.state)
+        assert joined.tasks(now, "late", 6) == now.least(["late"])[:6]
 
 
 def test_two_joined_to_one_base_are_run_too():

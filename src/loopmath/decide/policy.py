@@ -14,6 +14,7 @@ from ..contracts import state as st
 from ..contracts.experiment import Experiment
 from .held import Last
 from .plain import Plain
+from .purse import Purse, planned
 from .search import Search, full
 from .strategy import Offer, Seen, Strategy
 from .thin import _wait
@@ -37,7 +38,7 @@ class Policy:
         """What to do next."""
         made = answers.decided(experiment, engine, state)
         if made is not None:
-            return made
+            return Purse(experiment, engine, state).shown(made)
         return _Turn(Seen(experiment, engine, state), self.strategy).answer()
 
 
@@ -53,9 +54,13 @@ class _Turn:
         """What to do next, when nothing is decided."""
         seen, last = self.seen, self.last
         if last is not None and last.found:  # the search is over
-            return self._run(last.missing(), self._why(CHECK)) or self._wait() or self._end(MADE)
+            rest = self._run(last.missing(), self._why(CHECK)) or self._wait()
+            if rest is not None:
+                return rest
+            offer = self.strategy.offer(seen) if seen.late else Offer()
+            return (self._offered(offer) if offer.owed else None) or self._end(MADE)
         if last is not None:
-            seen.purse.keep(last.kept())
+            seen.purse.keep(*last.kept())
         begun = self._run(self.strategy.begun(seen), self._why(REST))
         if begun is not None:
             return begun
@@ -67,7 +72,7 @@ class _Turn:
             return self._offered(offer) or self._wait()
         if last is not None:
             return (None if offer.ended else self._offered(offer)) or self._end(offer.ended)
-        if due is None and offer.runs and offer.ended is None:
+        if (due is None or offer.owed) and offer.runs and offer.ended is None:
             return self._offered(offer)
         found = goals.verdict(seen.engine, seen.experiment, seen.state, ended=offer.ended, block=offer.first,
                               looks=due or self.strategy.end(seen))
@@ -93,21 +98,23 @@ class _Turn:
         return self._make(action="stop", stop=self.last.said(found) if self.last is not None else found)
 
     def _make(self, **more: Any) -> dict[str, Any]:
-        return answers.next_answer(self.seen.experiment, self.seen.engine, self.seen.state, **more)
+        about = self.seen.experiment, self.seen.engine, self.seen.state
+        return self.seen.purse.shown(answers.next_answer(*about, numbers=planned(*about, more.get("runs", ())), **more))
 
     def _end(self, ended: str | None) -> dict[str, Any]:
         """The look at the end of the search, and what it leads to. With held back tasks it is the only one, and those
         that qualify run on them. `ended`: why there are no more runs, when the budget is not the reason."""
-        seen, last, looks = self.seen, self.last, goals.Looks(1, 1)
+        seen, last, looks, state = self.seen, self.last, goals.Looks(1, 1), self.seen.state
         if last is None:
             looks = self.strategy.end(seen)
         else:
-            seen.purse.keep([])
-            name = goals.wants_held_back(seen.engine, seen.experiment, seen.state, looks=looks)
+            seen.purse.keep(0, 0.0)
+            state = last.state()
+            name = goals.wants_held_back(seen.engine, seen.experiment, state, looks=looks)
             runs = last.runs(name) if name is not None else []
             if runs:
                 return self._make(action="run", runs=runs, value=self._why(CHECK))
-            ended = NOT_HELD if name is not None else ended or (KEPT if last.kept() else SPENT)
-        found = goals.verdict(seen.engine, seen.experiment, seen.state, ended=ended, looks=looks)
+            ended = NOT_HELD if name is not None else ended or (KEPT if last.kept()[0] else SPENT)
+        found = goals.verdict(seen.engine, seen.experiment, state, ended=ended, looks=looks)
         assert found is not None  # it is, whenever a reason to end is given
         return self._stop(found)

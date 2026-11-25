@@ -3,7 +3,7 @@
 from collections import Counter
 
 import pytest
-from decide_ways import Loop, keys
+from decide_ways import Loop, join, keys
 
 from loopmath.contracts import answers, builders, goals, testing
 from loopmath.decide import Policy, policy
@@ -147,6 +147,112 @@ def test_with_no_base_the_best_and_the_next_one_run_and_the_claim_names_both():
     assert set(arms) >= {min(one.truth.arms, key=lambda n: rank(seen.engine, n))}
 
 
+def to_the_last_runs(one):
+    """Play the search. Returns the first answer that hands out last runs."""
+    while (answer := one.ask())["runs"][0]["purpose"] == "search":
+        one.make(answer["runs"])
+    return answer
+
+
+@pytest.mark.parametrize("scored", [(), ("h1",), HELD])
+def test_with_no_base_the_verdict_is_read_where_both_have_a_score(scored):
+    """The one that c runs beside fails on every other held back task, as often as it is tried."""
+    one = loop(four(base=False), plan({"runs": 400}))
+    answer = to_the_last_runs(one)
+    (other,) = {r["arm"] for r in answer["runs"]} - {"c"}
+    while answer["action"] == "run":
+        for run in answer["runs"]:
+            assert run["purpose"] == "held_back"
+            one.make([run]) if run["arm"] == "c" or run["task_id"] in scored else one.fail(run)
+        answer = one.ask()
+    stop, seen = answer["stop"], one.look()
+    if not scored:
+        assert stop["verdict"] == "undecided" and stop["grounds"].startswith(policy.MADE)
+        assert "held back" not in stop["claim"] and "ran" not in stop["claim"]
+        return
+    sure = goals.sure(seen.engine, seen.experiment, "c", tasks=list(scored))
+    assert (stop["verdict"] == "best") == (sure >= stop["line"])
+    if stop["verdict"] == "best":
+        some = "" if scored == HELD else "1 of "
+        assert stop["sure"] == sure and stop["candidate"] == "c"
+        assert stop["claim"] == f"{some}the 3 held back tasks of the experiment, where {min('c', other)} and " \
+                                f"{max('c', other)} ran"
+
+
+def test_with_no_base_a_score_of_its_own_is_no_last_run():
+    """Somebody ran c on the held back tasks before it was asked for. The one that it must run beside runs there first."""
+    asked = to_the_last_runs(loop(four(base=False)))["runs"]
+    (other,) = {r["arm"] for r in asked} - {"c"}
+    one = loop(four(base=False))
+    for run in asked:
+        if run["arm"] == "c":
+            one.make([{**run, "chosen": {"by": "person", "p": None, "predicted": None}}])
+    answer = to_the_last_runs(one)
+    assert {r["arm"] for r in answer["runs"]} == {other}
+    one.make(answer["runs"])
+    stop = one.play()[-1]["stop"]
+    assert (stop["verdict"], stop["candidate"]) == ("best", "c")
+    assert stop["claim"] == f"the 3 held back tasks of the experiment, where {min('c', other)} and {max('c', other)} ran"
+
+
+CHEAP = {"a": (0.5, 1.0), "b": (0.9, 1.0), "c": (0.5, 100.0)}
+
+
+def three(prices=CHEAP, **more):
+    arms = {n: builders.Arm(q, usd, {"prompt": n}, base=n == "a", cost_hint_usd=usd) for n, (q, usd) in prices.items()}
+    return builders.Truth(arms, {**TASKS, "h1": -0.05, "h2": 0.0, "h3": 0.05}, cost_sd=0.0, **more)
+
+
+def test_what_is_kept_for_the_last_runs_leaves_the_search_its_least_number_of_runs():
+    """Six pairs of the search and three of the last runs cost 18 dollars, and one run of the dearest candidate 100."""
+    one = loop(three(), plan({"runs": 400, "usd": 20.0}))
+    got = one.play()
+    made = Counter(r["purpose"] for a in got[:-1] for r in a["runs"])
+    assert made["search"] == 12 and made["held_back"] >= 6 and one.look().state.spent.usd <= 20.0
+    assert (got[-1]["stop"]["verdict"], got[-1]["stop"]["candidate"]) == ("adopt", "b")
+
+
+@pytest.mark.parametrize("budget", [{"runs": 14}, {"runs": 400, "usd": 14.0}])
+def test_a_budget_that_does_not_hold_a_verdict_is_searched_to_its_end(budget):
+    """Two candidates need twelve runs of the search and six last runs. With fewer, nothing is kept."""
+    one = loop(three({n: CHEAP[n] for n in "ab"}), plan(budget))
+    got = one.play()
+    assert one.look().state.made() >= 12 and set(purposes(got)) == {"search"}
+    assert got[-1]["stop"]["verdict"] == "undecided"
+
+
+DOLLARS = plan({"runs": 400}, usd_per_point=2e4, min_runs=3)  # the search ends by value and leaves a lot of runs
+
+
+@pytest.mark.parametrize("given,made", [(DOLLARS, False), (DOLLARS, True), (plan(), False)])
+def test_a_candidate_that_joins_when_the_search_is_over_gets_its_least_number_of_runs(given, made):
+    """Before the last runs of another, and also after them, as long as the budget holds its runs."""
+    one = loop(given=given)
+    answer = to_the_last_runs(one)
+    if made:
+        one.make(answer["runs"])
+        assert one.ask()["stop"]["verdict"] == "adopt"
+    join(one, "late", builders.Arm(0.95, 1.0, {"prompt": "late"}))
+    least = one.look().experiment.min_runs
+    while (own := goals.own_runs(one.look().engine, "late")) < least:
+        runs = one.ask()["runs"]
+        assert {r["arm"] for r in runs} == {"late"} and {r["purpose"] for r in runs} == {"search"}
+        one.make(runs)
+    assert own == least
+    stop = one.play()[-1]["stop"]
+    assert stop["verdict"] == "adopt" and stop["candidate"] in ("c", "late")
+    assert "held back" in stop["claim"]
+
+
+def test_a_candidate_that_joins_when_the_budget_is_used_up_is_not_waited_for():
+    one = loop(given=plan({"runs": 400}))
+    one.make(to_the_last_runs(one)["runs"])
+    join(one, "late", builders.Arm(0.95, 1.0, {"prompt": "late"}))
+    answer = one.ask()
+    assert (answer["stop"]["verdict"], answer["stop"]["candidate"]) == ("adopt", "c")
+    assert answer["budget"]["runs_left"] < one.look().experiment.min_runs
+
+
 def test_a_budget_that_does_not_hold_the_last_runs_says_so():
     one = loop(given=plan({"runs": 5}, min_runs=1, sure=0.6))
     got = one.play()
@@ -184,7 +290,7 @@ def test_the_last_runs_are_waited_for_and_taken_as_others_are():
     assert one.ask()["stop"]["verdict"] == "adopt"
 
 
-@pytest.mark.parametrize("given", [plan({"runs": 400}, usd_per_point=2e4), plan()])
+@pytest.mark.parametrize("given", [DOLLARS, plan()])
 def test_a_held_back_run_that_fails_is_tried_again_where_the_budget_holds_it(given):
     one = loop(given=given)
     while (answer := one.ask())["runs"][0]["purpose"] == "search":
@@ -209,7 +315,7 @@ def test_with_held_back_use_none_the_held_back_tasks_are_never_run():
 
 
 def test_held_back_tasks_and_dollars_for_a_point_end_the_search_and_then_come_the_last_runs():
-    one = loop(given=plan({"runs": 400}, usd_per_point=2e4))
+    one = loop(given=DOLLARS)
     got = one.play()
     assert purposes(got)[-1] == "held_back" and got[-1]["stop"]["verdict"] == "adopt"
     assert one.look().state.made() < 300  # it did not use the budget up

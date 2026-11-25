@@ -44,6 +44,7 @@ class Offer:
     first: list[str] = field(default_factory=list)  # the candidates of the next block, for `goals.verdict`
     ended: str | None = None  # why the search is over, when the budget is not the reason
     value: dict[str, Any] | None = None
+    owed: bool = False  # a candidate that joined must have these runs before a look at the verdict
 
 
 class Strategy(Protocol):
@@ -114,6 +115,19 @@ class Seen:
     def blocks(self) -> "list[Begun]":
         """The blocks of the search that were begun."""
         return begun(self, self.experiment.tasks)
+
+    @cached_property
+    def late(self) -> set[str]:
+        """The candidates that joined."""
+        return {c.name for c in self.experiment.candidates if c.joined}
+
+    @cached_property
+    def lack(self) -> dict[str, int]:
+        """The candidates with fewer runs of their own than a verdict needs, and how many they lack. Runs that are planned
+        on count. One whose runs keep failing is not waited for."""
+        need, on = self.experiment.min_runs, [self.key_of(key[0]) for key in self.pending]
+        lack = {n: need - goals.own_runs(self.engine, n) - on.count(self.key_of(n)) for n in self.names}
+        return {n: more for n, more in lack.items() if more > 0 and self.tries(n) < 2 * need}
 
     def tries(self, name: str) -> int:
         """How many keys of the search a candidate has had."""

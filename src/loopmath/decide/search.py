@@ -2,7 +2,8 @@
 
 The blocks it chooses among (`9-decide-n.md`, section 4): one task with the base and the most hopeful candidates, up to
 eight of them; one candidate on 8 or 64 tasks; one run. Before that every listed candidate gets its least number of
-runs. A look at the verdict is due after four runs of each candidate, as after a batch of the plain strategy.
+runs; with dollars for a point, as long as they are worth their price. A look at the verdict is due after four runs of
+each candidate, as after a batch of the plain strategy.
 """
 
 from __future__ import annotations
@@ -114,7 +115,7 @@ class Search:
     def offer(self, seen: Seen) -> Offer:
         """The block to hand out next, and what it is worth."""
         worth, prices, usd = Worth(seen), Prices(seen), dollars(seen)
-        floor = next((b for b in self._floor(seen) if prices.fits(b)), None)
+        floor = next((b for b in self._floor(seen, prices) if prices.fits(b)), None)
         wide = [] if floor is not None and usd is None else [b for b in blocks(seen, worth) if prices.fits(b)]
         if floor is None and not wide:
             return Offer(first=[prices.cheapest()])
@@ -123,13 +124,15 @@ class Search:
             block, ended = self._best(seen, worth, prices, wide, floor, usd)
         if block is None:
             return Offer(first=[prices.cheapest()], ended=ended)
+        late = block.arms[0] if block is floor and set(block.arms) <= seen.late else None
+        owed = late is not None and seen.purse.fits([late] * seen.lack[late])
         block, p = self._draw(seen, worth, prices, block, usd)
         look = self._after(seen)
         chosen = {key: mark(block, look, PLAN if p is None else _drawn(seen, key, p)) for key in block.keys}
         value = None
         if usd is not None:
-            value = {"usd": usd * worth.gain(seen.pairs(block.keys), LAST), "why": None}
-        return Offer(seen.hand_out(block.keys, chosen), block.names, value=value or said_why(seen))
+            value = stated(seen, usd * worth.gain(seen.pairs(block.keys), LAST))
+        return Offer(seen.hand_out(block.keys, chosen), block.names, value=value or said_why(seen), owed=owed)
 
     def _after(self, seen: Seen) -> int:
         """The last look before a block that is handed out now."""
@@ -138,8 +141,8 @@ class Search:
 
     def _best(self, seen: Seen, worth: Worth, prices: Prices, wide: list[Block], floor: Block | None,
               usd: float | None) -> tuple[Block | None, str | None]:
-        """The block to hand out, or why there is none. With dollars, a block must be worth more than its price. A
-        candidate that has too few runs comes first while any block is worth it."""
+        """The block to hand out, or why there is none. With dollars, a block must be worth more than its price. One for a
+        candidate that has too few runs comes first when it is worth it."""
         if usd is None or prices.other is None:
             at = choose([worth.gain(seen.pairs(b.keys)) for b in wide], [prices.of(b.names) for b in wide])
             return floor or wide[at or 0], None
@@ -148,26 +151,26 @@ class Search:
         costs = [prices.of(b.names) or 0.0 for b in tried]
         good = [i for i in range(len(tried)) if usd * gains[i] > costs[i]]
         while good:  # the best one is valued again, with more draws
-            at = good.pop(0 if floor is not None else choose([gains[i] for i in good], [costs[i] for i in good]) or 0)
+            first = floor is not None and good[0] == 0
+            at = good.pop(0 if first else choose([gains[i] for i in good], [costs[i] for i in good]) or 0)
             gains[at] = worth.gain(seen.pairs(tried[at].keys), LAST)
             if usd * gains[at] > costs[at]:
-                return floor or tried[at], None
-        owed = lacking(seen, worth, prices, usd, self.end(seen))
-        if owed is not None and prices.fits(owed):
-            return owed, None
+                return tried[at], None
         return None, not_worth([(usd * g, c) for g, c in zip(gains, costs)])
 
-    def _floor(self, seen: Seen) -> list[Block]:
-        """The blocks for candidates that have fewer runs than a verdict needs: on one task with the base, and one that
-        joined alone, on the tasks `tasks pick` chooses."""
-        late, few = {c.name for c in seen.experiment.candidates if c.joined}, few_runs(seen)
-        out, old = [], [n for n in few if n not in late]
-        if old:
-            most = set(sorted((n for n in old if n != seen.base), key=lambda n: (-few[n], seen.names.index(n)))[:TOP[0]])
-            arms = tuple(n for n in seen.names if n == seen.base or n in most)
+    def _floor(self, seen: Seen, prices: Prices) -> list[Block]:
+        """The blocks for candidates that have fewer runs than a verdict needs. One that joined runs alone, on the tasks
+        `tasks pick` chooses. The others run on one task with the base, up to eight of them, or where that does not fit
+        the one that lacks the least."""
+        few = seen.lack
+        out = [Block((name,), tuple(seen.pair(task, [name]) for task in joined.tasks(seen, name, few[name])))
+               for name in few if name in seen.late]
+        old = [n for n in few if n not in seen.late]
+        others = sorted((n for n in old if n != seen.base), key=lambda n: -few[n])
+        nearest = sorted(others, key=lambda n: (few[n], prices.each[n] or 0.0))
+        for some in (others[:TOP[0]], nearest[:1]) if old else ():
+            arms = tuple(n for n in seen.names if n == seen.base or n in some)
             out.append(Block(arms, (seen.pair(seen.least(arms)[0], arms),)))
-        for name in (n for n in few if n in late):
-            out.append(Block((name,), tuple(seen.pair(task, [name]) for task in joined.tasks(seen, name, few[name]))))
         return out
 
     def _draw(self, seen: Seen, worth: Worth, prices: Prices, block: Block,
@@ -183,31 +186,9 @@ class Search:
         on = [Block(block.arms, (seen.pair(task, block.arms),)) for task in seen.row]
         cost = prices.of(block.names)
         if usd is not None and cost is not None:
-            on = [b for b in on if b.pairs[0] == own or usd * worth.gain(seen.pairs(b.keys)) > cost]
+            on = [b for b in on if b.pairs[0] == own or usd * worth.gain(seen.pairs(b.keys), LAST) > cost]
         drawn = on[int(rng.integers(len(on)))]
         return drawn, (1 - EXPLORE) * (drawn.pairs[0] == own) + EXPLORE / len(on)
-
-
-def few_runs(seen: Seen) -> dict[str, int]:
-    """The candidates with fewer runs of their own than a verdict needs, and how many they lack. Runs that are planned on
-    count. One whose runs keep failing is not waited for."""
-    need, on = seen.experiment.min_runs, [seen.key_of(key[0]) for key in seen.pending]
-    lack = {n: need - goals.own_runs(seen.engine, n) - on.count(seen.key_of(n)) for n in seen.names}
-    return {n: more for n, more in lack.items() if more > 0 and seen.tries(n) < 2 * need}
-
-
-def lacking(seen: Seen, worth: Worth, prices: Prices, usd: float, looks: goals.Looks) -> Block | None:
-    """Runs that a verdict lacks and nothing else: the candidate closest to one is sure enough, and it or the base has too
-    few runs. They tell little. What they are worth is what the adoption brings, over the base or over any pick."""
-    name, sure = goals.leader(seen.engine, seen.experiment)
-    few = {n: more for n, more in few_runs(seen).items() if n in (name, seen.base)}
-    if not few or name is None or sure is None or sure < goals.line_for(seen.experiment, looks):
-        return None
-    old = worth.mean[worth.base] if worth.base is not None else worth.mean.mean()
-    rise, price = worth.mean[worth.keys.index(seen.key_of(name))] - old, prices.of(n for n in few for _ in range(few[n]))
-    if price is None or usd * rise <= price:
-        return None
-    return Block(tuple(few), (seen.pair(seen.least(few)[0], few),))
 
 
 def _drawn(seen: Seen, key: st.Key, p: float | None) -> Mapping[str, Any]:
@@ -223,7 +204,8 @@ def blocks(seen: Seen, worth: Worth) -> list[Block]:
     name_of: dict[str, str] = {}
     for name in seen.names:
         name_of.setdefault(seen.key_of(name), name)
-    top = [name_of[key] for key in worth.hopeful()][:TOP[0]]
+    every = [name_of[key] for key in worth.hopeful()]
+    top = every[:TOP[0]]
     base = [seen.base] if seen.base is not None else []
     out = []
     for task in seen.least(seen.names)[:TASKS]:
@@ -233,7 +215,7 @@ def blocks(seen: Seen, worth: Worth) -> list[Block]:
                 out.append(Block(arms, (seen.pair(task, arms),)))
     had = seen.on_task(seen.names)
     known = sorted(seen.row, key=lambda task: -had[task])[:ALONE]
-    for name in (*base, *top):
+    for name in (*base, *every):
         tasks = seen.least([name])
         several = [tasks[:n] for n in CHOSEN_BLOCKS if n <= len(tasks)]
         for some in (*([t] for t in dict.fromkeys([*tasks[:ALONE], *known])), *several):
@@ -242,6 +224,8 @@ def blocks(seen: Seen, worth: Worth) -> list[Block]:
 
 
 # Dollars for a point of quality.
+
+PRICE = "what a run teaches about a price is not counted"
 
 
 def not_worth(tried: Iterable[tuple[float, float]]) -> str:
@@ -256,10 +240,15 @@ def said_why(seen: Seen) -> dict[str, Any] | None:
     if seen.experiment.usd_per_point is None or dollars(seen) is not None:
         return None
     return {"usd": None, "why": "the goal is about what runs cost, and the experiment does not say how many of them "
-                                "there will be"}
+                                f"there will be; {PRICE}"}
 
 
-def of_batch(seen: Seen, keys: list[st.Key], looks: goals.Looks) -> tuple[dict[str, Any] | None, str | None]:
+def stated(seen: Seen, usd: float) -> dict[str, Any]:
+    """What a block is worth, for an answer."""
+    return {"usd": usd, "why": PRICE if seen.experiment.goal.cost_cap_usd is not None else None}
+
+
+def of_batch(seen: Seen, keys: list[st.Key]) -> tuple[dict[str, Any] | None, str | None]:
     """What a batch of the plain strategy is worth, and why the search is over when no block is worth its price."""
     usd = dollars(seen)
     if usd is None or not full(seen):
@@ -269,6 +258,6 @@ def of_batch(seen: Seen, keys: list[st.Key], looks: goals.Looks) -> tuple[dict[s
     if price is not None:
         fit = [b for b in blocks(seen, worth) if prices.fits(b)]
         tried = [(value, price), *((usd * worth.gain(seen.pairs(b.keys)), prices.of(b.names)) for b in fit)]
-        if all(v <= p for v, p in tried) and lacking(seen, worth, prices, usd, looks) is None:
+        if all(v <= p for v, p in tried):
             return None, not_worth(tried)
-    return {"usd": value, "why": None}, None
+    return stated(seen, value), None

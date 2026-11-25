@@ -18,6 +18,7 @@ from ..contracts import answers, goals, warnings
 from ..contracts import state as st
 from ..contracts.canon import digest
 from ..contracts.experiment import Experiment
+from .purse import planned
 
 BATCH = 4  # the blocks of a batch
 NUMBER = re.compile("[1-9][0-9]{0,17}")  # the repeat in the name of a block; no row gets to a longer one
@@ -42,8 +43,9 @@ class ThinPolicy:
             warn.append(warnings.make("held_back_not_run", experiment=experiment.id))
         place = _place(experiment, engine, state)
         runs = [st.hand_out(experiment, state, key) for block in place.fit for key in block]
+        numbers = planned(experiment, engine, state, runs)
         if runs and place.begun:
-            return answers.next_answer(experiment, engine, state, action="run", runs=runs, warn=warn)
+            return answers.next_answer(experiment, engine, state, action="run", runs=runs, warn=warn, numbers=numbers)
         wait = _wait(state)
         if wait is not None:
             return answers.next_answer(experiment, engine, state, action="wait", wait=wait, warn=warn)
@@ -54,7 +56,7 @@ class ThinPolicy:
                               looks=looks)
         if found is not None:
             return answers.next_answer(experiment, engine, state, action="stop", stop=found, warn=warn)
-        return answers.next_answer(experiment, engine, state, action="run", runs=runs, warn=warn)
+        return answers.next_answer(experiment, engine, state, action="run", runs=runs, warn=warn, numbers=numbers)
 
 
 @dataclass(frozen=True)

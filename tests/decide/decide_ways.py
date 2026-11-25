@@ -4,7 +4,8 @@ import math
 from typing import Any
 
 from loopmath.app import INTERFACES, build
-from loopmath.contracts import answers, builders, pipeline, testing
+from loopmath.contracts import LOG_SCHEMA, answers, builders, pipeline, testing
+from loopmath.contracts import state as st
 from loopmath.contracts.canon import canonical
 from loopmath.decide import Policy, ThinPolicy
 
@@ -33,7 +34,11 @@ class Loop:
         testing.define(self.app, self.truth, self.plan)
 
     def look(self):
-        return pipeline.look(self.app, self.plan.id)
+        """A look, which leaves the scored runs in the state. A tree where it does not yet is helped out here."""
+        seen = pipeline.look(self.app, self.plan.id)
+        if getattr(seen.state, "rows", None) is None:
+            seen.state.rows = st.run_rows(seen.state, seen.scores, seen.design, seen.experiment)
+        return seen
 
     def ask(self, again=True) -> dict[str, Any]:
         seen = self.look()
@@ -51,7 +56,8 @@ class Loop:
         if price is not None and left["usd_left"] is not None:
             assert price <= left["usd_left"] + 1e-9
         assert (answer["price_usd"]["usd"] is None) == (answer["price_usd"]["why"] is not None)
-        assert (answer["value"]["usd"] is None) == (answer["value"]["why"] is not None)
+        capped = seen.experiment.goal.cost_cap_usd is not None
+        assert (answer["value"]["usd"] is None or capped) == (answer["value"]["why"] is not None)
         assert answer["value"]["usd"] is None or seen.experiment.usd_per_point is not None
         assert set(answer["rests_on"]["candidates"]) == set(seen.experiment.names)
         assert answer["spent"] == answers.spent_of(seen.state)
@@ -116,6 +122,13 @@ def blocks(runs):
     for run in runs:
         out.setdefault(run["pair"], []).append(run["arm"])
     return out
+
+
+def join(one, name, arm):
+    """A candidate that joins the experiment of a loop."""
+    one.truth = builders.with_arm(one.truth, name, quality=arm.quality, usd=arm.usd, parts=arm.parts)
+    one.put({"schema": LOG_SCHEMA, "kind": "experiment", "event": "candidate", "id": f"x-{name}", "experiment": "exp-1",
+             "candidate": {"name": name, "parts": dict(arm.parts)}, "at": "2026-11-02T00:00:00+00:00"})
 
 
 def at_least(share, n):

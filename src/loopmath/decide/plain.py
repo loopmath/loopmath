@@ -38,5 +38,5 @@ class Plain:
         place = self._place(seen)
         out = Offer(self._runs(seen, place), [key[0] for key in place.first])
         if out.runs:
-            out.value, out.ended = search.of_batch(seen, [key for block in place.fit for key in block], self.end(seen))
+            out.value, out.ended = search.of_batch(seen, [key for block in place.fit for key in block])
         return out

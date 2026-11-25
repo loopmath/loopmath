@@ -1,30 +1,58 @@
-"""What is left of the budget, for one who plans."""
+"""What is left of the budget, for one who plans and for the answer."""
 
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
-from ..contracts import goals
+from ..contracts import answers, goals
 from ..contracts import state as st
 from ..contracts.experiment import Experiment
+from ..contracts.values import is_amount
+
+
+def planned(experiment: Experiment, engine: Any, state: st.LoopState, runs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """For `numbers` of an answer, where dollars are limited: what one run of each candidate that is handed out is planned
+    to cost. A take keeps its answer, so it keeps the price its runs were taken at."""
+    if not runs or experiment.budget.get("usd") is None:
+        return {}
+    arms = {run["arm"] for run in runs}
+    return {"planned_usd": {n: goals.price_of(engine, experiment, state, [n]) for n in experiment.names if n in arms}}
 
 
 class Purse:
-    """`goals.left`, less what was taken and is not here yet, and less what is kept for later. A run that was taken is
-    going to be paid, so what it is planned to cost is spent for a plan; `goals.left` counts such a run among the runs
-    that are made and not among the dollars. With nothing taken and nothing kept, `fits` is `goals.fits`."""
+    """`goals.left`, less what was taken and is not here yet, and for a plan less what is kept for later. A run that was
+    taken is going to be paid, so what it was planned to cost when it was taken is spent; `goals.left` counts such a run
+    among the runs that are made and not among the dollars. With nothing taken and nothing kept, `fits` is
+    `goals.fits`."""
 
     def __init__(self, experiment: Experiment, engine: Any, state: st.LoopState) -> None:
         self.experiment, self.engine, self.state = experiment, engine, state
-        self.left = goals.left(experiment, state)
-        self.taken = [key[0] for key in state.outstanding() if key[0] in experiment.names]
-        self.kept: list[str] = []
+        self.kept_runs, self.kept_usd = 0, 0.0
         self._price: dict[tuple[str, ...], float | None] = {}
+        self.left = goals.left(experiment, state)
+        if self.left["usd_left"] is not None:
+            self.left["usd_left"] = max(0.0, self.left["usd_left"] - math.fsum(self._taken()))
 
-    def keep(self, names: Sequence[str]) -> None:
-        """Keep the runs of some candidates, and their price, for later."""
-        self.kept = list(names)
+    def _taken(self) -> Iterator[float]:
+        """What each run that is taken was planned to cost. A take that says nothing is priced as of now."""
+        said = {run["id"]: line["answer"]["numbers"] for line in self.state.decisions if line["did"] == "take"
+                for run in line["runs"]}
+        for key in self.state.outstanding():
+            if key[0] in self.experiment.names:
+                run = next(r for r in self.state.takes.held[key] if r not in self.state.runs)
+                each = (said.get(run) or {}).get("planned_usd")
+                usd = each.get(key[0]) if isinstance(each, dict) else None
+                yield usd if is_amount(usd) else self.price([key[0]]) or 0.0
+
+    def shown(self, answer: Mapping[str, Any]) -> dict[str, Any]:
+        """An answer with what is left as it is planned with."""
+        out = dict(answer)
+        return out if out["budget"] == self.left else answers.seal({**out, "budget": dict(self.left)})
+
+    def keep(self, runs: int, usd: float) -> None:
+        """Keep some runs and dollars for later."""
+        self.kept_runs, self.kept_usd = runs, usd
 
     def price(self, names: Sequence[str]) -> float | None:
         """What one run of each of some candidates is planned to cost, or None."""
@@ -35,22 +63,23 @@ class Purse:
 
     def fits(self, names: Sequence[str], price: float | None = None) -> bool:
         """Whether one more run of each of some candidates fits. `price` is their price when it was worked out."""
-        if len(names) + len(self.kept) > self.left["runs_left"]:
+        if len(names) + self.kept_runs > self.left["runs_left"]:
             return False
         if price is None and self.left["usd_left"] is not None:
             price = self.price(names)
         if price is None or self.left["usd_left"] is None:
             return True
-        return math.fsum([price, *self._owed()]) <= self.left["usd_left"] + 1e-12
+        return price + self.kept_usd <= self.left["usd_left"] + 1e-12
 
-    def _owed(self) -> list[float]:
-        return [self.price(some) or 0.0 for some in (self.taken, self.kept)]
+    def beyond(self, names: Sequence[str]) -> tuple[int, float]:
+        """The runs and the dollars that are left beyond one run of each of some candidates."""
+        usd = self.left["usd_left"]
+        return (self.left["runs_left"] - len(names), math.inf if usd is None else usd - (self.price(names) or 0.0))
 
     def holds(self, names: Sequence[str]) -> int:
         """How many more runs fit, when they go round some candidates."""
-        runs = max(0, self.left["runs_left"] - len(self.kept))
+        runs = max(0, self.left["runs_left"] - self.kept_runs)
         price = self.price(names) if self.left["usd_left"] is not None else None
         if not price:
             return runs
-        rest = self.left["usd_left"] - math.fsum(self._owed())
-        return min(runs, max(0, int(rest / price * len(names) + 1e-9)))
+        return min(runs, max(0, int((self.left["usd_left"] - self.kept_usd) / price * len(names) + 1e-9)))
