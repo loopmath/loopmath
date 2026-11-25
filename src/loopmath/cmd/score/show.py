@@ -51,14 +51,27 @@ def shown_of(look: Any) -> dict[str, Any]:
     """What is shown. A run on a held back task has no numbers, as in `describe`."""
     found, state, scores = look.experiment, look.state, look.scores
     why = {(s["run"], s["id"]): s["why"] for s in scores.skipped}
-    judges = []
-    for judge in sorted(found.judges, key=lambda j: j.id):
-        held = scores.judges.get(judge.id) or {"bias": None, "noise": None, "readings": 0}
-        judges.append({"id": judge.id, "by": judge.by, **{m: held[m] for m in ("bias", "noise", "readings")}})
     return {"schema": SCHEMA, "experiment": found.id, "score": found.goal.score,
             "as_of": dict(state.as_of), "runs": [_run(look, ident, why) for ident in sorted(state.runs)],
-            "judges": judges, "skipped": [dict(s) for s in scores.skipped],
+            "judges": _judges(look), "skipped": [dict(s) for s in scores.skipped],
             "warnings": [dict(w) for w in state.warnings]}
+
+
+def _judges(look: Any) -> list[dict[str, Any]]:
+    """A row for each judge, or for each version of a rubric that a judge read under. A noise that the readings cannot
+    tell is not shown, and `noise_why` says why."""
+    from ...score import NOISE_UNKNOWN, told_apart
+
+    told = told_apart(u for u in look.state.used if u["run"] in look.scores.quality)
+    out = []
+    for judge in sorted(look.experiment.judges, key=lambda j: j.id):
+        held = look.scores.judges.get(judge.id) or {"bias": None, "noise": None, "readings": 0}
+        for row in held.get("rubrics") or [held]:
+            unknown = row["noise"] is not None and not told
+            out.append({"id": judge.id, "by": judge.by, "rubric": row.get("rubric"), "bias": row["bias"],
+                        "noise": None if unknown else row["noise"], "readings": row["readings"],
+                        "noise_why": NOISE_UNKNOWN if unknown else None})
+    return out
 
 
 def _run(look: Any, ident: str, why: Mapping[tuple[str, str], str]) -> dict[str, Any]:
@@ -92,8 +105,10 @@ def as_text(shown: Mapping[str, Any]) -> str:
             out.append(f"  {reading['id']}  {reading['judge']}{_criterion(reading)}: {_value(run, reading)}"
                        + ("" if reading["used"] else f" (not used: {reading['why']})"))
     for judge in shown["judges"]:
-        out.append(f"judge       {judge['id']} ({judge['by']}): bias {_num(judge['bias'])}, "
-                   f"noise {_num(judge['noise'])}, {judge['readings']} readings")
+        rubric = "" if judge["rubric"] is None else f", rubric {judge['rubric']}"
+        out.append(f"judge       {judge['id']} ({judge['by']}){rubric}: bias {_num(judge['bias'])}, "
+                   f"noise {_num(judge['noise'])}, {judge['readings']} readings"
+                   + ("" if judge["noise_why"] is None else f"; on the noise, {judge['noise_why']}"))
     out += [f"warning     {w['text']}" for w in shown["warnings"]]
     stamp = shown["as_of"]
     out.append(f"as of       log {stamp['log'][:19]}, prices {stamp['prices'][:12]}, loopmath {stamp['software']}")
