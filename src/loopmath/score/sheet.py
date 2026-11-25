@@ -1,25 +1,30 @@
 """A blank form of a labels plan for a person, and reading a filled one back.
 
 A form names the run, the step and what to score. It never names the candidate: a plan with an id or a reference that
-spells out an arm, a model or a model family is refused, as when the plan is made.
+spells out an arm, a model or a model family is refused, as when the plan is made, and so is a form with such an id in
+it. Its components and its reviewer are not looked at: they are the same for every candidate.
 """
 
 from __future__ import annotations
 
 import csv
+import io
 import tempfile
 from pathlib import Path
 from typing import Any, Sequence
 
 from ..eval import contracts as C
 from ..eval import fitfile as F
-from ..eval import labels
+from ..eval import labels, scores
 from ..eval.adapters.log import Tables
 from . import study, tools
 
-NOT_BLIND = ("the sheet would not be blind: {n} of {of} assignments have a run id or a reference that spells out an "
-             "arm, a model or a model family. Give the runs ids and references that do not name the configuration "
-             "(r001, outputs/r001), take the study in under those ids, fit again and make a new plan")
+NOT_BLIND = ("the sheet would not be blind: {n} of {of} assignments have {what} that spells out an arm, a model or a "
+             "model family. Give the runs and the items ids and references that do not name the configuration (r001, "
+             "outputs/r001), take the study in under those ids, fit again and make a new plan")
+CHANGED = ('the assignment "{assignment}" has another answer already, "{before}"; a row that corrects it names it in a '
+           'column "replaces"')
+SHOWN = ("assignment", "run", "a", "b", "step", "item")  # what a form says of a candidate's work
 
 
 def blank(plan: str, fit: str, folder: Path) -> tuple[str | None, str | None]:
@@ -34,10 +39,14 @@ def blank(plan: str, fit: str, folder: Path) -> tuple[str | None, str | None]:
             raise study.Refused([f'{Path(plan).name}: assignment "{row["id"]}" is about the run "{unknown[0]}", which '
                                  "the fit does not have: give the plan of this study, or fit again"])
         offers.append(labels.Offer(row["ask"], tuple(at[p["run"]] for p in places), places[0]["step"], [], row["refs"]))
-    named = labels.identifying(found, offers)
-    if named and not labels.all_simulated(found, folder, offers):
-        raise study.Refused([NOT_BLIND.format(n=named, of=len(offers))])
-    return labels.forms(labels.Result(made, {}, {}, found, folder))
+    forms, names = labels.forms(labels.Result(made, {}, {}, found, folder)), labels.naming(found)
+    rows = [row for form in forms if form is not None for row in csv.DictReader(io.StringIO(form))]
+    shown = {row["assignment"] for row in rows if any(names(row.get(m) or "") for m in SHOWN)}
+    named = [(labels.identifying(found, offers), "a run id or a reference"), (len(shown), "an id on the form")]
+    for n, what in named:
+        if n and not labels.all_simulated(found, folder, offers):
+            raise study.Refused([NOT_BLIND.format(n=n, of=len(offers), what=what)])
+    return forms
 
 
 def write(out: str, readings: str | None, pairs: str | None) -> list[str]:
@@ -53,7 +62,8 @@ def write(out: str, readings: str | None, pairs: str | None) -> list[str]:
 
 
 def read(found: Tables, forms: Sequence[str], plan: str | None) -> tuple[Tables, list[dict[str, Any]]]:
-    """The rows of filled forms that a study does not have yet, and the lines of the forms that gave none."""
+    """The rows of filled forms that a study does not have yet, and the lines of the forms that gave none. What an
+    assignment asked was answered once: another answer is refused, unless it names the one it corrects in `replaces`."""
     given: dict[str, str | None] = {"csv": None, "pairs_csv": None}
     for form in forms:
         kind = "pairs_csv" if _of_pairs(form) else "csv"
@@ -69,11 +79,34 @@ def read(found: Tables, forms: Sequence[str], plan: str | None) -> tuple[Tables,
         if said.code or payload.get("refused"):
             raise study.Refused([entry["reason"] for entry in payload.get("refused", [])] or [said.beside.strip()])
         after = study.read_folder(made)
-    out = Tables(found.rubric, found.judges)
-    for name in ("scores", "pairs"):
-        held = {row["id"] for row in getattr(found, name)}
-        setattr(out, name, [row for row in getattr(after, name) if row["id"] not in held])
+    out, changed = Tables(found.rubric, found.judges), []
+    for name, file in (("scores", C.SCORES_FILE), ("pairs", C.PAIRS_FILE)):
+        had, held = getattr(found, name), {row["id"] for row in getattr(found, name)}
+        answers = {_asked(row): row for row in scores.read_rows(had, file) if row.get("assignment") is not None}
+        for row in getattr(after, name):
+            before = None if row.get("assignment") is None else answers.get(_asked(row))
+            if row["id"] in held or (before is not None and _answer(row) == _answer(before)):
+                continue
+            if before is not None and row.get("replaces") != before["id"]:
+                changed.append(CHANGED.format(assignment=row["assignment"], before=before["id"]))
+                continue
+            getattr(out, name).append(row)
+            answers[_asked(row)] = row
+    if changed:
+        raise study.Refused(changed)
     return out, payload["not_used"]
+
+
+def _asked(row: dict) -> tuple:
+    """What a row answers: one thing that an assignment asks of a person."""
+    runs = frozenset(row[m] for m in ("run", "a", "b") if row.get(m) is not None)
+    return (runs, *(row.get(m) for m in ("assignment", "step", "component", "item", "judge")))
+
+
+def _answer(row: dict) -> tuple:
+    """The answer of a row: the score, or the run that a comparison prefers."""
+    verdict = row.get("verdict")
+    return row.get("value"), row.get("of"), row.get(verdict, verdict) if verdict is not None else None
 
 
 def _of_pairs(form: str) -> bool:

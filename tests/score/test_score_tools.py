@@ -275,6 +275,112 @@ def test_a_filled_sheet_is_read_into_the_log_once(shell, blind, tmp_path):
     assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 0 and shell.stamp() == stamp
 
 
+def arm_in_items(folder):
+    """Give each arm inputs of its own, and check items named after the arm. Nothing else of the study names it."""
+    arms = {r["run"]: r["arm"] for r in rows_of(folder, C.RUNS_FILE)}
+    number = {arm: n for n, arm in enumerate(sorted(set(arms.values())))}
+    change_rows(folder, C.RUNS_FILE, lambda rows: [
+        {**r, "input": f"{number[r['arm']]}{r['input']}", "simulated": False} for r in rows])
+    change_rows(folder, C.ITEMS_FILE, lambda rows: [
+        {**r, "id": f"{arm}-{r['id']}", "input": f"{n}{r['input']}"} for arm, n in number.items() for r in rows])
+    change_rows(folder, C.SCORES_FILE, lambda rows: [
+        {**r, "item": f"{arms[r['run']]}-{r['item']}"} if r.get("item") else r for r in rows])
+
+
+def test_a_sheet_whose_items_name_the_candidate_is_refused(shell, tmp_path):
+    folder = simulated("case-items", tmp_path / "study")
+    arm_in_items(folder)
+    shell.json("study", "import", folder, "--study", "s")
+    quick_fit(shell, "s")
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "6", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form, code=1)
+    assert "would not be blind" in shell.err and not form.exists()
+
+
+def change_one(form, rubric, **more):
+    """Change the answer of the first row of a form that has been read, and set some other cells of that row."""
+    with open(form, newline="") as held:
+        rows = list(csv.DictReader(held))
+    row = rows[0]
+    scale = C.component(rubric, row["component"])["scale"]
+    row["value"] = str(scale["levels"][0] if scale["kind"] == "levels" else 0)
+    row.update(more)
+    with open(form, "w", newline="") as held:
+        out = csv.DictWriter(held, list({k: None for r in rows for k in r}))
+        out.writeheader()
+        out.writerows(rows)
+    return row
+
+
+def test_a_changed_answer_of_a_form_is_refused_unless_it_is_a_correction(shell, blind, tmp_path):
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "8", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    rubric = shell.tables("s").rubric
+    fill(form, rubric)
+    shell.json("sheet", "read", form, "--plan", plan)
+    stamp = shell.stamp()
+    old_row = shell.tables("s").scores
+    row = change_one(form, rubric)
+    held, = [r for r in old_row if r.get("assignment") == row["assignment"] and r["component"] == row["component"]]
+    shell("sheet", "read", form, "--plan", plan, code=1)
+    assert row["assignment"] in shell.err and held["id"] in shell.err and "nothing was written" in shell.err
+    assert shell.stamp() == stamp
+
+    change_one(form, rubric, replaces=held["id"])
+    got = shell.json("sheet", "read", form, "--plan", plan)
+    assert got["new"]["scores"] == 1 and got["log"]["refused"] == 0
+    live, gone = C.live(shell.tables("s").scores)
+    mine = [r for r in live if r.get("assignment") == row["assignment"] and r["component"] == row["component"]]
+    assert len(mine) == 1 and mine[0]["value"] != held["value"] and held["id"] in {e["id"] for e in gone}
+    stamp = shell.stamp()
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 0 and shell.stamp() == stamp
+    change_one(form, rubric, replaces="", observed_at="2026-12-30T09:00:00-08:00")  # the same answer, at another time
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 0 and shell.stamp() == stamp
+    change_one(form, rubric, replaces=held["id"], value=str(held["value"]), observed_at="2026-12-30T09:00:00-08:00")
+    shell("sheet", "read", form, "--plan", plan, code=1)  # what it names is not the answer that is read
+    assert mine[0]["id"] in shell.err and shell.stamp() == stamp
+
+
+def test_two_answers_to_one_question_on_a_form_are_refused(shell, blind, tmp_path):
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "8", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    rubric, stamp = shell.tables("s").rubric, shell.stamp()
+    rows = fill(form, rubric)
+    levels = C.component(rubric, rows[0]["component"])["scale"].get("levels", [0])
+    with open(form, "a", newline="") as held:
+        csv.DictWriter(held, list(rows[0])).writerow({**rows[0], "value": levels[0]})
+    shell("sheet", "read", form, "--plan", plan, code=1)
+    assert rows[0]["assignment"] in shell.err and shell.stamp() == stamp
+
+
+def test_a_changed_comparison_of_a_form_is_refused(shell, tmp_path):
+    shell.json("study", "import", simulated("pairs", tmp_path / "study"), "--study", "s", "--allow-simulated")
+    quick_fit(shell, "s", truth_of(tmp_path / "study"), relative=("final/overall",))
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell("labels", "--n", "6", "--ask", "pairs", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    with open(form, newline="") as held:
+        rows = list(csv.DictReader(held))
+    for row in rows:
+        row["choice"] = "left"
+    with open(form, "w", newline="") as held:
+        out = csv.DictWriter(held, list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+    shell.json("sheet", "read", form, "--plan", plan)
+    stamp = shell.stamp()
+    rows[0]["choice"] = "right"
+    with open(form, "w", newline="") as held:
+        out = csv.DictWriter(held, list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+    shell("sheet", "read", form, "--plan", plan, code=1)
+    assert rows[0]["assignment"] in shell.err and shell.stamp() == stamp
+
+
 def test_a_sheet_of_comparisons_is_read_beside_one_of_scores(shell, tmp_path):
     shell.json("study", "import", simulated("pairs", tmp_path / "study"), "--study", "s", "--allow-simulated")
     quick_fit(shell, "s", truth_of(tmp_path / "study"), relative=("final/overall",))
