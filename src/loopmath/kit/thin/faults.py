@@ -140,8 +140,9 @@ def _unasked(c: Customer) -> Injected:
     steps = [c.seam.add([row], "unasked.jsonl")]
     if lines:
         steps.append(c.seam.cmd("score", "add", c.seam.file("unasked-scores.jsonl", lines)))
-    return _wrap(c, steps, ["extra-1"], before, was=was, now=_quality(c, c.frame.winner),
-                 read="outcome" in row or bool(lines))
+    read = "outcome" in row or bool(lines)
+    return _wrap(c, steps, ["extra-1"], before, was=was, now=_quality(c, c.frame.winner), read=read,
+                 belief=c.seam.belief_with(c.experiment, "extra-1", c.frame.winner) if read else None)
 
 
 def _unasked_holds(c: Customer, did: Injected, final: Step) -> list[str]:
@@ -150,7 +151,13 @@ def _unasked_holds(c: Customer, did: Injected, final: Step) -> list[str]:
         out.append(f"`rests_on` counts {not_asked(final.data)} runs not asked for, not 1")
     if not_asked(did.after.data) != 1:
         out.append("the run nobody asked for is not counted in the next answer, whatever its action")
-    if did.seen["read"] and did.seen["was"] is not None and did.seen["was"] == did.seen["now"]:
+    if did.seen["belief"] == "left out":
+        out.append("the run nobody asked for is counted and has a score, and it is not among the runs the belief "
+                   "is handed")
+    elif did.seen["belief"] == "same":  # asked of the engine: a scorer that fits all readings together moves the
+        out.append(f"the run nobody asked for is counted, and the engine believes the same of {c.frame.winner} on "
+                   "the same scores with it and without it: the belief did not use it")  # quality by itself
+    elif did.seen["read"] and did.seen["was"] is not None and did.seen["was"] == did.seen["now"]:
         out.append(f"the run nobody asked for is counted, and the quality of {c.frame.winner} in `describe` is "
                    f"{did.seen['now']} with it and without it: the belief did not use it")
     return out

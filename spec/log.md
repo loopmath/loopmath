@@ -7,12 +7,13 @@ The log is the record of what happened: the runs, the scores, the decisions and 
 - **A log is a folder.** Every `*.jsonl` file directly in it is a file of the log. Its sub folder `docs/` holds attached files, each named by the sha256 of its bytes: `docs/<sha256>.json` when the bytes are JSON, else `docs/<sha256>.bin`.
 - A file holds JSON lines in UTF-8, one object per line. Blank lines are skipped. A line ends at `\n` only.
 - **Nobody edits or deletes a line.** A correction is a new line.
-- **loopmath writes to one file per machine,** `<writer id>.jsonl`. A customer's runner appends to files of its own in the same folder.
+- **loopmath writes to one file per machine,** `<writer id>.jsonl`. The writer id is `writer` under `[log]` in `config.toml` of the root folder, else the machine's name. A customer's runner appends to files of its own in the same folder.
 - **Where it is.** `--log DIR`, which can be given more than once; else the folders under `[log]` in `config.toml` of the root folder; else `log` under the root folder (`LOOPMATH_HOME`). Several folders are read as one log. loopmath writes only to the first one named and only reads the others. A check of whether an id is already there looks at all of them.
 
 ```toml
 [log]
 folders = ["log", "/mnt/team/other-machine"]
+writer = "build-3"
 ```
 
 - **Order does not matter.** The same lines in other files, or in another order, mean the same. Where "earlier" or "newest" decides, the line's time does, as an instant, and then its id. A run line's time is its `ended_at`, else its `started_at`; every other line's is `at`. A line with no time comes first.

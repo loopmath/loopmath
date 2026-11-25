@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from loopmath import cmd
-from loopmath.app import BadConfig, NotReal, build, folders_in_config
+from loopmath.app import BadConfig, NotReal, build, folders_in_config, writer_in_config
 from loopmath.cmd.entry import Group
 from loopmath.contracts import answers, builders, testing
 
@@ -291,6 +291,21 @@ def test_folders_in_the_config(tmp_path, shell):
         assert "config.toml" in shell.json("next", "--home", home, code=1)["error"]
 
 
+def test_the_writer_in_the_config_holds_wherever_the_folders_are(tmp_path, shell):
+    home = tmp_path / "h"
+    home.mkdir()
+    assert writer_in_config(home) is None and build(home=home).log.writer == "fake"
+    (home / "config.toml").write_text('[log]\nwriter = "build-3"\n')
+    for app in (build(home=home), build(home=home, logs=[tmp_path / "elsewhere"])):
+        assert app.log.writer == "build-3"
+    assert build(use={"log": lambda folders: folders}).log == ()  # with no name to give, the folders alone
+    for text in ("[log]\nwriter = 3\n", '[log]\nwriter = " "\n'):
+        (home / "config.toml").write_text(text)
+        with pytest.raises(BadConfig):
+            writer_in_config(home)
+        assert "[log] writer must be a name" in shell.json("next", "--home", home, code=1)["error"]
+
+
 def test_a_command_is_added_by_adding_a_file(tmp_path, capsys, monkeypatch):
     import loopmath.cmd.ui
 
@@ -376,7 +391,7 @@ def test_a_log_that_cannot_be_written_ends_the_command_with_words(capsys):
 
     with pytest.raises(Stop) as stopped:
         append(SimpleNamespace(json=True), build({"log": Full}), [testing.a_row("r-1")])
-    assert "the log could not be written: No space left on device" in str(stopped.value)
+    assert "the log cannot be written: No space left on device" in str(stopped.value)
     assert stopped.value.code == 1 and "again" in stopped.value.hint and not capsys.readouterr().out
 
 

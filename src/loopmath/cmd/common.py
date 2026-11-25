@@ -22,12 +22,14 @@ class Stop(Exception):
 
 def open_app(args: argparse.Namespace, app: Any = None) -> Any:
     """The application of a command: the one given, or the default one, at the folders the options name."""
-    from ..app import BadConfig, build
+    from ..app import BadConfig, build, writer_in_config
 
     root, logs = getattr(args, "home", None), getattr(args, "log", None) or ()
     made = app.at(root, logs) if app is not None else build(home=home(root), logs=logs)
     try:
         made.folders()
+        if made.home is not None:
+            writer_in_config(made.home)
     except BadConfig as exc:
         raise Stop(str(exc)) from None
     return made
@@ -100,7 +102,8 @@ def append(args: argparse.Namespace, app: Any, lines: list[Any]) -> int:
     try:
         report = app.log.append(lines)
     except OSError as exc:
-        raise Stop(f"the log could not be written: {exc.strerror or exc}", EXIT_USER,
+        where = f"{exc.filename}: " if exc.filename else ""
+        raise Stop(f"the log cannot be written: {where}{exc.strerror or exc}", EXIT_USER,
                    "mend the folder and run the command again; a line that is there already is left as it is") from None
     text = [f"written {report.count('written')}, unchanged {report.count('unchanged')}, "
             f"refused {report.count('refused')}"]
