@@ -1,20 +1,23 @@
 """The main belief of everything in a log, for `describe` with no experiment and for live work.
 
 The fit is automatic (D14). It is made when it is asked for and the log has changed, and kept beside the store under
-the store's `as_of`. It reads, each under its own source: the store's documents, the runs that ship with loopmath, and
-the shared priors that are active, which the application's `PriorSource` gives. A run of an experiment has one quality,
-the `Scorer`'s. The clock is not read: the fit is made as of the newest time in what it reads, so it is the same after
-the store was deleted.
+the store's `as_of`, with what the `Scorer` said. It reads, each under its own source: the store's documents, the runs
+that ship with loopmath, and the shared priors that are active, which the application's `PriorSource` gives. All of it
+is of one state of the log (`_read`). A run of an experiment has one quality, the `Scorer`'s, and one that has none is
+in no fit. The clock is not read: the fit is made as of the newest time in what it reads, so it is the same after the
+store was deleted.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import math
 import os
+import uuid
 import zipfile
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -27,18 +30,18 @@ from ..belief.design import CANDIDATE_DESIGN_VERSION, ParsedRun, Unusable, candi
 from ..belief.fit import RunQuality
 from ..belief.priors import bundle_entries
 from ..belief.state import FitState
-from ..contracts import pipeline
+from ..contracts import answers, pipeline, prices as price_tables
 from ..contracts.canon import short
-from ..contracts.cost import run_usd
+from ..contracts.cost import COST_KEY, WORKED_OUT, of_document, run_usd
 from ..contracts.experiment import Experiment, Goal
-from ..contracts.interfaces import Design, ScoreInput
+from ..contracts.interfaces import Design, ScoreInput, ScoreResult
 from ..contracts.project import LOG_KEY
-from ..contracts.state import LoopState, RunRow, overview, run_rows
+from ..contracts.state import LoopState, Overview, RunRow, overview, run_rows
 from ..contracts.times import START, instant
 from ..harness_runs.ocp import to_ocp
 from ..harness_runs.rows import SCHEMA as ROW_SCHEMA
 from ..types import Configuration, Task
-from .main import USER, Everything, said_of
+from .main import USER, Everything, not_fitted, said_of
 from .main_reads import Pair, Reads, Subject, empty_state
 
 HELD = "__belief__"  # the member of a kept fit with everything that is no array
@@ -46,7 +49,7 @@ HELD = "__belief__"  # the member of a kept fit with everything that is no array
 
 @dataclass
 class Gathered:
-    """What the belief of everything is made from."""
+    """What the belief of everything is made from. `scores` is what the scorer said, by experiment."""
 
     documents: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # the store's, each with its source
     quality: dict[str, RunQuality] = field(default_factory=dict)  # by the id in the document, as `candidates`
@@ -62,6 +65,9 @@ class Gathered:
     parsed: dict[str, list[ParsedRun]] = field(default_factory=dict)  # by key
     of_experiment: dict[str, str] = field(default_factory=dict)
     warnings: list[Mapping[str, Any]] = field(default_factory=list)
+    merged: list[Mapping[str, Any]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # what the belief does not fit of a design
+    scores: dict[str, ScoreResult] = field(default_factory=dict)
     unread: Counter = field(default_factory=Counter)  # the runs the belief cannot read, by why
 
     def take(self, document: Mapping[str, Any], key: str | None = None) -> ParsedRun | None:
@@ -77,9 +83,9 @@ class Gathered:
         return parsed
 
 
-def gather(app: Any) -> Gathered:
-    """Read, score and design everything in a store that was refreshed."""
-    out, seen = Gathered(), overview(app.store)
+def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult]) -> Gathered:
+    """Design and score everything in a state of the store. `scores` is what the scorer has said of that state."""
+    out = Gathered(scores=dict(scores))
     for found in seen.experiments:
         _experiment(app, found, seen.states[found.id], out)
     for document in seen.others:
@@ -92,14 +98,18 @@ def _experiment(app: Any, found: Experiment, state: LoopState, out: Gathered) ->
     """Take an experiment, scored and designed as `contracts.pipeline.look_at` does it."""
     used = [(ident, state.runs[ident], c) for ident, c in sorted(state.counted.items()) if c.used]
     keep = {ident for ident, _, _ in used}
-    scores = app.scorer.score(ScoreInput(
-        found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": c.block} for i, r, c in used),
-        tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped)))
+    if found.id not in out.scores:
+        out.scores[found.id] = app.scorer.score(ScoreInput(
+            found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": c.block} for i, r, c in used),
+            tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped)))
+    scores = out.scores[found.id]
     design = app.designer.design(found, sorted({r.arm for _, r, _ in used}))
     at = {key: f"{found.id}/{key}" for key in dict.fromkeys(design.keys.values())}
     out.keys.update({f"{found.id}/{name}": at[key] for name, key in design.keys.items()})
     out.listed += [at[k] for k in design.listed]
     out.warnings += [*design.warnings, *scores.warnings]
+    out.merged += design.merged
+    out.notes += [f"{found.id}: {note}" for note in not_fitted(design)]
     passes = found.goal.kind == "cost_per_accepted"
     for key, mine in at.items():
         held = design.parts.get(key)
@@ -112,16 +122,12 @@ def _experiment(app: Any, found: Experiment, state: LoopState, out: Gathered) ->
         hints = [design.cost_hints[n] for n in (key, *design.names_of(key)) if n in design.cost_hints]
         if hints:
             out.cost_hints[mine] = hints[0]
-    rows = {r.run: r for r in run_rows(state, scores, design, found)}
-    for ident, run, _ in used:
-        mine, document = at[design.key_of(run.arm)], state.documents[ident]
+    for row in run_rows(state, scores, design, found):
+        mine, document = at[row.key], state.documents[row.run]
         out.take(document, mine)
         out.candidates[document["run"]["id"]] = candidate_nodes(mine, out.parts.get(mine))
-        row = rows.get(ident)
-        out.quality[document["run"]["id"]] = said_of(found.goal, None if row is None else row.quality)
-        if row is not None:
-            out.rows.append(RunRow(ident, mine, row.task, row.quality, row.quality_sd, row.usd, row.block, row.asked,
-                                   row.chosen))
+        out.quality[document["run"]["id"]] = said_of(found.goal, row.quality)
+        out.rows.append(replace(row, key=mine))
 
 
 def _other(document: Mapping[str, Any], out: Gathered) -> None:
@@ -164,32 +170,87 @@ def newest(documents: Iterable[Mapping[str, Any]]) -> datetime:
     return out
 
 
-def state_of(app: Any, full: bool = False, held: Gathered | None = None) -> FitState:
-    """The belief of everything in a refreshed store: the one that is kept, or a new one, which is then kept."""
-    path, key = _path(app, full), _key(app, full)
-    kept = _load(path, key) if path is not None else None
-    if kept is not None:
-        return kept
-    held, config = held if held is not None else gather(app), settings(app)
-    if full:
-        belief = config.get("belief") if isinstance(config.get("belief"), dict) else {}
-        config = {**config, "belief": {**belief, "success_head": "sampled"}}
-    documents = [*held.documents, *bundle_entries(), *shared(app)]
+def paid_for(document: Mapping[str, Any], prices: Any) -> list[tuple[float, bool] | None]:
+    """The dollars of each attempt of a document that the store folded, and whether they were worked out from its
+    tokens: what was paid stays as it was stated, and where every attempt has dollars they sum to the run's. None for an
+    attempt with none. Empty for a document that was not folded."""
+    attempts = document.get("attempts") or []
+    if COST_KEY not in (document["run"].get("ext") or {}):
+        return []
+    usd, source = run_usd(document)
+    if usd is not None and len(attempts) == 1:
+        return [(float(usd), source == WORKED_OUT)]
+    each = [of_document({"attempts": [a]}, prices) for a in attempts]
+    total = math.fsum(e["usd"] or 0.0 for e in each)
+    by = usd / total if usd is not None and total not in (0.0, usd) and all(e["usd"] is not None for e in each) else 1.0
+    return [None if e["usd"] is None else (e["usd"] * by, e["source"] == WORKED_OUT) for e in each]
+
+
+@dataclass
+class Kept:
+    """A belief as it is kept: what was assembled, None when there was nothing to fit, and what the scorer said."""
+
+    made: beliefs.Assembled | None
+    scores: Mapping[str, ScoreResult]
+
+    def state(self, config: Mapping[str, Any]) -> FitState:
+        """The state of the belief."""
+        return empty_state(config) if self.made is None else self.made.state()
+
+
+def _read(app: Any, full: bool, rows: bool = True) -> tuple[FitState, Gathered | None]:
+    """The belief of everything in the log, the one that is kept or a new one, and with `rows` what it was made from.
+    The documents, the scores and the priors are of one state of the log, which the key names (D9). It is read again
+    when the log moves meanwhile. Raises Moved."""
+    for _ in range(pipeline.TRIES):
+        pipeline.refresh(app)
+        as_of, config = dict(app.store.as_of), settings(app)
+        path, key = _path(app, full), _key(app, full, as_of, config)
+        kept = _load(path, key) if path is not None else None
+        if kept is not None and not rows:
+            return kept.state(config), None
+        seen = overview(app.store)
+        held = gather(app, seen, {} if kept is None else kept.scores)
+        others = [*bundle_entries(), *shared(app)] if kept is None else []
+        table = price_tables.load(app.prices) if kept is None else None
+        # A prior is read from the log itself, and the prices from their file, which may be newer than the store.
+        same = kept is not None or (app.log.stamp(), price_tables.digest(table)) == (as_of["log"], as_of["prices"])
+        if not (same and seen.as_of == as_of == app.store.as_of):
+            continue
+        if kept is None:
+            kept = Kept(_assembled(held, [*held.documents, *others], key, config, full, table), held.scores)
+            if path is not None:
+                _keep(path, key, kept)
+        return kept.state(config), held
+    raise pipeline.Moved
+
+
+def _assembled(held: Gathered, documents: Sequence[tuple[str, dict[str, Any]]], key: str, config: Mapping[str, Any],
+               full: bool, prices: Any) -> beliefs.Assembled | None:
+    """Today's fit of some documents. The quick fit is the quick one whatever the settings say (D14). The first document
+    of an id is the one that is read."""
+    paid: dict[str, list[tuple[float, bool] | None]] = {}
+    for _, document in documents:
+        paid.setdefault(str(document["run"]["id"]), paid_for(document, prices))
+    belief = config.get("belief") if isinstance(config.get("belief"), dict) else {}
+    config = {**config, "belief": {**belief, "success_head": "sampled" if full else "eb"}}
     try:
-        made = beliefs.assemble(documents, fit_id=key, config=config, full=False, quality=held.quality,
-                                candidates=held.candidates, now=newest(d for _, d in documents))
+        return beliefs.assemble(documents, fit_id=key, config=config, full=False, quality=held.quality,
+                                candidates=held.candidates, paid=paid, now=newest(d for _, d in documents))
     except beliefs.NothingToFit:
-        return empty_state(config)
-    if path is not None:
-        _keep(path, key, made)
-    return made.state()
+        return None
 
 
-def _key(app: Any, full: bool) -> str:
+def state_of(app: Any, full: bool = False) -> FitState:
+    """The state of the belief of everything in the log."""
+    return _read(app, full, rows=False)[0]
+
+
+def _key(app: Any, full: bool, as_of: Mapping[str, Any], config: Mapping[str, Any]) -> str:
     """What a fit depends on: the state of the store, and what the belief is made with."""
     made_with = {name: app.name_of(name) for name in ("scorer", "designer", "prior_source")}
-    return short("fit-", {"as_of": dict(app.store.as_of), "design": CANDIDATE_DESIGN_VERSION, "full": full,
-                          "config": settings(app), "software": __version__, **made_with}, 24)
+    return short("fit-", {"as_of": answers.plain_as_of(as_of), "design": CANDIDATE_DESIGN_VERSION, "full": full,
+                          "config": dict(config), "software": __version__, **made_with}, 24)
 
 
 def _path(app: Any, full: bool) -> Path | None:
@@ -197,21 +258,25 @@ def _path(app: Any, full: bool) -> Path | None:
     return None if app.home is None else Path(app.home) / "store" / "belief" / f"{'full' if full else 'quick'}.npz"
 
 
-def _keep(path: Path, key: str, made: beliefs.Assembled) -> None:
-    """Keep a belief. One that cannot be written is not kept, and is made again when it is asked for."""
-    text = json.dumps({"key": key, "meta": made.meta, "design": made.design}).encode("utf-8")
+def _keep(path: Path, key: str, kept: Kept) -> None:
+    """Keep a belief, written beside its file and renamed, since two processes may do so. One that cannot be written is
+    not kept, and is made again when it is asked for."""
+    scores = {ident: {"quality": {run: list(v) for run, v in s.quality.items()},
+                      "warnings": [dict(w) for w in s.warnings]} for ident, s in kept.scores.items()}
+    made = {} if kept.made is None else {"meta": kept.made.meta, "design": kept.made.design}
+    text = json.dumps({"key": key, "scores": scores, **made}).encode("utf-8")
     data = io.BytesIO()
-    np.savez(data, **made.arrays, **{HELD: np.frombuffer(text, dtype=np.uint8)})
+    np.savez(data, **({} if kept.made is None else kept.made.arrays), **{HELD: np.frombuffer(text, dtype=np.uint8)})
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_name(f".{path.stem}-{os.getpid()}.part")
+        part = path.with_name(f".{path.stem}-{uuid.uuid4().hex}.part")
         part.write_bytes(data.getvalue())
         os.replace(part, path)
     except OSError:
         pass
 
 
-def _load(path: Path, key: str) -> FitState | None:
+def _load(path: Path, key: str) -> Kept | None:
     """The belief that is kept, when it is the one asked for. A file that cannot be read is as none."""
     try:
         with np.load(path, allow_pickle=False) as found:
@@ -219,8 +284,10 @@ def _load(path: Path, key: str) -> FitState | None:
         said = json.loads(arrays.pop(HELD).tobytes().decode("utf-8"))
         if said["key"] != key:
             return None
-        return beliefs.Assembled(said["meta"], said["design"], arrays).state()
-    except (OSError, EOFError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+        scores = {ident: ScoreResult({run: (v, sd) for run, (v, sd) in s["quality"].items()},
+                                     warnings=tuple(s["warnings"])) for ident, s in said["scores"].items()}
+        return Kept(beliefs.Assembled(said["meta"], said["design"], arrays) if "meta" in said else None, scores)
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
         return None
 
 
@@ -228,14 +295,13 @@ def _load(path: Path, key: str) -> FitState | None:
 
 
 def everything(app: Any, full: bool = False) -> Everything:
-    """The belief of everything in a refreshed store. The full fit samples the chance that a run is accepted."""
-    held = gather(app)
-    state = state_of(app, full, held)
+    """The belief of everything in the log. The full fit samples the chance that a run is accepted."""
+    state, held = _read(app, full)
     keys = list(dict.fromkeys(held.keys.values()))
     tasks = list(dict.fromkeys(t for k in keys for t in held.own_tasks[k]))
     found = Experiment(id="", digest="", tasks=tuple(tasks), held_back=(), candidates=(),
                        goal=Goal("best_under_cost", "quality"), scoring=(), judges=(), budget={}, acceptance_rule={})
-    design = Design(held.keys, tuple(held.listed), held.parts, cost_hints=held.cost_hints,
+    design = Design(held.keys, tuple(held.listed), held.parts, merged=tuple(held.merged), cost_hints=held.cost_hints,
                     warnings=tuple(held.warnings))
     return Everything(Reads(state, _subjects(held, keys), _tasks(held)), found, design, held.rows, held.own_tasks,
                       held.weights, _notes(held), "full" if full else "quick")
@@ -289,8 +355,9 @@ def _tasks(held: Gathered) -> Any:
 
 
 def _notes(held: Gathered) -> list[str]:
-    """The runs that the belief of everything does not use."""
-    return ["this belief does not read every run: " + beliefs.dropped_text(dict(held.unread))] if held.unread else []
+    """The runs that the belief of everything does not use, and what it does not fit."""
+    unread = ["this belief does not read every run: " + beliefs.dropped_text(dict(held.unread))] if held.unread else []
+    return [*unread, *held.notes]
 
 
 class MainLiveBelief:
@@ -340,5 +407,4 @@ class MainLiveBelief:
 
 def live_belief(app: Any, full: bool = False) -> MainLiveBelief:
     """The factory of the live belief: of what the log holds now."""
-    pipeline.refresh(app)
     return MainLiveBelief(state_of(app, full))

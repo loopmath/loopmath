@@ -3,6 +3,7 @@
 import ast
 import json
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from loopmath.belief.state import FitState
 from loopmath.contracts import builders, pipeline
 from loopmath.contracts.builders import Arm, Truth
 from loopmath.contracts.interfaces import Design
+from loopmath.contracts.state import RunRow
 from loopmath.engines.main import MainEngine
 
 TASKS = {"t1": -0.05, "t2": 0.0, "t3": 0.05}
@@ -122,6 +124,99 @@ def test_the_effects_of_parts():
     assert engine_of(named()).effects() == []
 
 
+def two_prompts(quality, n=16):
+    """Runs of two candidates that only differ in their prompt, each with one quality."""
+    truth = Truth(arms={"old": Arm(0.5, 1.0, {"prompt": "v1"}, base=True), "new": Arm(0.5, 1.0, {"prompt": "v2"})},
+                  tasks={"t1": 0.0})
+    experiment, design, made = rows_of(truth, blocks=n)
+    engine = MainEngine(experiment, design)
+    engine.add([replace(r, quality=quality[r.key]) for r in made])
+    return engine
+
+
+def test_an_effect_is_the_change_that_is_fitted():
+    """Where only the prompt varies, its effect is the difference of the two qualities."""
+    engine = two_prompts({"old": 0.1, "new": 0.9})
+    q = engine.q(["old", "new"])
+    up, down = (next(e for e in engine.effects() if e["value"] == v) for v in ("v2", "v1"))
+    assert q[1] - q[0] > 0.7 and up["effect"] == pytest.approx(q[1] - q[0], abs=1e-9)
+    assert down["effect"] == pytest.approx(q[0] - q[1], abs=1e-9)
+    mean, cov = engine.normal(["old", "new"])
+    assert up["sd"] == pytest.approx(np.sqrt(np.array([-1, 1]) @ cov @ np.array([-1, 1])), rel=0.1)
+    assert -1 <= up["lo"] < up["effect"] < up["hi"] <= 1
+
+
+def test_an_effect_is_read_with_the_other_parts_of_each_candidate():
+    engine = engine_of(Truth(arms={"old": Arm(0.3, 1.0, {"prompt": "v1", "size": "s"}, base=True),
+                                   "one": Arm(0.5, 1.0, {"prompt": "v2", "size": "s"}),
+                                   "two": Arm(0.6, 1.0, {"prompt": "v1", "size": "l"}),
+                                   "all": Arm(0.8, 1.0, {"prompt": "v2", "size": "l"})}, tasks=dict(TASKS)), blocks=6)
+    q = dict(zip(engine.keys, engine.q(engine.keys)))
+    effects = {(e["part"], e["value"]): e["effect"] for e in engine.effects()}
+    assert effects["prompt", "v2"] == pytest.approx((q["one"] - q["old"] + q["all"] - q["two"]) / 2, abs=1e-9)
+    assert effects["size", "l"] == pytest.approx((q["two"] - q["old"] + q["all"] - q["one"]) / 2, abs=1e-9)
+
+
+# What a design has and this belief has not.
+
+
+def eight(design_of, quality, repeats=8):
+    """A belief of every combination of three parts with two values each, under a design."""
+    parts = {f"k{a}{b}{c}": {"a": a, "b": b, "c": c} for a in (0, 1) for b in (0, 1) for c in (0, 1)}
+    experiment, _, _ = rows_of(named())
+    engine = MainEngine(experiment, design_of(parts))
+    engine.add([RunRow(f"run_{k}_{i}", k, "t1", quality(p), 0.0, 1.0, f"b{i}", True)
+                for k, p in parts.items() for i in range(repeats)])
+    return engine
+
+
+def crossed(parts):
+    """A design with a column for each part, and one for where the first two differ."""
+    return Design({k: k for k in parts}, tuple(parts), parts, ("a=1", "b=1", "c=1", "a & b"),
+                  {k: (p["a"], p["b"], p["c"], float(p["a"] != p["b"])) for k, p in parts.items()})
+
+
+def test_a_belief_says_which_interaction_it_does_not_fit():
+    """It has a node for each part (the plan's item 4), so the two parts do nothing here, and the notes say why."""
+    engine = eight(crossed, lambda p: 0.8 if p["a"] != p["b"] else 0.2)
+    assert np.allclose(engine.q(engine.keys), 0.5, atol=0.05)
+    (note,) = engine.notes()
+    assert "no interactions" in note and note.endswith(": a & b")
+    plain = eight(lambda parts: replace(crossed(parts), columns=("a=1", "b=1", "c=1"),
+                                        rows={k: v[:3] for k, v in crossed(parts).rows.items()}), lambda p: 0.5)
+    assert plain.notes() == []
+
+
+def two_at_once(**more):
+    """A belief under a design that has two parts in one column, since they always change together."""
+    parts = {"old": {"prompt": "v1", "tools": "none", "size": "s"},
+             "new": {"prompt": "v2", "tools": "web", "size": "s"},
+             "big": {"prompt": "v2", "tools": "web", "size": "l"}}
+    design = Design({k: k for k in parts}, tuple(parts), parts, ("prompt=v2 + tools=web", "size=l"),
+                    {"old": (0.0, 0.0), "new": (1.0, 0.0), "big": (1.0, 1.0)}, **more)
+    experiment, _, _ = rows_of(named())
+    engine = MainEngine(experiment, design)
+    engine.add([RunRow(f"run_{k}_{i}", k, "t1", q, 0.0, 1.0, f"b{i}", True)
+                for k, q in (("old", 0.3), ("new", 0.6), ("big", 0.7)) for i in range(8)])
+    return engine
+
+
+def test_parts_that_the_design_merged_have_no_effect_of_their_own():
+    merged = ({"parts": ["prompt=v2", "tools=web"], "why": "they always change together"},)
+    engine = two_at_once(merged=merged)
+    assert {e["part"] for e in engine.effects()} == {"size"}
+    assert any("prompt=v2 and tools=web" in n and "they always change together" in n for n in engine.notes())
+    assert any("no effect" in n and "prompt and tools" in n for n in engine.notes())
+    assert {e["part"] for e in two_at_once().effects()} == {"prompt", "tools", "size"}
+
+
+def test_a_column_that_stands_for_an_interaction_too_is_said_and_merges_no_parts():
+    merged = ({"parts": ["size=l", "prompt=v2 & tools=web"], "why": "they mark the same candidates"},)
+    engine = two_at_once(merged=merged)
+    assert {e["part"] for e in engine.effects()} == {"prompt", "tools", "size"}
+    assert any("prompt=v2 & tools=web" in n for n in engine.notes())
+
+
 # The options of a setting.
 
 
@@ -138,12 +233,54 @@ def a_document(options=None, usd=0.5):
 
 def test_the_options_of_a_setting_are_parts():
     plain, asked = (rows.parse_run(a_document(o), origin="user") for o in (None, {"temperature": "0.2"}))
-    terms = [{t[0] for t in rows.run_rest(rows.structure(p.config))} for p in (plain, asked)]
+    shapes = [rows.structure(p.config, options=True) for p in (plain, asked)]
+    terms = [{t[0] for t in rows.run_rest(st)} for st in shapes]
     more = terms[1] - terms[0]
     assert more and all(n.startswith("cpart:") for n in more) and not terms[0] - terms[1]
-    cost = [{t[0] for t in rows.cost_rest(rows.structure(p.config), next(iter(p.config.settings)), 1)}
-            for p in (plain, asked)]
+    cost = [{t[0] for t in rows.cost_rest(st, next(iter(st.settings)), 1)} for st in shapes]
     assert cost[1] - cost[0] == more
+
+
+def option_nodes(options):
+    """The option nodes of a document as a fit has them."""
+    made = assemble([("user", a_document(options))], fit_id="f").state()
+    return {n for n in made.heads["success"].nodes if n.startswith("cpart:")}
+
+
+def test_an_option_has_the_type_it_was_stated_with():
+    one, text = option_nodes({"n": 1}), option_nodes({"n": "1"})
+    assert one == {"cpart:n=1"} and text == {'cpart:n="1"'}
+    assert option_nodes({"n": True}) == {"cpart:n=true"} and option_nodes({"n": 1.0}) == one
+
+
+def test_the_members_of_an_option_are_in_no_order():
+    one, two = (option_nodes({"tool": t}) for t in ({"a": 1, "b": [2, "x"]}, {"b": [2, "x"], "a": 1}))
+    assert one == two == {'cpart:tool={"a":1,"b":[2,"x"]}'}
+
+
+def test_an_id_that_is_worked_out_is_the_one_it_was():
+    """The id of a configuration that states none is made of the options as text."""
+    ids = []
+    for value in (1, "1"):
+        configuration = a_document({"n": value})["run"]["configuration"]
+        del configuration["id"]
+        ids.append(rows.config_from_doc(configuration).id)
+    assert ids[0] == ids[1]
+
+
+def test_a_fit_without_options_reads_none():
+    """A fit of an earlier design has no node of an option, and what it predicts stays what it was."""
+    docs = [("user", a_document())]
+    state = assemble(docs, fit_id="f", now=datetime(2026, 11, 1, tzinfo=timezone.utc)).state()
+    config = rows.parse_run(docs[0][1], origin="user").config
+    asked = replace(config, settings={p: replace(s, options={"mode": "fast"}) for p, s in config.settings.items()})
+    task = rows.parse_run(docs[0][1], origin="user").task
+    assert state.meta["design_version"] == 5
+    plain, more = (state.predict(task, c, None) for c in (config, asked))
+    assert plain.p_success.mean == more.p_success.mean and plain.cost.usd.mean == more.cost.usd.mean
+    with_options = assemble([("user", a_document({"mode": "fast"}))], fit_id="f").state()
+    plain, more = (with_options.predict(task, c, None) for c in (config, asked))
+    assert plain.p_success.mean != more.p_success.mean and plain.cost.usd.mean != more.cost.usd.mean
 
 
 def test_the_version_says_that_options_are_in_the_design():

@@ -203,13 +203,14 @@ def _excluded(source: str, without: tuple[str, ...]) -> bool:
 
 def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[str, ...] = (),
              now: datetime | None = None, q_by_tier: dict[str, float] | None = None,
-             dropped: Counter | None = None, overlap: Counter | None = None):
+             dropped: Counter | None = None, overlap: Counter | None = None,
+             paid: Mapping[str, Sequence] | None = None):
     """The documents `collect_rows` reads, as `(origin, document, ParsedRun)` in order, with its admission rules:
     origins in `without`, the store's copy over a shipped one, unusable documents, repeated run ids and sources in
     `without`. `dropped` and `overlap` take the counts `collect_rows` reports. A flow run is parsed with no
     combined quality (`quality=(None, None)`), so admission fits nothing. A document or `run` that is not an
     object is unreadable before any rule reads its run id; a run whose signals no reader can walk
-    (`outcome.unreadable_signals`) is unreadable before it is parsed."""
+    (`outcome.unreadable_signals`) is unreadable before it is parsed. `paid` is as `collect_rows` takes it."""
     dropped = Counter() if dropped is None else dropped
     overlap = Counter() if overlap is None else overlap
     now = now or datetime.now().astimezone()
@@ -237,7 +238,8 @@ def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[s
             dropped[shape] += 1
             continue
         try:
-            pr = parse_run(doc, now=now, origin=origin, q_by_tier=q_by_tier, quality=(None, None))
+            pr = parse_run(doc, now=now, origin=origin, q_by_tier=q_by_tier, quality=(None, None),
+                           paid=(paid or {}).get(str((doc.get("run") or {}).get("id")), ()))
         except Unusable as exc:
             dropped[str(exc)] += 1
             continue
@@ -262,12 +264,14 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
                  now: datetime | None = None, features: FeatureSet | None = None,
                  q_by_tier: dict[str, float] | None = None, own_success: bool = False,
                  seats: str = design_rows.SEAT_RULE, quality: Mapping[str, RunQuality] | None = None,
-                 candidates: Mapping[str, tuple[str, ...]] | None = None):
+                 candidates: Mapping[str, tuple[str, ...]] | None = None,
+                 paid: Mapping[str, Sequence] | None = None):
     """Rows of every head from run documents, plus counts of what was used and dropped.
 
     `quality` gives, by run id, what a scorer says of a run (`RunQuality`). Such a run's score and success rows come
     from it, and no judge fit is made for it. `candidates` gives, by run id, the nodes of the run's candidate
-    (`design.candidate_nodes`), which then are in its rows.
+    (`design.candidate_nodes`), which then are in its rows. `paid` gives, by run id, the dollars of a run's attempts
+    (`design.parse_run`), which then are not priced here.
 
     `seats` (config `belief.seat_weights`, `design.seat_rule`): the seat rule of the success and score rows.
 
@@ -325,7 +329,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
         return False
 
     for _, doc, pr in admitted(docs, without=without, now=now, q_by_tier=q_by_tier, dropped=dropped,
-                               overlap=overlap):
+                               overlap=overlap, paid=paid):
         if pr.source == "user" and pr.task.extra.get("source_label"):
             labels[pr.task.extra["source_label"]] += 1
         for reason, n in pr.dropped.items():
@@ -335,7 +339,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
         tally.add(pr.task, task_features(pr.task, features), pr.run_id, pr.source)
         chain = [n for n, _, _ in task_terms(pr.task, pr.source) if n.split(":", 1)[0] in TASK_LEVELS]
         config_support[pr.config.id].update(chain + ["all"])
-        st = structure(pr.config, pr.factors, pr.flow, candidates.get(pr.run_id, ()))
+        st = structure(pr.config, pr.factors, pr.flow, candidates.get(pr.run_id, ()), options=True)
         if pr.harness is not None:
             _add_variant(variants, pr, st)
         ttype = pr.task.type
@@ -432,22 +436,22 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
 
 def _as_said(doc: dict, rule: AcceptanceRule, said: RunQuality, *, now: datetime,
              q_by_tier: dict[str, float] | None = None) -> Evidence:
-    """A run's outcome with a scorer's quality in place of its own readings of that score. Where the rule asks for the
-    score, whether the run is accepted is as sure as a verified outcome: the scorer took what its judges get wrong out
-    already. A check that the rule requires, and a late event, count as they always do."""
+    """A run's outcome with a scorer's quality in place of its own readings of that score. Where the scorer says whether
+    the run is accepted, that is the outcome, whatever the run's own rule asks for, and as sure as a verified one: the
+    scorer took what its judges get wrong out already. Where it does not, the run's other signals count as they always
+    do."""
     asks = rule.score is not None and rule.score.name == said.score
     ev = design_rows.run_evidence(doc, replace(rule, score=None) if asks else rule, now=now, q_by_tier=q_by_tier,
                                   quality=(None, None))
     scores = {k: v for k, v in ev.scores.items() if k != said.score}
     if said.value is not None:
         scores[said.score] = float(said.value)
+    if said.accepted is not None:
+        return replace(ev, z=float(said.accepted), q=float({**TIER_Q, **(q_by_tier or {})}["verified"]),
+                       tier="verified", scores=scores)
     if not asks or ev.z == 0.0 or any(r.startswith("unusable:") for r in ev.reasons):
         return replace(ev, scores=scores)
-    z = None if said.accepted is None else float(said.accepted)
-    if z == 1.0 and rule.requires and ev.z is None:
-        z = None  # a check it requires is missing
-    tier = ev.tier if rule.requires else "verified"
-    return replace(ev, z=z, q=float({**TIER_Q, **(q_by_tier or {})}[tier]), tier=tier, scores=scores)
+    return replace(ev, z=None, scores=scores)
 
 
 def _add_variant(variants: dict[str, dict], pr, st) -> None:
@@ -818,11 +822,11 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
              no_prior: bool = False, without: Iterable[str] = (), full: bool = False, now: datetime | None = None,
              bundle_dir: Path | None = None, benchmarks: Path | None = None, eb: bool = True,
              quality: Mapping[str, RunQuality] | None = None,
-             candidates: Mapping[str, tuple[str, ...]] | None = None, said: Mapping[str, Any] | None = None,
-             started: float | None = None) -> Assembled:
+             candidates: Mapping[str, tuple[str, ...]] | None = None, paid: Mapping[str, Sequence] | None = None,
+             said: Mapping[str, Any] | None = None, started: float | None = None) -> Assembled:
     """The belief of some documents, in memory. It reads them, the packaged benchmark and price data, and nothing else:
-    `config` is the table of a config.toml. `quality` and `candidates` are as `collect_rows` takes them, and `said` is
-    for the meta. Raises UnknownSource or NothingToFit."""
+    `config` is the table of a config.toml. `quality`, `candidates` and `paid` are as `collect_rows` takes them, and
+    `said` is for the meta. Raises UnknownSource or NothingToFit."""
     started = time.monotonic() if started is None else started
     now = now or datetime.now().astimezone()
     without, config = tuple(without), dict(config or {})
@@ -842,7 +846,7 @@ def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, con
     (heads_rows, score_info, dropped, runs_by_source, config_support, checks, overlap,
      labels, tally, variants) = collect_rows(docs, without=without, now=now, features=features,
                                              q_by_tier=q_by_tier, own_success=level.own_success,
-                                             seats=seats, quality=quality, candidates=candidates)
+                                             seats=seats, quality=quality, candidates=candidates, paid=paid)
     removed = {k[len("without "):] for k in dropped if k.startswith("without ")}
     unknown, known = unknown_sources(without, set(runs_by_source) | removed, bundle_dir)
     if unknown:

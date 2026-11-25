@@ -17,7 +17,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Sequence
@@ -321,6 +321,7 @@ class Structure:
     factors: tuple[str, ...] = ()  # the run's harness factors, sorted (`spec/harness.md`); () without a record
     flow: str = ""  # the run's flow id (`run.flow.id`), for the step terms (SPEC 3.10); empty outside a flow
     candidate: tuple[str, ...] = ()  # the nodes of the run's candidate (`candidate_nodes`); () outside an experiment
+    options: bool = False  # whether the rows hold the settings' options (`option_terms`); no fit before version 6 does
 
 
 def topological_pieces(workflow: Workflow) -> list[str]:
@@ -405,10 +406,10 @@ def default_gate_rule(role: str) -> str:
 
 
 def structure(config: Configuration, factors: Iterable[str] = (), flow: str | None = None,
-              candidate: Iterable[str] = ()) -> Structure:
+              candidate: Iterable[str] = (), options: bool = False) -> Structure:
     """The configuration's structure; `factors` are the harness factors every piece runs with (sorted, unique), `flow`
-    the run's flow id (`ParsedRun.flow`; None outside a flow), and `candidate` the nodes of the run's candidate
-    (`candidate_nodes`; none outside an experiment)."""
+    the run's flow id (`ParsedRun.flow`; None outside a flow), `candidate` the nodes of the run's candidate
+    (`candidate_nodes`; none outside an experiment), and `options` whether its rows hold the settings' options."""
     wf = config.workflow
     order = topological_pieces(wf)
     roles = {p.id: canonical_role(p.role) for p in wf.pieces}
@@ -455,7 +456,7 @@ def structure(config: Configuration, factors: Iterable[str] = (), flow: str | No
             gate_loop[i] = len(loops) - 1
     return Structure(wf.id, order, roles, settings, widths, gates, loops, k_max, piece_loop, gate_loop,
                      shape_key(wf.id, roles.values()), copy_groups(order, roles, reach), tuple(sorted(set(factors))),
-                     flow or "", tuple(sorted(set(candidate))))
+                     flow or "", tuple(sorted(set(candidate))), options)
 
 
 # ---------------------------------------------------------------- rows
@@ -498,8 +499,8 @@ def cost_rest(st: Structure, piece: str, k: int, setting: Setting | None = None,
     terms = st_terms + role_terms(role, m) + step_terms(st.flow, piece, role, m) + shape_terms
     if st.factors:
         terms += factor_terms(h, st.factors)
-    if st.candidate or s.options:
-        terms += candidate_terms(st.candidate) + option_terms(s, st.candidate)
+    if st.candidate or st.options:
+        terms += candidate_terms(st.candidate) + (option_terms(s, st.candidate) if st.options else ())
     if source is not None:
         fam = model_path(m)[1]
         terms += ((f"psrc:{position}|{source}", f"position:{position}", 1.0),
@@ -572,7 +573,7 @@ def run_rest(st: Structure, seats: str = SEAT_RULE) -> tuple[Term, ...]:
         terms += setting_terms(h, m, e, weight[piece])
         if st.factors:
             terms += factor_terms(h, st.factors, weight[piece])
-        if st.settings[piece].options:
+        if st.options:
             terms += option_terms(st.settings[piece], st.candidate, weight[piece])
         g = 1.0 / (st.copies.get(piece) or 1)
         terms += role_terms(st.roles[piece], m, g) + step_terms(st.flow, piece, st.roles[piece], m, g)
@@ -778,9 +779,9 @@ def _setting_from(d: Any) -> Setting:
                    options=_options(d.get("options"), {}))
 
 
-def _options(given: Any, base: Mapping[str, str]) -> dict[str, str]:
-    """The options of a setting, or `base` where it states none."""
-    return {str(k): str(v) for k, v in given.items()} if given else dict(base)
+def _options(given: Any, base: Mapping[str, Any]) -> dict[str, Any]:
+    """The options of a setting as they are stated, or `base` where it states none."""
+    return {str(k): v for k, v in given.items()} if given else dict(base)
 
 
 def _catalog_workflow(ref: str) -> Workflow | None:
@@ -849,7 +850,9 @@ def config_from_doc(cfg: dict) -> Configuration:
     if not cid:
         from ..workflows.ids import config_id
 
-        cid = config_id(wf, settings)
+        # The id is made of the options as text, as it always was.
+        cid = config_id(wf, {p: replace(s, options={k: str(v) for k, v in s.options.items()})
+                             for p, s in settings.items()})
     return Configuration(id=str(cid), workflow=wf, settings=settings)
 
 
@@ -1016,12 +1019,14 @@ def run_evidence(doc: dict, rule: AcceptanceRule, *, now: datetime,
 
 def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | None = None,
               origin: str | None = None, q_by_tier: dict[str, float] | None = None,
-              quality: tuple[float | None, float | None] | None = None) -> ParsedRun:
+              quality: tuple[float | None, float | None] | None = None,
+              paid: Sequence[tuple[float, bool] | None] = ()) -> ParsedRun:
     """Everything the fit needs from one finished OCP v0.3 run document. Raises Unusable.
 
     `origin` is where the fit found the document (`data_source`); None reads its label. `q_by_tier` is
     `outcome.q.<tier>` from config.toml, passed to `outcome_evidence` (None: the built-in q), and so is
-    `quality`, a flow run's combined quality.
+    `quality`, a flow run's combined quality. `paid` has the dollars of each attempt, and whether they were worked out
+    from its tokens, or None; an attempt without is priced under the current tariff (`attempt_cost`).
     """
     run = doc.get("run") or {}
     cfg = run.get("configuration")
@@ -1042,7 +1047,7 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
     imported_vertices = imported_node_map(doc)
     attempts: list[AttemptObs] = []
     by_piece_round: dict[tuple[str, int], list[dict]] = {}
-    for a in doc.get("attempts") or []:
+    for i, a in enumerate(doc.get("attempts") or []):
         piece = a.get("vertex") or node_vertex.get(a.get("node"))
         node = nodes.get(a.get("node"))
         if (piece not in st.settings and node is not None and "vertex" not in a and "vertex" not in node
@@ -1074,6 +1079,8 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
         cost = a.get("cost") or {}
         weight = _cost_weight(cost) if cost else 0.0
         usd, tokens, repriced = attempt_cost(cost, setting.model) if cost else (None, None, False)
+        given = paid[i] if cost and i < len(paid) else None
+        usd, repriced = (usd, repriced) if given is None else given
         if weight <= 0 or ((usd is None or usd <= 0) and not tokens):
             dropped["attempt without usable cost"] = dropped.get("attempt without usable cost", 0) + 1
             continue

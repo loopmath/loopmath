@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from main_world import AT, Imported, a_run, a_share, add, attached_run, import_line, put, remove_line
+from main_world import AT, Imported, a_home, a_run, a_share, add, attached_run, import_line, put, remove_line
 
 from loopmath.app import build
 from loopmath.belief import fit as beliefs
@@ -17,20 +17,13 @@ from loopmath.contracts.state import overview
 from loopmath.contracts.testing import a_truth, define
 from loopmath.engines import main_fit
 from loopmath.engines.main import Everything
-from loopmath.engines.main_fit import everything, gather, live_belief, newest, state_of
-from loopmath.log import FolderLog
-from loopmath.logstore import LogStore
+from loopmath.engines.main_fit import everything, live_belief, newest, state_of
 from loopmath.share import import_
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "belief"))
 import simdata  # noqa: E402
 
 KEPT = "store/belief/quick.npz"
-
-
-def a_home(folder, home="home", logs=(), **use):
-    """An application on a folder, with the real log and store."""
-    return build({"log": FolderLog, "store": LogStore, **use}, home=folder / home, logs=logs)
 
 
 def same(one, two):
@@ -193,16 +186,17 @@ def test_a_runs_quality_is_the_scorers(monkeypatch):
     assert q["exp-1/new"] > q["exp-1/old"] + 0.1 and t["exp-1/new"] < t["exp-1/old"] - 0.1
 
 
-def test_a_run_with_no_quality_is_not_read_from_its_readings():
+def test_a_run_with_no_quality_is_in_no_fit(fits):
     class Silent:
         def score(self, given):
             return ScoreResult({})
 
     app = build({"scorer": Silent})
     put(app, blocks=4)
-    held = gather(app)
-    assert held.rows == [] and {q.value for q in held.quality.values()} == {None} and len(held.documents) == 24
-    assert "score:quality" not in state_of(app, held=held).heads
+    engine = everything(app)
+    assert len(app.store.runs("exp-1")) == 24 and not any(s == "user" for given in fits for s, _ in given)
+    assert "score:quality" not in state_of(app).heads and np.all(np.isnan(engine.c(engine.keys)))
+    assert all(engine.support(k)["prior_only"] for k in engine.keys)
 
 
 # What it is made of.

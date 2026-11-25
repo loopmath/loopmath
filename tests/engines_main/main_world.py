@@ -11,6 +11,8 @@ from loopmath.contracts.canon import canonical
 from loopmath.contracts.state import run_rows
 from loopmath.contracts.testing import a_truth
 from loopmath.engines.main import MainEngine
+from loopmath.log import FolderLog
+from loopmath.logstore import LogStore
 from loopmath.share import export, import_
 
 AT = "2026-11-20T00:00:00+00:00"
@@ -41,6 +43,11 @@ class Imported:
                 doc["run"]["task"]["org"] = doc["run"]["ext"][import_.EXT_KEY]["source"] = org
                 out.append((org, doc))
         return out
+
+
+def a_home(folder, home="home", logs=(), **use):
+    """An application on a folder, with the real log and store."""
+    return build({"log": FolderLog, "store": LogStore, **use}, home=folder / home, logs=logs)
 
 
 def put(app, truth=None, seed=0, late=True, **plan):

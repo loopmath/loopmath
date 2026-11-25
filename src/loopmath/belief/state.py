@@ -62,8 +62,8 @@ from ..types import (
     Prediction, ScorePrediction, Task,
 )
 from .compose import Intervals, RunDraws, compose, cost_per_round, interval, ranges
-from .design import (Structure, cost_rest, fit_seat_rule, gate_rest, other_design, run_rest, split_factor_node,
-                     structure, task_features, task_terms)
+from .design import (CANDIDATE_DESIGN_VERSION, Structure, cost_rest, fit_seat_rule, gate_rest, other_design, run_rest,
+                     split_factor_node, structure, task_features, task_terms)
 from .forest import LEVEL_ALIASES, canonical_model_id, default_scale, display_level, level_of, node_key, scale_group
 from .block import BlockFactor, blocks, leading_diagonal
 from .gaussian import _cho, cov_factor
@@ -523,8 +523,9 @@ class FitState:
               candidate: tuple[str, ...] = ()) -> dict:
         """The configuration's rows without the task part; `effort` from `effort_for(task)`, `factors` the harness
         factors every piece runs with (`spec/harness.md`; none: the bare harness labels, as in 0.2.8). `flow` and
-        `candidate` (`design.candidate_nodes`) are those of the runs the rows are to be read with."""
-        st = structure(config, factors, flow, candidate)
+        `candidate` (`design.candidate_nodes`) are those of the runs the rows are to be read with. The settings' options
+        are in the rows of a fit that may have their nodes (design version 6), and in those of no other."""
+        st = structure(config, factors, flow, candidate, self.meta.get("design_version") == CANDIDATE_DESIGN_VERSION)
         cost = {}
         for piece in st.pieces:
             rounds = st.k_max if st.piece_loop.get(piece) is not None else 1

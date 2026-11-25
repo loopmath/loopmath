@@ -10,10 +10,11 @@ is made here. A candidate is in the fit by its nodes: one per part, or one of it
 from __future__ import annotations
 
 import math
-from collections import Counter
+from dataclasses import replace
 from datetime import datetime
+from operator import itemgetter
 from statistics import NormalDist
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -28,10 +29,11 @@ from ..contracts.state import RunRow
 from ..contracts.times import START, instant
 from ..contracts.values import same_json
 from ..harness_runs.rows import SCHEMA as ROW_SCHEMA
-from .main_reads import Cost, Pair, Quality, Reads, Rows, Subject, empty_state, root
+from .main_reads import Cost, Pair, Quality, Reads, Subject, empty_state
 
 USER = "user"  # the source of the store's documents
 LEVEL = 0.9  # of the interval of a part's effect
+DRAWS = 1000  # that it is read from
 
 
 class MainEngine:
@@ -100,13 +102,14 @@ class MainEngine:
 
     # The thin part: quality.
 
-    def _weights(self, keys: Sequence[str], tasks: Sequence[str] | None) -> tuple[list[Pair], np.ndarray]:
+    def _weights(self, keys: Sequence[Any], tasks: Sequence[str] | None, owner: Callable[[Any], str] = str
+                 ) -> tuple[list[Pair], np.ndarray]:
         """Pairs of a key and a task, and the weights (K, pairs) with which they make the mean quality of each key."""
         pairs: dict[Pair, int] = {}
         entries = []
         for i, key in enumerate(keys):
-            some = self._tasks_of(key) if tasks is None else list(tasks)
-            weights = [self._weight(key, t) for t in some]
+            some = self._tasks_of(owner(key)) if tasks is None else list(tasks)
+            weights = [self._weight(owner(key), t) for t in some]
             total = math.fsum(weights)
             entries += [(i, pairs.setdefault((key, t), len(pairs)), w / total) for t, w in zip(some, weights)]
         out = np.zeros((len(keys), len(pairs)))
@@ -122,11 +125,12 @@ class MainEngine:
         """The weight of a task in it."""
         return self.experiment.weight(task)
 
-    def _quality(self, keys: Sequence[str], tasks: Sequence[str] | None, also: Sequence[Pair] = ()
-                 ) -> tuple[Quality, np.ndarray]:
-        """The quality of the pairs that some keys' mean qualities are made of, and of some more, with the weights."""
-        pairs, weights = self._weights(keys, tasks)
-        held = self._reads().quality([*pairs, *also])
+    def _quality(self, keys: Sequence[Any], tasks: Sequence[str] | None, also: Sequence[Pair] = (),
+                 reads: Reads | None = None, owner: Callable[[Any], str] = str) -> tuple[Quality, np.ndarray]:
+        """The quality of the pairs that some keys' mean qualities are made of, and of some more, with the weights.
+        `reads` has subjects of other names, each with the tasks of the key that owns it."""
+        pairs, weights = self._weights(keys, tasks, owner)
+        held = (reads or self._reads()).quality([*pairs, *also])
         out = np.zeros((len(keys), len(held.at)))
         out[:, [held.at[p] for p in pairs]] = weights
         return held, out
@@ -139,23 +143,21 @@ class MainEngine:
     def normal(self, keys: Sequence[str], tasks: Sequence[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
         """The joint normal of the keys' mean quality."""
         held, weights = self._quality(keys, tasks)
-        cov = sum((a @ a.T for a in held.select(weights)), np.zeros((len(keys), len(keys))))
-        return weights @ held.mean, (cov + cov.T) / 2
+        return weights @ held.mean, held.covariance(weights)
 
     def by_task(self, keys: Sequence[str], tasks: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
         """The quality of each key on each task."""
         held = self._reads().quality([(k, t) for k in keys for t in tasks])
-        sd, shape = held.sd(), (len(keys), len(tasks))
-        at = [held.at[k, t] for k in keys for t in tasks]
-        return held.mean[at].reshape(shape), sd[at].reshape(shape)
+        at, shape = [held.at[k, t] for k in keys for t in tasks], (len(keys), len(tasks))
+        return held.mean[at].reshape(shape), held.sd[at].reshape(shape)
 
     def draws(self, keys: Sequence[str], n: int, rng: Any,
               tasks: Sequence[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
         """Joint draws of quality and of the mean cost of a run."""
-        mean, cov = self.normal(keys, tasks)
-        q = mean + rng.standard_normal((n, len(keys))) @ root(cov).T
-        held, weights = self._cost(keys, tasks)
-        return q, held.draws(weights, n, rng) * self._share(keys)
+        held, weights = self._quality(keys, tasks)
+        q = held.draws(weights, n, rng)
+        cost, weights = self._cost(keys, tasks)
+        return q, cost.draws(weights, n, rng) * self._share(keys)
 
     # The thin part: cost. A key has cost evidence when a run of its own has dollars (contracts 3.6, D7).
 
@@ -232,7 +234,7 @@ class MainEngine:
         if self.experiment.goal.kind != "cost_per_accepted" and 0 < few < MIN_SCORE_RUNS:
             out.append(f"{few} scored runs were not used for quality: this belief reads a score from "
                        f"{MIN_SCORE_RUNS} runs on")
-        return out
+        return out + not_fitted(self.design)
 
     # The full part.
 
@@ -255,10 +257,10 @@ class MainEngine:
 
     def _after(self, key: str, pairs: Sequence[Pair]) -> tuple[np.ndarray, np.ndarray]:
         held, weights = self._quality(self.keys, None, pairs)
-        before = sum((np.sum(a * a, axis=1) for a in held.select(weights)), np.zeros(len(self.keys)))
         moved, s = held.moved(weights, pairs), self._at[key]
         size = math.sqrt(max(0.0, moved[s, s]))
-        return (moved[:, s] / size if size else np.zeros(len(self.keys))), before - np.diag(moved)
+        return (moved[:, s] / size if size else np.zeros(len(self.keys))), \
+            np.diag(self.normal(self.keys)[1]) - np.diag(moved)
 
     def lookahead_block(self, pairs: Sequence[Pair], keys: Sequence[str]) -> np.ndarray:
         """The covariance of the keys' mean quality after one run on every pair of a block, together."""
@@ -268,27 +270,42 @@ class MainEngine:
 
     def effects(self) -> list[dict[str, Any]]:
         """Each part's effect on quality, all else equal: that of its value, less the mean of those of the other listed
-        keys. A part that every listed key has the same has none."""
-        keys = [k for k in self.keys if k in self.design.listed]
-        parts = {k: dict(self.design.parts.get(k) or {}) for k in keys}
-        if not any(parts.values()):
-            return []
-        held, weights = self._quality(keys, None)
-        slope = float(np.mean(weights @ held.slope))
-        heads = Counter(self._reads().subjects[k].head for k in keys)
-        head = self._reads().head(max(sorted(heads), key=heads.__getitem__))
-        z, out = NormalDist().inv_cdf((1 + LEVEL) / 2), []
-        for part, value in _values(parts):
-            own = part_node(part, value)
-            theirs = [part_node(part, parts[k][part]) if part in parts[k] else None for k in keys]
-            others = [n for n in theirs if n != own]
-            if not others:
-                continue
-            terms = [(own, None, 1.0), *((n, None, -1.0 / len(others)) for n in others if n is not None)]
-            mean, sd = _of_row(head, terms)
-            effect, sd = slope * mean, abs(slope) * sd
-            out.append({"part": part, "value": value if isinstance(value, str) else canonical(value), "effect": effect,
-                        "sd": sd, "lo": effect - z * sd, "hi": effect + z * sd})
+        keys. A part that every listed key has the same has none, and neither has one that the design merged with
+        another part (`notes`)."""
+        held, keys = self.design.parts, [k for k in self.keys if k in self.design.listed]
+        merged = {p for some in merged_parts(self.design) for p in some}
+        out = []
+        for part in sorted({p for k in keys for p in held.get(k) or ()} - merged):
+            nodes = {k: part_node(part, held[k][part]) if part in (held.get(k) or ()) else "" for k in keys}
+            if len(set(nodes.values())) > 1:
+                out += self._effects_of(part, nodes)
+        return out
+
+    def _effects_of(self, part: str, nodes: Mapping[str, str]) -> list[dict[str, Any]]:
+        """The effects of a part's values, by the node that each listed key has of it, or none. They are read with the
+        other parts of every key that has some, as the differences of qualities that are drawn together."""
+        reads, held = self._reads(), self.design.parts
+        rest = {k: tuple(sorted(part_node(p, v) for p, v in held[k].items() if p != part))
+                for k in nodes if held.get(k)}
+        alike: dict[tuple, list[str]] = {}
+        for key, some in rest.items():
+            subject = reads.subjects[key]
+            alike.setdefault((some, subject.config.id, subject.factors, subject.flow), []).append(key)
+        share = {keys[0]: len(keys) / len(rest) for keys in alike.values()}
+        asked = [(k, n) for k in share for n in sorted(set(nodes.values()))]
+        as_if = Reads(reads.state, {(k, n): replace(reads.subjects[k], nodes=tuple(sorted({*rest[k], n} - {""})))
+                                    for k, n in asked}, lambda name, task: reads.task_of(name[0], task))
+        found, weights = self._quality(asked, None, reads=as_if, owner=itemgetter(0))
+        mean, drawn = weights @ found.mean, found.draws(weights, DRAWS, np.random.default_rng(0))
+        out = []
+        for node in sorted(set(nodes.values()) - {""}):
+            value = next(held[k][part] for k, n in nodes.items() if n == node)
+            against = [n for n in nodes.values() if n != node]
+            by = np.array([share[k] * (1.0 if n == node else -against.count(n) / len(against)) for k, n in asked])
+            effect, each = float(by @ mean), drawn @ by
+            lo, hi = (float(x) for x in np.quantile(each, [(1 - LEVEL) / 2, (1 + LEVEL) / 2]))
+            out.append({"part": part, "value": value if isinstance(value, str) else canonical(value),
+                        "effect": effect, "sd": float(each.std()), "lo": min(lo, effect), "hi": max(hi, effect)})
         return out
 
 
@@ -340,13 +357,35 @@ def fitted(documents: Sequence[tuple[str, dict]], quality: Mapping[str, RunQuali
         return empty_state(config)
 
 
-def _values(parts: Mapping[str, Mapping[str, Any]]) -> list[tuple[str, Any]]:
-    """Every part with each of its values, in order, once."""
-    found = {part_node(p, v): (p, v) for held in parts.values() for p, v in held.items()}
-    return [found[n] for n in sorted(found)]
+def merged_parts(design: Design) -> list[tuple[str, ...]]:
+    """The parts that a design has in one column as they always change together, group by group."""
+    parts = sorted({p for held in design.parts.values() for p in held}, key=lambda p: (-len(p), p))
+    plain = {f"{p}={v if isinstance(v, str) else canonical(v)}"
+             for held in design.parts.values() for p, v in held.items()}
+    said = [tuple(term) for column in getattr(design, "terms", ()) for term in column]  # a newer design says it
+    for one in design.merged:
+        labels = [x.removeprefix("not ") for x in one["parts"] if " & " not in x or x.removeprefix("not ") in plain]
+        named = [next((p for p in parts if x == p or x.startswith(f"{p}=")), None) for x in labels]
+        said.append(tuple(dict.fromkeys(p for p in named if p is not None)))
+    return list(dict.fromkeys(some for some in said if len(some) > 1))
 
 
-def _of_row(head: Any, terms: Sequence[tuple]) -> tuple[float, float]:
-    """The mean and the sd of a sum of nodes of a head."""
-    row = Rows(head, [list(terms)])
-    return float(row.mean[0]), math.sqrt(float(row.variance()[0]))
+def not_fitted(design: Design) -> list[str]:
+    """The columns of a design that this belief does not fit, as notes: the interactions, and what the design merged."""
+    out, keys = [], [k for k in dict.fromkeys(design.keys.values()) if k in design.rows]
+    nodes = {k: candidate_nodes(k, design.parts.get(k)) for k in keys}
+    every = sorted({n for some in nodes.values() for n in some})
+    mine = np.array([[1.0, *(float(n in nodes[k]) for n in every)] for k in keys])
+    theirs = np.array([design.rows[k] for k in keys], float).reshape(len(keys), len(design.columns))
+    if theirs.size:
+        left = theirs - mine @ np.linalg.lstsq(mine, theirs, rcond=None)[0]
+        names = [name for name, some in zip(design.columns, left.T) if np.max(np.abs(some)) > 1e-8]
+        if names:
+            out.append("this belief has a node for each part and no interactions, so it does not fit these columns of "
+                       f"the design: {', '.join(names)}")
+    for one in design.merged:
+        out.append(f"{' and '.join(one['parts'])} are one column of the design ({one['why']}), which this belief does "
+                   "not fit: it has a node for each part")
+    for some in merged_parts(design):
+        out.append(f"the design has {' and '.join(some)} in one column, so this belief says no effect of any of them")
+    return out
