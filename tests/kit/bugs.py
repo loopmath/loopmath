@@ -416,6 +416,17 @@ class _KnowsRubrics(fakes.FakeScorer):
 GOOD = {"pools": {"designer": _Pools}, "says_merged": {"designer": _SaysMerged},
         "knows_rubrics": {"scorer": _KnowsRubrics}}
 
+class _RealButQuiet:
+    """The real designer of candidates with parts, which says of no part that it is fitted with another as one term.
+    Its design says what each column marks, so the kit reads the merged parts there."""
+
+    def design(self, experiment: Any, observed: Any) -> Any:
+        from loopmath.experiment import PartsDesigner
+
+        made = PartsDesigner().design(experiment, observed)
+        return dataclasses.replace(made, warnings=tuple(w for w in made.warnings if w["code"] != "parts_merged"))
+
+
 def _silent_plugins(points: Any = None) -> Any:
     """Loads the plugins, and says nothing of one that cannot be loaded."""
     from loopmath.plugin import load_plugins
@@ -427,7 +438,7 @@ def _silent_plugins(points: Any = None) -> Any:
 
 STATIONS: dict[str, dict[str, Any]] = {
     **GOOD,
-    "silent_plugins": {"plugins": _silent_plugins},
+    "silent_plugins": {"plugins": _silent_plugins}, "real_but_quiet": {"designer": _RealButQuiet},
     "shows_held_back": {"describer": _ShowsHeldBack, "policy": "fake"}, "hides_the_last": {"describer": _HidesTheLast},
     "verdict_on_no_run": {"policy": _VerdictOnNoRun}, "counts_every_reading": {"policy": _CountsEveryReading},
     "quiet_about_prices": {"policy": _QuietAboutPrices}, "ignores_priors": {"engine": _IgnoresPriors},

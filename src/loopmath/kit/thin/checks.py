@@ -69,8 +69,7 @@ def announced(design: Any, names: list[str], answer: dict[str, Any], what: str) 
         shared = [name for name in names if design.keys.get(name) == key]
         if len(shared) > 1 and not any(all(name in text for name in shared) for text in said):
             out.append(f"{', '.join(shared)} are fitted as one candidate, and `{what}` has no warning that names them")
-    for held in design.merged:
-        parts = [str(part) for part in held.get("parts") or []]
+    for parts in merged_parts(design):
         if not any(all(part in text for part in parts) for text in said):
             out.append(f"the parts {', '.join(parts)} are fitted as one term, and `{what}` has no warning that names "
                        f"them")
@@ -79,6 +78,19 @@ def announced(design: Any, names: list[str], answer: dict[str, Any], what: str) 
                 w.get("code") == warning["code"] for w in answer.get("warnings") or []):
             out.append(f"the design warns of {warning['code']}, and `{what}` does not")
     return out
+
+
+def merged_parts(design: Any) -> list[tuple[str, ...]]:
+    """The parts that a design fits as one term, by their names. A design that says what its columns mark has a
+    column for them whose one term holds several parts (`Design.terms`); a warning that names the parts is enough,
+    whatever their values. Columns of two terms that are equal to each other are not parts that were merged: the
+    design lists them in `merged`, and no warning is owed. A design made by hand, with no terms, names the parts
+    in `merged`."""
+    if design.terms:
+        found = [tuple(sorted(terms[0])) for terms in design.terms if len(terms) == 1 and len(terms[0]) > 1]
+    else:
+        found = [tuple(str(part) for part in held.get("parts") or ()) for held in design.merged]
+    return list(dict.fromkeys(found))
 
 
 def on_runs(c: Customer, answer: dict[str, Any]) -> list[str]:

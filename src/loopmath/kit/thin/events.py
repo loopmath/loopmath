@@ -103,14 +103,15 @@ def _prior_holds(c: Customer, did: Injected, final: Step) -> list[str]:
 def _join(c: Customer) -> Injected:
     before, name, was = c.ask(keep=False), c.frame.late, _described(c)
     held = {"name": name, "parts": dict(c.frame.truth.arms[name].parts)}
-    step = c.seam.add([_line(c, "candidate", f"join-{len(c.frame.names)}", candidate=held)], "candidate.jsonl")
+    step = c.seam.cmd("experiment", "add", "--experiment", c.experiment, "--file",
+                      c.seam.file(f"candidate-{name}.json", json.dumps(held)))
     c.team["joined"] = True
     return _wrap(c, [step], [], before, was=was, now=_described(c))
 
 
 def _join_holds(c: Customer, did: Injected, final: Step) -> list[str]:
     name, was, now = c.frame.late, did.seen["was"], did.seen["now"]
-    out = [f"`record add` of a candidate that joins exited {step.code}: {step.said}" for step in did.steps if step.code]
+    out = [f"`experiment add` exited {step.code}: {step.said}" for step in did.steps if step.code]
     if now.code != 0 or was.code != 0:
         return out
     if name not in [held.get("name") for held in now.data.get("candidates") or [] if held.get("listed", True)]:

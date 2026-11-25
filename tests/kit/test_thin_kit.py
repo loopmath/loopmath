@@ -322,6 +322,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("pools_in_silence", Scenario(candidates="identical_parts"), "verdict and evidence"),
     ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
     ("silent_plugins", Scenario(fault="plugin_fails"), "fault plugin_fails"),
+    ("real_but_quiet", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
 ], ids=lambda v: v if isinstance(v, str) else v.name)
 def test_a_planted_bug_is_caught_by_its_check(bug, scenario, check, tmp_path):
     played = play(scenario, tmp_path, bug, kills=False)
