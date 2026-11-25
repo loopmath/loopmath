@@ -76,8 +76,8 @@ def run_count(args, app):
 The function to run gets the options and the application, and gives an exit code. `emit` prints the text, or with
 `--json` the object, and gives 0. `raise loopmath.cmd.common.Stop(message)` ends the command with an error and exit 1.
 
-`join` and `add` are each called once in a process, and what they print goes to standard error. What your command prints
-when it runs goes where it says.
+`join` and `add` are each called once in a process, whatever loads the plugins and in whatever order. What they print
+goes to standard error, or nowhere when that is closed. What your command prints when it runs goes where it says.
 
 **Import inside the function that runs.** Every command of loopmath loads every plugin, so a slow import slows them all.
 
