@@ -1,9 +1,9 @@
 """The policy of the thin path: a base and a few named candidates, run in batches of whole blocks.
 
 The blocks of an experiment stand in one fixed row: the tasks in an order shuffled by the seed, and then the same again.
-Every four of them are a batch, whatever was handed out at once. A block is complete when no run of it can come any more.
-A batch is open while one of its blocks is not complete and its missing runs fit in what is left of the budget, or are
-taken. So the batch an experiment is in can be read from its state alone.
+Every four of them are a batch, whatever was handed out at once. A block is complete when no run of it can come any
+more. A batch is open while one of its blocks is not complete and its missing runs fit in what is left of the budget, or
+are taken. So the batch an experiment is in can be read from its state alone.
 """
 
 from __future__ import annotations
