@@ -22,8 +22,9 @@ import subprocess
 import time
 
 from loopmath import cmd
-from loopmath.contracts import fakes, lines
+from loopmath.contracts import fakes, lines, warnings
 from loopmath.contracts.answers import seal
+from loopmath.contracts.canon import canonical
 from loopmath.contracts.fakes import FakeLog
 from loopmath.kit.thin.seam import build
 
@@ -301,7 +302,126 @@ class _HelperProcess(fakes.FakeDesigner):
         return super().design(experiment, observed)
 
 
+# Stations for what stage 3 added to the kit. Those under `GOOD` do a thing right that the fakes do not do at all,
+# so that a check is shown both a station that passes it and one that does not.
+
+class _ShowsHeldBack(fakes.FakeDescriber):
+    """Shows what each candidate scored on a task that is held back."""
+
+    def describe(self, experiment: Any, engine: Any, state: Any) -> dict[str, Any]:
+        answer = super().describe(experiment, engine, state)
+        for task in answer["tasks"]:
+            if task.get("held_back"):
+                task["means"] = {name: 0.5 for name in experiment.names}
+        return seal(answer)
+
+
+class _HidesTheLast(fakes.FakeDescriber):
+    """Shows the last candidate as one that is not listed."""
+
+    def describe(self, experiment: Any, engine: Any, state: Any) -> dict[str, Any]:
+        answer = super().describe(experiment, engine, state)
+        if experiment is not None and len(answer["candidates"]) > 3:
+            answer["candidates"][-1]["listed"] = False
+        return seal(answer)
+
+
+class _VerdictOnNoRun(_Policy):
+    """Says that the candidate its verdict names has no run of its own."""
+
+    def change(self, answer: Any, experiment: Any, engine: Any, state: Any) -> None:
+        name = (answer["stop"] or {}).get("candidate")
+        if name is not None:
+            answer["rests_on"]["candidates"][name].update(own_runs=0, prior_only=True)
+
+
+class _CountsEveryReading(_Policy):
+    """Puts into its answer how many readings there are, also those of a judge study."""
+
+    def change(self, answer: Any, experiment: Any, engine: Any, state: Any) -> None:
+        answer["numbers"]["readings"] = len(state.used) + len(state.skipped)
+
+
+class _QuietAboutPrices(_Policy):
+    """Leaves out every warning about prices."""
+
+    def change(self, answer: Any, experiment: Any, engine: Any, state: Any) -> None:
+        answer["warnings"] = [w for w in answer["warnings"] if "price" not in json.dumps(w)]
+
+
+class _IgnoresPriors(fakes.FakeEngine):
+    """Takes no stated prior."""
+
+    def __init__(self, experiment: Any, design: Any, statements: Any = (), prices: Any = None) -> None:
+        super().__init__(experiment, design, (), prices)
+
+
+class _Pools(fakes.FakeDesigner):
+    """Gives candidates with the very same parts one key, and says so."""
+
+    said = True
+
+    def design(self, experiment: Any, observed: Any) -> Any:
+        made = super().design(experiment, observed)
+        first: dict[str, str] = {}
+        keys = {name: first.setdefault(canonical(made.parts[name]), name) if made.parts.get(name) else name
+                for name in made.keys}
+        pools = [[n for n in experiment.names if keys[n] == key] for key in dict.fromkeys(keys.values())]
+        told = [warnings.make("identical_parts", names=" and ".join(names)) for names in pools if len(names) > 1]
+        kept = set(keys.values())
+        return dataclasses.replace(
+            made, keys=keys, listed=tuple(dict.fromkeys(keys[n] for n in experiment.names)),
+            parts={k: v for k, v in made.parts.items() if k in kept},
+            cost_hints={k: v for k, v in made.cost_hints.items() if k in kept},
+            warnings=(*made.warnings, *(told if self.said else ())))
+
+
+class _PoolsInSilence(_Pools):
+    """Gives candidates with the very same parts one key, and says nothing."""
+
+    said = False
+
+
+class _SaysMerged(fakes.FakeDesigner):
+    """Says that the parts prompt and retrieval are fitted as one term, since they always change together."""
+
+    said = True
+
+    def design(self, experiment: Any, observed: Any) -> Any:
+        made = super().design(experiment, observed)
+        told = [warnings.make("parts_merged", names="prompt and retrieval")] if self.said else []
+        merged = {"parts": ["prompt", "retrieval"], "why": "they always change together"}
+        return dataclasses.replace(made, merged=(merged,), warnings=(*made.warnings, *told))
+
+
+class _MergesInSilence(_SaysMerged):
+    """Fits two parts as one term, and says nothing."""
+
+    said = False
+
+
+class _KnowsRubrics(fakes.FakeScorer):
+    """Says so when a judge read with more than one version of its rubric."""
+
+    def score(self, given: Any) -> Any:
+        made = super().score(given)
+        versions = {r.get("rubric") for r in given.readings}
+        if len(versions) < 2:
+            return made
+        said = {"code": "kit_two_rubrics", "text": f"a judge read with {len(versions)} versions of its rubric",
+                "hint": "Read every run with one version.", "count": len(versions)}  # no code of loopmath's own
+        return dataclasses.replace(made, warnings=(*made.warnings, said))
+
+
+GOOD = {"pools": {"designer": _Pools}, "says_merged": {"designer": _SaysMerged},
+        "knows_rubrics": {"scorer": _KnowsRubrics}}
+
 STATIONS: dict[str, dict[str, Any]] = {
+    **GOOD,
+    "shows_held_back": {"describer": _ShowsHeldBack, "policy": "fake"}, "hides_the_last": {"describer": _HidesTheLast},
+    "verdict_on_no_run": {"policy": _VerdictOnNoRun}, "counts_every_reading": {"policy": _CountsEveryReading},
+    "quiet_about_prices": {"policy": _QuietAboutPrices}, "ignores_priors": {"engine": _IgnoresPriors},
+    "pools_in_silence": {"designer": _PoolsInSilence}, "merges_in_silence": {"designer": _MergesInSilence},
     "writes_twice": {"log": _WritesTwice}, "in_its_hands": {"log": _InItsHands},
     "written_but_refused": {"log": _WrittenButRefused}, "receipt_without_id": {"log": _ReceiptWithoutId},
     "loses_a_member": {"log": _LosesAMember}, "file_order_wins": {"log": _FileOrderWins},

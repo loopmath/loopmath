@@ -27,14 +27,13 @@ from loopmath.contracts.experiment import input_problems  # noqa: E402
 from loopmath.contracts.lines import check_line  # noqa: E402
 from loopmath.flows.plan import margin_problem  # noqa: E402
 from loopmath.harness_runs.costs import price_tokens  # noqa: E402
-from loopmath.kit.thin import drill, matrix, run  # noqa: E402
+from loopmath.kit.thin import drill, later, matrix, run  # noqa: E402
 from loopmath.kit.thin import frame as frames  # noqa: E402
 from loopmath.kit.thin.customer import Customer  # noqa: E402
 from loopmath.kit.thin.guard import watch  # noqa: E402
 from loopmath.kit.thin.seam import Seam, Step, build, core  # noqa: E402
 
 Scenario = matrix.Scenario
-NOT_MERGED_YET: set[str] = set()  # the commands of the lanes that are not merged: every command is there now
 
 
 def default_app(scratch: Path):
@@ -137,7 +136,8 @@ def test_every_scenario_plants_a_truth_its_goal_can_read(scenario):
     fr = frames.frame(scenario)
     assert input_problems(fr.experiment) == []
     names = [c["name"] for c in fr.experiment["candidates"]]
-    assert fr.names == names
+    assert [name for name in fr.names if name != fr.late] == names  # one that joins late is not in the input file
+    assert (fr.late is not None) == (scenario.candidates == "joins_late")
     assert (fr.base is not None) == any(c.get("base") for c in fr.experiment["candidates"])
     assert fr.winner in names and fr.winner != fr.base
     if scenario.goal == "margin":  # the margin as the plan check sees it, on 0 to 1
@@ -257,7 +257,7 @@ def test_the_quick_tier_passes(tmp_path):
     assert report.ok, report.text()
     assert not report.skipped
     assert sorted(report.stories) == kit.names() and len(report.stories) >= 3
-    assert set(report.unbuilt) <= NOT_MERGED_YET
+    assert not report.overdue and set(report.unbuilt) <= later.owed()  # a command may wait for its lane, no other
     assert report.rates["clear gain"]["rate"] == 1.0 and report.rates["clear loss"]["rate"] == 0.0
 
 
@@ -312,10 +312,33 @@ def test_the_quick_tier_passes(tmp_path):
     ("shows_keep", Scenario(), "next act"),
     ("clock_in_describe", Scenario(), "end of scenario"),
     ("helper_process", Scenario(), "scratch and network"),
+    # what stage 3 added to the kit
+    ("shows_held_back", Scenario(tasks="held_back"), "end of scenario"),
+    ("hides_the_last", Scenario(candidates="joins_late"), "event candidates=joins_late"),
+    ("verdict_on_no_run", Scenario(), "a verdict rests on runs"),
+    ("counts_every_reading", Scenario(scores="judge_study"), "event scores=judge_study"),
+    ("quiet_about_prices", Scenario(dollars="model_priced"), "event dollars=model_priced"),
+    ("ignores_priors", Scenario(before="stated_prior"), "event before=stated_prior"),
+    ("pools_in_silence", Scenario(candidates="identical_parts"), "verdict and evidence"),
+    ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
 ], ids=lambda v: v if isinstance(v, str) else v.name)
 def test_a_planted_bug_is_caught_by_its_check(bug, scenario, check, tmp_path):
     played = play(scenario, tmp_path, bug, kills=False)
     assert check in {p.check for p in played.problems}, [str(p) for p in played.problems]
+
+
+@pytest.mark.parametrize("good, scenario, fakes_too", [
+    ("pools", Scenario(candidates="identical_parts"), False),
+    ("says_merged", Scenario(candidates="overlapping_parts"), False),
+    ("knows_rubrics", Scenario(scores="rubric_change"), True),
+], ids=lambda v: v if isinstance(v, (str, bool)) else v.name)
+def test_a_station_that_does_what_the_fakes_do_not_passes_where_they_do_not(good, scenario, fakes_too, tmp_path):
+    """Three checks of stage 3 are about a thing no fake does. Each is shown a station that does it, and passes."""
+    with_it = play(scenario, tmp_path / "a", good, kills=False)
+    assert [str(p) for p in with_it.problems] == []
+    without = run.run(scenario, lambda scratch: build({"designer": "fake", "scorer": "fake"}, scratch), tmp_path / "b",
+                      kills=False)
+    assert without.problems and without.waits  # and a scenario that waits fails no tier
 
 
 @pytest.mark.parametrize("bug, said", [
@@ -496,3 +519,31 @@ def test_a_killed_customer_ends_in_the_same_answer_and_writes_no_second_line(tmp
     played = play(Scenario(fault="kill_restart", truth="gain_0.10"), tmp_path)
     assert played.problems == []
     assert sorted(p.name for p in tmp_path.iterdir()) == ["killed-0", "killed-1", "killed-2", "straight"]
+
+
+# What waits for a lane of stage 3
+
+def test_a_value_waits_for_its_lanes_until_they_are_merged_and_for_a_real_station_where_one_is_fake():
+    held = Scenario(tasks="held_back", scores="rubric_change")
+    assert later.waits(Scenario()) == () and later.waits(Scenario(goal="margin", fault="failed_run")) == ()
+    assert later.waits(held, frozenset()) == ("decide-many", "score-tools")
+    assert later.waits(held, frozenset({"decide-many"})) == ("score-tools",)
+    every = frozenset(lane for lanes in later.WAITS.values() for lane in lanes)
+    assert later.waits(held, every) == ()
+    assert later.waits(held, every, fake=frozenset({"scorer", "log"})) == ("a real scorer",)
+    assert set(later.WAITS) | set(later.REAL_ONLY) <= {(a, v) for a, values in matrix.AXES.items() for v in values}
+    assert later.owed(frozenset()) == set(later.COMMANDS) and later.owed(frozenset(later.COMMANDS.values())) == set()
+
+
+def test_a_scenario_that_waits_is_played_and_named_and_fails_no_tier(tmp_path, monkeypatch):
+    scenario = Scenario(scores="rubric_change")
+    fakes = lambda scratch: build({"scorer": "fake"}, scratch)  # noqa: E731
+    report = run.Report([run.run(scenario, fakes, tmp_path / "a", kills=False)], {}, [])
+    assert report.ok and report.problems == [] and list(report.waiting) == ["score-tools, a real scorer"]
+    assert [one.scenario for one in report.waiting["score-tools, a real scorer"]] == [scenario]
+    assert "[waits for score-tools, a real scorer] 1 scenarios, not counted: 2 problems in 1" in report.text()
+    assert report.data()["waiting"]["score-tools, a real scorer"]["scenarios"] == 1
+    monkeypatch.setattr(later, "REAL_ONLY", {})
+    monkeypatch.setattr(later, "WAITS", {})
+    held = run.Report([run.run(scenario, fakes, tmp_path / "b", kills=False)], {}, [])
+    assert not held.ok and {p.check for p in held.problems} == {"event scores=rubric_change"}
