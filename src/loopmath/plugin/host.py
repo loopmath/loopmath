@@ -8,6 +8,7 @@ from typing import Any
 
 NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 
+
 @dataclass(frozen=True)
 class Plugin:
     """A plugin that is installed: its name, the package it is in, and what it added, as keys of `Host.added`. `why` says
@@ -46,6 +47,15 @@ class Host:
     def owner(self, key: tuple[str, ...]) -> str:
         """The name of the plugin that added something."""
         return next((p.name for p in self.plugins if key in p.added), "?")
+
+    def take(self, own: "Host") -> tuple[tuple[str, ...], ...]:
+        """Take what a plugin put into a host of its own: all of it, or nothing when a name is wrong or taken."""
+        both = Host()
+        both.added = dict(self.added)
+        for (kind, *names), what in own.added.items():
+            {"command": both.add_command, "generator": both.add_generator, "adapter": both.add_adapter}[kind](*names, what)
+        self.added = both.added
+        return tuple(own.added)
 
     def _put(self, key: tuple[str, ...], what: Any) -> None:
         for name in key[1:]:

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout, suppress
 from importlib import metadata
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from .host import Host, Plugin
 
@@ -21,6 +22,36 @@ def why(exc: BaseException, most: int = 300) -> str:
         text = ""
     text = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
     return text[:most].encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+@contextmanager
+def quiet() -> Iterator[None]:
+    """Sends what is printed in here to standard error, also what another program or a library in C prints. A command's
+    standard output is read by programs. The two callbacks of a plugin run in here, and nothing else does."""
+    _flush()
+    try:
+        kept = os.dup(1)
+        os.dup2(2, 1)
+    except OSError:  # one of the two is closed
+        kept = None
+    try:
+        with redirect_stdout(sys.stderr):
+            yield
+    finally:
+        _flush()  # while it still goes to standard error
+        if kept is not None:
+            os.dup2(kept, 1)
+            os.close(kept)
+
+
+def _flush() -> None:
+    for stream in (sys.stdout, sys.__stdout__):
+        with suppress(Exception):
+            stream.flush()
+    with suppress(Exception):
+        import ctypes
+
+        ctypes.CDLL(None).fflush(None)  # what a library in C holds back
 
 
 def find() -> tuple[list[Any], list[dict[str, Any]]]:
@@ -47,11 +78,26 @@ def find() -> tuple[list[Any], list[dict[str, Any]]]:
 
 def load_plugins(points: Iterable[Any] | None = None) -> Host:
     """The host with what every installed plugin adds. A plugin that raises adds nothing, and the host's warnings name
-    it. `points` are entry points to load in place of the installed ones."""
+    it. An installed plugin is called once in a process, whoever asks for a host. `points` are entry points to load in
+    place of the installed ones."""
+    if points is not None:
+        return _load(points)
+    given, found = find()
+    key = tuple((p.name, p.value, _of(p.dist, "name"), _of(p.dist, "version")) for p in given)
+    if key not in _LOADED:
+        _LOADED[key] = _load(given)
+    held, host = _LOADED[key], Host()
+    host.added, host.plugins, host.warnings = dict(held.added), list(held.plugins), [*found, *held.warnings]
+    return host
+
+
+_LOADED: dict[tuple[Any, ...], Host] = {}  # by what was found
+
+
+def _load(points: Iterable[Any]) -> Host:
     host = Host()
-    given, host.warnings = find() if points is None else (list(points), [])
     seen: dict[str, tuple[Plugin, str]] = {}
-    for point in sorted(given, key=lambda p: p.name):  # the sort keeps the order of the path within a name
+    for point in sorted(points, key=lambda p: p.name):  # the sort keeps the order of the path within a name
         dist = getattr(point, "dist", None)
         plugin = Plugin(point.name, _of(dist, "name"), _of(dist, "version"))
         first, value = seen.setdefault(plugin.name, (plugin, point.value))
@@ -59,18 +105,17 @@ def load_plugins(points: Iterable[Any] | None = None) -> Host:
             if (first.package, value) != (plugin.package, point.value):  # else one package that is on the path twice
                 _refuse(host, plugin, f"package {first.package} has a plugin of that name too, and it is the one used")
             continue
-        before = dict(host.added)
+        own = Host()  # no plugin is given what another one added
         try:
-            with redirect_stdout(sys.stderr):  # what a command prints is read by programs
+            with quiet():
                 join = point.load()
                 if not callable(join):
                     raise TypeError(f"{point.value} is no function")
-                join(host)
+                join(own)
+            added = host.take(own)
         except FAULTS as exc:
-            host.added = before
             _refuse(host, plugin, why(exc))
             continue
-        added = tuple(k for k in host.added if k not in before)
         host.plugins.append(Plugin(plugin.name, plugin.package, plugin.version, added))
     return host
 

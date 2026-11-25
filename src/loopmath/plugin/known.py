@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 import sys
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
-KNOWN = {  # by name: the package, and what it is for
-    "adapters": ("loopmath-adapters", "read the logs of other tools"),
-    "harness": ("loopmath-harness", "tune a harness"),
-    "ocp-old": ("loopmath-ocp-old", "read OCP 0.1 and 0.2"),
-    "research": ("loopmath-research", "the older fits, and the tools that build the shipped priors"),
+
+class Known(NamedTuple):
+    """A plugin of loopmath's own: its package, what it is for, and whether the package is published. Until it is, nobody
+    is told to install it, since anybody could publish something under that name."""
+
+    package: str
+    says: str
+    published: bool
+
+
+KNOWN = {  # by name
+    "adapters": Known("loopmath-adapters", "read the logs of other tools", published=False),
+    "harness": Known("loopmath-harness", "tune a harness", published=False),
+    "ocp-old": Known("loopmath-ocp-old", "read OCP 0.1 and 0.2", published=False),
+    "research": Known("loopmath-research", "the older fits, and the tools that build the shipped priors", published=False),
 }
+
+
+def normal(package: str | None) -> str:
+    """The name of a package as an index compares it."""
+    return re.sub(r"[-_.]+", "-", package or "").lower()
 
 
 def install_command(package: str, installer: str, beside: Iterable[str] = ()) -> str:

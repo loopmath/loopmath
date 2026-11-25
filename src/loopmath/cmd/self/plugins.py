@@ -4,8 +4,6 @@ add into the parser."""
 from __future__ import annotations
 
 import argparse
-import sys
-from contextlib import redirect_stdout
 from typing import Any, Mapping
 
 
@@ -27,16 +25,15 @@ def add(group: Any) -> None:
 def run_list(args: Any, app: Any) -> int:
     """Say which plugins are installed, what each adds, and which can be installed."""
     from ...plugin import KNOWN
+    from ...plugin.known import normal
     from ..common import emit
-    from ..entry import parser
 
-    host = app.plugins
-    warnings = attach(parser(), app)  # on a parser of its own, for what does not fit into it
+    host, warnings = _attached(args, app)
     unfit = {w["command"] for w in warnings if "command" in w}
     plugins = [_shown(p, unfit) for p in getattr(host, "plugins", ())]
-    there = {p["name"] for p in plugins}
-    known = [{"name": name, "package": package, "says": says, "installed": name in there}
-             for name, (package, says) in sorted(KNOWN.items())]
+    there = {normal(p["package"]) for p in plugins}
+    known = [{"name": name, "package": package, "says": says, "published": published, "installed": package in there}
+             for name, (package, says, published) in sorted(KNOWN.items())]
     shown = {"schema": "loopmath.plugins/1", "plugins": plugins, "known": known, "warnings": warnings}
     return emit(args, shown, _text(shown))
 
@@ -46,18 +43,22 @@ def run_add(args: Any, app: Any) -> int:
     from ...contracts.values import near
     from ...output import EXIT_NOT_FOUND
     from ...plugin import KNOWN, install_command
+    from ...plugin.known import normal
     from ...update import installer
     from ..common import Stop, emit
 
     if args.plugin not in KNOWN:
         raise Stop(f"there is no plugin {args.plugin!r}{near(args.plugin, KNOWN)}", EXIT_NOT_FOUND,
                    f"they are {', '.join(sorted(KNOWN))}; a plugin of somebody else is installed as its own page says")
-    package, _ = KNOWN[args.plugin]
-    held = getattr(app.plugins, "plugins", ())
+    package, _, published = KNOWN[args.plugin]
+    if not published:
+        raise Stop(f"{package}, the package of plugin {args.plugin!r}, is not published yet", EXIT_NOT_FOUND,
+                   "`loopmath self plugins list` says which are")
+    held = getattr(_attached(args, app)[0], "plugins", ())
     beside = [p.package for p in held if p.package]
     command = install_command(package, installer(), beside)
     shown = {"schema": "loopmath.plugins_add/1", "name": args.plugin, "package": package, "command": command,
-             "installed": any(p.name == args.plugin for p in held)}
+             "installed": any(normal(p.package) == package for p in held)}
     return emit(args, shown, command)
 
 
@@ -71,22 +72,36 @@ def attach(parser: argparse.ArgumentParser, app: Any = None) -> list[dict[str, A
 
     host = app.plugins if app is not None else load_plugins()
     found = [dict(w) for w in getattr(host, "warnings", ())]
-    for key in sorted(k for k in host.added if k[0] == "command"):
+    added = getattr(host, "added", {})  # the contract asks for no more than the three calls
+    for key in sorted(k for k in added if k[0] == "command"):
         owner = host.owner(key) if hasattr(host, "owner") else "?"
         try:
-            reason = _put(parser, key, host.added[key], owner)
+            reason = _put(parser, key, added[key], owner)
         except FAULTS as exc:
             reason = why(exc)
         if reason:
             from ...plugin import said
 
             found.append(said.make(said.COMMAND, command=" ".join(key[1:]), plugin=owner, why=reason))
+    parser.set_defaults(_plugins=(host, found))  # for `self plugins`, so that nothing is set up again
     return found
+
+
+def _attached(args: Any, app: Any) -> Any:
+    """The host and the warnings of the attachment of this process. There is one, made here when `main` made none."""
+    held = getattr(args, "_plugins", None)
+    if held is None:
+        from ..entry import parser
+
+        made = parser()
+        attach(made, app)
+        held = made.get_default("_plugins")
+    return held
 
 
 def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner: str) -> str | None:
     """Put one command into the parser. Gives why it does not work, or None."""
-    from ...plugin.load import FAULTS, why
+    from ...plugin.load import FAULTS, quiet, why
     from ..entry import common
 
     _, group, name = key
@@ -108,7 +123,7 @@ def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner:
     common(child)
     child.set_defaults(_run=_broken, _name=f"{group} {name}")
     try:
-        with redirect_stdout(sys.stderr):  # what a command prints is read by programs
+        with quiet():
             run = add(child)
         if not callable(run):
             raise TypeError("it gives no function to run")
@@ -169,6 +184,6 @@ def _text(shown: Mapping[str, Any]) -> str:
     out = out or ["installed   none"]
     for w in shown["warnings"]:
         out += [] if w["code"] == "plugin_broken" else [f"warning     {w['text']}", f"{'':<12}{w['hint']}"]
-    out += [f"can add     {k['name']}: {k['says']} (loopmath self plugins add {k['name']})" for k in shown["known"]
-            if not k["installed"]]
+    out += [f"can add     {k['name']}: {k['says']} (loopmath self plugins add {k['name']})" if k["published"] else
+            f"later       {k['name']}: {k['says']} (not published yet)" for k in shown["known"] if not k["installed"]]
     return "\n".join(out)
