@@ -164,10 +164,9 @@ def test_act_on_an_answer_that_is_older_than_the_log(defined):
     assert "verdict     keep" in text and "ana decided to keep" in text
 
 
-@pytest.mark.parametrize("moves", [1, 3, 1000])
-def test_act_while_the_log_moves(defined, monkeypatch, moves):
-    """Somebody else writes between the reading of the stamp and the append, again and again."""
-    answer, left, real = defined.json("next"), [moves], defined.app.log.append
+def moving(app, monkeypatch, moves):
+    """Somebody else writes just before each of so many appends of a decision."""
+    left, real = [moves], app.log.append
 
     def append(new, expect=None):
         if left[0] and new[0].get("kind") == "decision":
@@ -175,18 +174,34 @@ def test_act_while_the_log_moves(defined, monkeypatch, moves):
             real([testing.a_row(f"m-{left[0]}")])
         return real(new, expect)
 
-    monkeypatch.setattr(defined.app.log, "append", append)
+    monkeypatch.setattr(app.log, "append", append)
+
+
+@pytest.mark.parametrize("moves", [1, 3, 9])
+def test_act_while_the_log_moves(defined, monkeypatch, moves):
+    """The line's own stamp is that of the log it was written to, and the answer is the one that was acted on."""
+    answer = defined.json("next")
+    moving(defined.app, monkeypatch, moves)
     done = defined.json("next", "act", "--did", "keep", "--by", "ana", "--id", answer["id"])
     monkeypatch.undo()
-    held = defined.app.log.read(["decision"])
+    log = defined.app.log
+    held = log.read(["decision"])
     assert len(held) == 1 and held[0] == done["line"] and held[0]["answer"] == answer and done["moved"]
-    assert held[0]["as_of"]["log"] != answer["as_of"]["log"]
-    if moves < 10:  # the line's own stamp is that of the log it was written to
-        log = defined.app.log
-        name = f"{log.writer}.jsonl"
-        before = log.files[name]
-        log.files[name] = before[:before.rindex(b"\n", 0, -1) + 1]
-        assert held[0]["as_of"]["log"] == log.stamp()
+    name = f"{log.writer}.jsonl"
+    before = log.files[name]
+    log.files[name] = before[:before.rindex(b"\n", 0, -1) + 1]
+    assert held[0]["as_of"]["log"] == log.stamp() != answer["as_of"]["log"]
+
+
+@pytest.mark.parametrize("moves", [10, 1000])
+def test_act_writes_nothing_when_the_log_moves_through_every_try(defined, monkeypatch, moves):
+    answer = defined.json("next")
+    moving(defined.app, monkeypatch, moves)
+    said = defined.json("next", "act", "--did", "keep", "--by", "ana", "--id", answer["id"], code=4)
+    monkeypatch.undo()
+    assert "nothing was written" in said["error"] and "try again" in str(said)
+    assert defined.app.log.read(["decision"]) == [] and len(defined.app.log.read(["run"])) == 10
+    assert defined.json("next", "act", "--did", "keep", "--by", "ana", "--id", answer["id"])["line"]["answer"] == answer
 
 
 def test_act_on_a_report_and_keep_with_no_base(shell):
@@ -322,3 +337,23 @@ def test_the_application():
         build({"policy": "other"})
     app = build()
     assert app.at() is app and app.log is app.log and app.at("/x").log is not app.log
+
+
+def test_an_application_fits_an_unchanged_log_once(tmp_path, capsys):
+    """A station that was made on the spot has one name in every command of one application."""
+    from loopmath.contracts import fakes
+
+    home, calls = tmp_path / "home", []
+
+    class Counting(fakes.FakeScorer):
+        def score(self, given):
+            calls.append(1)
+            return super().score(given)
+
+    app = build({"log": fakes.FakeLog, "store": fakes.FakeStore, "scorer": lambda: Counting()})
+    testing.define(app.at(home), TRUTH, PLAN)
+    run = Shell(app, capsys, tmp_path)
+    ids = {run.json("next", "--home", home)["id"] for _ in range(3)}
+    assert len(ids) == 1 and len(calls) == 1
+    other = Shell(build({**app.use, "scorer": lambda: Counting()}), capsys, tmp_path)
+    assert other.json("next", "--home", home)["id"] in ids and len(calls) == 2, "another application's is another"

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 
-TRIES = 10  # after these an act is written all the same: the log never refuses it because it moved
+TRIES = 10  # how often an act is written again when the log moved in between
 
 
 def add(group: Any) -> None:
@@ -25,7 +25,7 @@ def add(group: Any) -> None:
 def run(args: Any, app: Any) -> int:
     """Write the decision line, and say what `next` answers now."""
     from ...contracts import answers, pipeline
-    from ...output import EXIT_NOT_FOUND, EXIT_USER
+    from ...output import EXIT_LOCKED, EXIT_NOT_FOUND, EXIT_USER
     from ..common import Stop, emit, experiment_of, now
 
     answer = _answer(args, app)
@@ -56,12 +56,15 @@ def run(args: Any, app: Any) -> int:
         raise Stop(str(exc), EXIT_USER, names if args.did == "adopt" and args.candidate is None else None) from None
     if args.did == "adopt" and line["candidate"] not in found.names:
         raise Stop(f"{line['candidate']!r} is not a candidate of experiment {ident!r}", EXIT_USER, names)
-    for left in reversed(range(TRIES)):  # the line's own stamp is that of the moment it is written
-        report = app.log.append([line], expect=line["as_of"]["log"] if left else None)
+    for _ in range(TRIES):  # the line's own stamp is that of the moment it is written
+        report = app.log.append([line], expect=line["as_of"]["log"])
         if not report.moved:
             break
         pipeline.refresh(app)
         line = made()
+    else:
+        raise Stop(f"the log moved {TRIES} times while the line was written, so nothing was written", EXIT_LOCKED,
+                   "try again")
     if not report.ok:
         raise Stop("; ".join(i.reason or "" for i in report.items), EXIT_USER)
     moved = answer is not None and answers.plain_as_of(answer["as_of"]) != line["as_of"]

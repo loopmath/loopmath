@@ -152,7 +152,7 @@ class App:
         if home is None and not logs:
             return self
         return App(dict(self.use), Path(home) if home is not None else self.home,
-                   tuple(Path(x) for x in logs) or (self.logs if home is None else ()), self.prices)
+                   tuple(Path(x) for x in logs) or (self.logs if home is None else ()), self.prices, _own=self._own)
 
 
 def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, logs: Sequence[str | Path] = (),
