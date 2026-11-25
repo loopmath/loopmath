@@ -22,6 +22,7 @@ from test_loop import describe, named, quality, stop_of
 from loopmath.contracts import LOG_SCHEMA
 from loopmath.contracts.builders import Arm, at_minute, experiment_input, with_arm
 from loopmath.kit.thin import checks
+from loopmath.kit.thin.customer import Customer
 from loopmath.kit.thin.faults import FAULTS
 from loopmath.kit.thin.frame import Frame, frame
 from loopmath.kit.thin.matrix import Scenario
@@ -45,10 +46,13 @@ def held_back(given: dict) -> dict:
     return {**given, "tasks": {**given["tasks"], "held_back": list(HELD)}}
 
 
-def join_line(c, name: str, minute: int = 5) -> dict:
-    return {"schema": LOG_SCHEMA, "kind": "experiment", "event": "candidate", "id": f"x-{name}",
-            "experiment": c.experiment, "candidate": {"name": name, "parts": dict(c.frame.truth.arms[name].parts)},
-            "at": at_minute(c.frame.plan.start, minute)}
+def joins(c, name: str):
+    """A candidate joins the experiment, with the parts that its truth has. Gives the answer of `experiment add`."""
+    held = {"name": name, "parts": dict(c.frame.truth.arms[name].parts)}
+    step = c.seam.cmd("experiment", "add", "--experiment", c.experiment, "--file",
+                      c.seam.file(f"candidate-{name}.json", json.dumps(held)))
+    assert step.code == 0, step.said
+    return step
 
 
 def prior_line(c, name: str, value: float, sd: float = 0.02, ident: str = "p-1", minute: int = 5) -> dict:
@@ -92,6 +96,18 @@ def generated(c, how: str, *more: str, add: bool = True) -> list[dict]:
     return step.data["candidates"]
 
 
+def design_shown(c) -> dict:
+    """What `experiment show` says of the design."""
+    shown = c.seam.cmd("experiment", "show", c.experiment)
+    assert shown.code == 0, shown.said
+    return shown.data["design"]
+
+
+def said(answer, *codes: str) -> list[str]:
+    """The warnings of an answer that have one of some codes, each as its JSON text."""
+    return [json.dumps(warning) for warning in answer.data["warnings"] if warning["code"] in codes]
+
+
 def written(c, *lines: dict) -> None:
     step = c.seam.add(list(lines), "more.jsonl")
     assert step.code == 0, step.said
@@ -117,7 +133,8 @@ def test_01_a_candidate_that_joins_gets_runs_and_the_rest_ends_close_to_a_loop_t
     late.lap(), late.lap()
     before = describe(late)
     assert listed(before) == list(OTHERS) and all(runs_of(before, name) for name in OTHERS)
-    written(late, join_line(late, "alt2"))
+    assert joins(late, "alt2").data["written"]
+    assert not joins(late, "alt2").data["written"]  # the same name with the same parts is there already
     joined = describe(late)
     assert listed(joined) == [*OTHERS, "alt2"] and runs_of(joined, "alt2") == 0
     for name in OTHERS:  # the one that joined has no run yet, so it moved no other
@@ -129,6 +146,63 @@ def test_01_a_candidate_that_joins_gets_runs_and_the_rest_ends_close_to_a_loop_t
     for name in OTHERS:  # a run of one key is the same run in both loops, so the two beliefs rest on much the same
         (one, lo_one, hi_one), (two, lo_two, hi_two) = (belief(t, name) for t in told)
         assert lo_two <= one <= hi_two and lo_one <= two <= hi_one
+
+
+def test_02_identical_parts_are_pooled_and_the_warning_shows_in_next_and_in_describe(shop):
+    c = shop.customer(Scenario(candidates="identical_parts"))
+    twins, first = c.frame.twins, c.ask()
+    if "designer" in c.seam.fake:  # the fake designer pools nothing
+        assert not said(first, "identical_parts")
+        return
+    for answer in (first, describe(c)):
+        assert any(all(name in text for name in twins) for text in said(answer, "identical_parts"))
+    stop = c.play()
+    assert stop_of(stop) == ("adopt", "new")
+    told = describe(c)
+    for answer in (stop, told):
+        assert any(all(name in text for name in twins) for text in said(answer, "identical_parts"))
+    assert belief(told, twins[0]) == belief(told, twins[1])  # one thing, under two names
+    assert [rests_on(stop.data, name)["pooled_with"] for name in twins] == [[twins[1]], [twins[0]]]
+    assert all(name in json.dumps(design_shown(c)["pooled"]) for name in twins)
+
+
+def test_03_parts_that_always_change_together_are_fitted_as_one_term_and_the_answers_say_so(shop):
+    c = shop.customer(Scenario(candidates="overlapping_parts"))
+    first = c.ask()
+    if "designer" in c.seam.fake:  # the fake designer has no columns
+        assert not said(first, "parts_merged", "parts_split_by_prior")
+        return
+    stop = c.play()
+    for answer in (first, stop, describe(c)):
+        assert any("prompt" in text and "retrieval" in text for text in said(answer, "parts_merged"))
+        assert not said(answer, "parts_split_by_prior")
+    assert stop_of(stop) == ("adopt", "new")
+    design = design_shown(c)  # two values of the pair and one of the tools: three columns, none for a part alone
+    assert len(design["columns"]) == 3 and len(design["merged"]) == 2
+    assert all("prompt" in json.dumps(held) and "retrieval" in json.dumps(held) for held in design["merged"])
+
+
+def test_03_parts_with_a_known_spread_that_always_change_together_stay_apart_and_the_answers_say_so(shop):
+    def two_known(given: dict) -> dict:
+        """The planted candidate and the base differ in their model and in their effort, and in nothing else."""
+        held = [{**one, "parts": {"model": "m-new" if one["name"] == "new" else "m-old",
+                                  "effort": "high" if one["name"] == "new" else "low"}}
+                for one in given["candidates"]]
+        return {**given, "candidates": held}
+
+    c = shop.customer(Scenario(candidates="2"), change=two_known)
+    first = c.ask()
+    if "designer" in c.seam.fake:
+        assert not said(first, "parts_merged", "parts_split_by_prior")
+        return
+    stop = c.play()
+    for answer in (first, stop, describe(c)):
+        assert any("model" in text and "effort" in text for text in said(answer, "parts_split_by_prior"))
+        assert not said(answer, "parts_merged")
+    assert stop_of(stop) == ("adopt", "new")
+    design = design_shown(c)
+    assert design["merged"] == [] and len(design["columns"]) == 2
+    assert all(part in json.dumps(design["known_spread"]) for part in ("model", "effort"))
 
 
 def test_04_a_price_change_in_the_middle_stops_nothing_and_the_answer_says_so(shop):
@@ -259,6 +333,31 @@ def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(sh
     assert c.ask().out == answer.out and describe(c).out == told.out
     assert checks.rebuilt(c, answer) == []
     assert checks.rebuilt(c, told, "describe", "--experiment", c.experiment) == []
+
+
+def test_08_an_experiment_defined_from_another_is_the_same_but_for_its_id_and_plays_a_loop_of_its_own(shop):
+    """The first half of the row. `next --check`, which ends a step of a build pipeline with the verdict's status,
+    comes with lane `decide-many`; the test gets its second half at that lane's merge."""
+    first = shop.customer(change=named("first"))
+    first.lap()
+    made = first.seam.cmd("experiment", "define", "--from", first.experiment, "--id", "second")
+    assert made.code == 0 and made.data["written"] and made.data["from"] == "first", made.said
+    again = first.seam.cmd("experiment", "define", "--from", first.experiment, "--id", "second")
+    assert again.code == 0 and not again.data["written"], again.said
+    shown = [first.seam.cmd("experiment", "show", name).data for name in ("first", "second")]
+    same = ("goal", "sure", "min_runs", "scoring", "judges", "tasks", "design", "budget", "planned")
+    assert {member: shown[0][member] for member in same} == {member: shown[1][member] for member in same}
+    assert [(held["name"], held["parts"], held["base"]) for held in shown[0]["candidates"]] == \
+        [(held["name"], held["parts"], held["base"]) for held in shown[1]["candidates"]]
+    given = {**first.frame.experiment, "id": "second"}
+    second = Customer(first.seam, replace(first.frame, experiment=given, plan=replace(first.frame.plan, id="second")))
+    asked = second.ask()
+    assert asked.data["action"] == "run" and all(rests_on(asked.data, name)["own_runs"] == 0 for name in second.names)
+    was = first.ask()
+    assert stop_of(second.play()) == ("adopt", "new")
+    now = first.ask()  # the loop of the second moved nothing in the first
+    assert core(now.data)["rests_on"] == core(was.data)["rests_on"] and now.data["action"] == was.data["action"]
+    assert stop_of(first.play()) == ("adopt", "new")
 
 
 def test_10_the_candidates_of_a_screen_join_the_loop_and_get_runs(shop):
