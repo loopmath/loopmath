@@ -54,11 +54,12 @@ class Loop:
 
     def make(self, runs, scores=True):
         """Make runs and write them. Returns their readings, written or not."""
-        said = []
+        lines, said = [], []
         for run in runs:
             drawn = self.draw(run)
-            self.put(drawn.row, *(drawn.scores if scores else []))
+            lines += drawn.lines if scores else [drawn.row]
             said += drawn.scores + drawn.late
+        self.put(*lines)
         return said
 
     def act(self, did, answer, at="2027-01-01T00:00:00+00:00", **more):
