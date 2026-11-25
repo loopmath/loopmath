@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..ocp import finite
 from . import prices as price_tables
 from . import readings as rd
 from . import warnings
@@ -14,6 +13,7 @@ from .experiment import Experiment
 from .lines import Attached, Line, Snapshot, line_id, line_order, named_files, resolve
 from .project import project_run
 from .state import Counted, classify, fact, takes_of
+from .values import loads
 
 
 @dataclass
@@ -50,7 +50,7 @@ def fold(snapshot: Snapshot, attached: Attached, prices: Any) -> Folded:
         how = counted.get(ident)
         try:
             files = named_files(row)
-            document = finite.loads((attached(files[0]) or b"").decode("utf-8")) if files else None
+            document = loads((attached(files[0]) or b"").decode("utf-8")) if files else None
             out.documents[ident] = project_run(
                 row, found, rd.of_run(row, found, linked.scores.get(ident, ())), prices, document=document,
                 asked={"used": how.used, "counts": list(how.counts)} if how is not None else None,
