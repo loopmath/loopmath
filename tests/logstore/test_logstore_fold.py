@@ -14,7 +14,8 @@ from loopmath.contracts.testing import a_row, a_score, a_truth
 from loopmath.logstore import LogStore
 from loopmath.ocp import conformance
 
-JUDGES = {"j1": Reader(noise=0.05, calls=2), "ana": Reader(bias=0.1, by="person", share=0.5, usd=2.0, minutes=3.0, sd=0.1)}
+JUDGES = {"j1": Reader(noise=0.05, calls=2),
+          "ana": Reader(bias=0.1, by="person", share=0.5, usd=2.0, minutes=3.0, sd=0.1)}
 TOKENS = {"old": Arm(0.5, base=True, tokens={"input": 1000000, "output": 1000}, model="claude-opus-5-5"),
           "new": Arm(0.7, 0.0000004, parts={"prompt": "v2"})}
 BUILT = {
@@ -25,8 +26,8 @@ BUILT = {
     "outcomes": lambda: builders.build_log(a_truth(judges={"outcome": Reader()}), Plan(form="outcome"), 5),
     "accepted": lambda: builders.build_log(a_truth(judges={"outcome": Reader()}), Plan(
         form="accepted", goal={"kind": "cost_per_accepted", "accept_at": 0.5}), 6),
-    "a range, lower is better": lambda: builders.build_log(a_truth(), Plan(score="depth", range=(1.0, 5.0), better="lower",
-                                                                          held_back=("t3",)), 7),
+    "a range, lower is better": lambda: builders.build_log(a_truth(), Plan(
+        score="depth", range=(1.0, 5.0), better="lower", held_back=("t3",)), 7),
     "tokens": lambda: builders.build_log(a_truth(arms=TOKENS), Plan(blocks=2), 8),
     "a study": lambda: builders.build_study(Study({"a": {"x": 0.4, "y": 0.5}, "b": {"x": 0.6, "y": 0.7}},
                                                   {"i1": 0.1, "i2": -0.1}, JUDGES), 9),

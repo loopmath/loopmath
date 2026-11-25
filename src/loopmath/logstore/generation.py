@@ -60,7 +60,7 @@ def pack(snapshot: Snapshot, attached: Attached, prices: Any) -> dict[str, bytes
     files = {f"{RUNS}/{names[run]}": _bytes(document, sort=True) for run, document in made.documents.items()}
     refused = {ident for found in made.experiments.values() for ident in found.refused}
     files[STATE] = _bytes({
-        "layout": LAYOUT, "as_of": made.as_of,
+        "as_of": made.as_of,
         "runs": [{"id": run, "file": names[run], "sha256": sha256(files[f"{RUNS}/{names[run]}"])}
                  for run in made.documents],
         "of": made.of, "decisions": made.decisions, "setup": made.setup, "report": made.report,
@@ -80,8 +80,6 @@ def unpack(get: Callable[[str], bytes]) -> Folded:
     not what was written."""
     state = json.loads(get(STATE))
     try:
-        if state["layout"] != LAYOUT:
-            raise ValueError(f"layout {state['layout']!r}")
         documents = {}
         for run in state["runs"]:
             data = get(f"{RUNS}/{run['file']}")

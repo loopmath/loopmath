@@ -184,6 +184,46 @@ def test_a_process_killed_during_a_rebuild_leaves_nothing_that_is_used(tmp_path)
     assert store.folds == 1 and held(store) == held(filled(None, log, fakes.FakeStore))
 
 
+def test_a_rebuild_deletes_the_generations_first(tmp_path, monkeypatch):
+    log, seen = small_log(), []
+    store = filled(tmp_path, log, LogStore)
+    (tmp_path / "store" / "gen-older" / "runs").mkdir(parents=True)
+    pack = generations.pack
+    monkeypatch.setattr("loopmath.logstore.store.pack", lambda *given: seen.append(
+        (generation_names(tmp_path), (tmp_path / "store" / "current").exists())) or pack(*given))
+    store.rebuild(log, TABLE)
+    assert seen == [([], False)] and generation_names(tmp_path) == [generation(tmp_path).name]
+
+
+def test_nothing_outside_the_folder_is_deleted(tmp_path):
+    log, theirs = small_log(), tmp_path / "theirs"
+    (theirs / "runs").mkdir(parents=True)
+    (theirs / "runs" / "x.ocp.json").write_text("{}")
+    store = filled(tmp_path, log, LogStore)
+    (tmp_path / "store" / "gen-link").symlink_to(theirs)
+    (generation(tmp_path) / "runs" / "link").symlink_to(theirs)
+    store.rebuild(log, TABLE)
+    log.append([a_row("another")])
+    (tmp_path / "store" / "gen-link").symlink_to(theirs)
+    store.refresh(log, TABLE)
+    assert generation_names(tmp_path) == [generation(tmp_path).name]
+    assert files_of(theirs) == {"runs/x.ocp.json": b"{}"}
+
+
+def test_an_old_generation_that_cannot_be_deleted_is_no_reason_to_fail(tmp_path, monkeypatch):
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    old = generation(tmp_path)
+    log.append([a_row("another")])
+    with monkeypatch.context() as patched:
+        patched.setattr("loopmath.logstore.store._delete", lambda folder: (_ for _ in ()).throw(PermissionError(folder)))
+        store.refresh(log, TABLE)
+    assert old.exists() and generation(tmp_path) != old and filled(tmp_path, log, LogStore).folds == 0
+    log.append([a_row("a-third")])
+    store.refresh(log, TABLE)
+    assert generation_names(tmp_path) == [generation(tmp_path).name]
+
+
 def cut(path):
     path.write_bytes(path.read_bytes()[:-20])
 
@@ -195,7 +235,8 @@ DAMAGE = {
     "the state is cut": lambda g: cut(g / "state.json"),
     "the state is empty": lambda g: (g / "state.json").write_text("{}"),
     "the state is a list": lambda g: (g / "state.json").write_text("[]"),
-    "the state is another layout": lambda g: (g / "state.json").write_text('{"layout": 0}'),
+    "the state is a number": lambda g: (g / "state.json").write_text("3"),
+    "the state is not text": lambda g: (g / "state.json").write_bytes(b"\xff\xfe{"),
     "the state is gone": lambda g: (g / "state.json").unlink(),
     "the pointer is empty": lambda g: (g.parent / "current").write_text(""),
     "the pointer is not text": lambda g: (g.parent / "current").write_bytes(b"\xff\xfe"),
@@ -217,21 +258,19 @@ def test_a_damaged_generation_is_made_again(name, tmp_path):
     assert filled(tmp_path / "home", log, LogStore).folds == 0
 
 
-IDS = ["a:b", "A", "a", "B-1", "b-1", "B-1 ", "_x", ".x", "-x", "", "r" * 300, "é", "é" * 60, "run/../../x", "a%3Ab", "a\tb",
-       "CON", "..", "x.ocp.json"]
+IDS = ["a:b", "A", "a", "B-1", "b-1", "B-1 ", "_x", ".x", "-x", "r" * 300, "é", "é" * 60, "run/../../x", "a%3Ab",
+       "a\tb", "CON", "..", "x.ocp.json"]
 
 
 def test_any_id_of_a_run_is_found_warm_and_cold(tmp_path):
-    ids = [i for i in IDS if i]
     log = fakes.FakeLog()
-    report = log.append([line for i in ids for line in (a_row(i, task_id=f"task {i[:20]!r}"), a_score(f"s {i[:40]}", i))])
-    taken = [i.id for i in report.items if i.status == "written" and i.kind == "run"]
-    assert {"a:b", "A", "a", "_x", "run/../../x"} <= set(taken)
+    report = log.append([line for i in IDS for line in (a_row(i), a_score(f"s {i[:40]}", i))])
+    assert report.ok, report.to_dict()
     for store in (filled(tmp_path, log, LogStore), filled(tmp_path, log, LogStore)):
-        for ident in taken:
+        for ident in IDS:
             doc = store.run(ident)
             assert doc["run"]["ext"]["dev.loopmath.log"]["run"] == ident
-    assert store.folds == 0 and len(run_files(tmp_path)) == len(taken)
+    assert store.folds == 0 and len(run_files(tmp_path)) == len(IDS)
     assert all(p.resolve().parent.name == "runs" for p in (generation(tmp_path) / "runs").iterdir())
 
 

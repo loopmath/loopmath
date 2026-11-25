@@ -54,6 +54,8 @@ def rich_log():
     assert builders.build_log(truth, builders.Plan(blocks=2), 2).put(log).ok
     assert builders.build_log(truth, builders.Plan("exp-2", blocks=1, score="depth", range=(1.0, 5.0), better="lower",
                                                    held_back=("t3",)), 3).put(log).ok
+    assert builders.build_study(builders.Study({"a": {"x": 0.4}, "b": {"x": 0.6}}, {"i1": 0.0},
+                                               {"j1": builders.Reader(noise=0.05)}), 4).put(log).ok
     kept = experiments.define_line(an_input(id="exp-3", sure=0.8, criteria={"a": 0.1, "b": 0.2, "c": 0.7}), at=AT,
                                    prices=TABLE)
     log.attach(kept[1])

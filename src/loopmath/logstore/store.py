@@ -75,8 +75,10 @@ class LogStore:
 
     def runs(self, experiment: str | None) -> list[Mapping[str, Any]]:
         """The documents of an experiment's runs, or of every run."""
-        held = self._held.documents
-        return list(held.values()) if experiment is None else [held[r] for r in self._held.of.get(experiment, ())]
+        held = self._held
+        if experiment is None:
+            return list(held.documents.values())
+        return [held.documents[run] for run in held.of.get(experiment, ())]
 
     def run(self, id: str) -> Mapping[str, Any]:
         """The document of a run."""
@@ -155,9 +157,7 @@ class LogStore:
     def _write(self, snapshot: Snapshot, prices: Any, files: Mapping[str, bytes]) -> None:
         """Write a generation, switch to it, and delete the others. Under the lock."""
         name = name_of(*_state(snapshot, prices))
-        if (self.folder / name).exists():  # it was cut short, or is damaged
-            if self._current() == name:
-                (self.folder / CURRENT).unlink()
+        if (self.folder / name).exists():  # it was cut short, or it is damaged
             _delete(self.folder / name)
         (self.folder / name / RUNS).mkdir(parents=True)
         for file, data in files.items():
@@ -175,6 +175,9 @@ def _state(snapshot: Snapshot, prices: Any) -> tuple[str, str]:
 def _delete(folder: Path) -> None:
     """Delete a folder. `shutil.rmtree` names the files inside one by their last part alone, which the kit's watch on
     what is written, and anything else that listens, takes for files of the working folder."""
+    if folder.is_symlink():
+        folder.unlink()
+        return
     for place, folders, files in os.walk(folder, topdown=False):
         for name in files:
             os.unlink(os.path.join(place, name))

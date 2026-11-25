@@ -39,7 +39,7 @@ def test_a_new_price_table_moves_worked_out_dollars_alone(log, tmp_path):
     changed = {name for name, data in run_files(tmp_path / "home").items() if data != files[name]}
     assert "made.ocp.json" in changed
 
-    for fresh in (tmp_path / "fresh", tmp_path / "home"):  # one made from nothing, and one that reads the warm one's files
+    for fresh in (tmp_path / "fresh", tmp_path / "home"):  # made from nothing, and read from the warm one's files
         other = LogStore(fresh)
         other.refresh(log, dear)
         assert held(other) == held(store) and dollars(other) == second
