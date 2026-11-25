@@ -320,6 +320,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("quiet_about_prices", Scenario(dollars="model_priced"), "event dollars=model_priced"),
     ("ignores_priors", Scenario(before="stated_prior"), "event before=stated_prior"),
     ("ignores_priors", Scenario(before="earlier_scores"), "event before=earlier_scores"),
+    ("writes_twice", Scenario(before="old_data"), "event before=old_data"),
     ("pools_in_silence", Scenario(candidates="identical_parts"), "verdict and evidence"),
     ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
     ("silent_plugins", Scenario(fault="plugin_fails"), "fault plugin_fails"),

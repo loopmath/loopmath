@@ -1,6 +1,6 @@
 """What a customer does on purpose in a scenario, beside the plain loop (plans/03-widen.md section 6.4): it states a
 prior, lets a candidate join, starts a judge study on its own runs, takes a new version of its rubric, or gets a new
-price table.
+price table. Or it used loopmath 0.4 before, and takes what that kept into the log.
 
 An event of `before` is done when the experiment is defined, before the first lap. An event of `middle` is done after
 the first lap that recorded runs, before the scenario's fault. `do` goes through the doors a customer has. `expect`
@@ -12,8 +12,10 @@ built, the line goes to `record add`, which is the same line by another door.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from loopmath.contracts import LOG_SCHEMA
@@ -21,7 +23,7 @@ from loopmath.contracts.builders import at_minute, generator
 
 from .customer import Customer, failed
 from .faults import Injected, _same_answer, _wrap
-from .frame import EARLIER, PRICE_MOVE, PRIOR_SD, RUBRICS
+from .frame import EARLIER, OLD_RUNS, OLD_USD, PRICE_MOVE, PRIOR_SD, RUBRICS
 from .matrix import Scenario
 from .seam import Step, candidate, rests_on
 
@@ -144,6 +146,81 @@ def _earlier_hold(c: Customer, did: Injected, final: Step) -> list[str]:
     return out
 
 
+# Data of loopmath 0.4
+
+def old_home(folder: Path) -> list[str]:
+    """Make a root folder of loopmath 0.4.6 that holds `OLD_RUNS` finished runs of no experiment, and give their ids.
+    The documents are made by the code that 0.4.6 made them with, and marked as its store marked a finished run."""
+    from loopmath.harness_runs import rows
+    from loopmath.harness_runs.ocp import to_ocp
+
+    (folder / "runs").mkdir(parents=True)
+    ids = [f"past_{i}" for i in range(1, OLD_RUNS + 1)]
+    for i, ident in enumerate(ids):
+        at = f"2026-10-{i + 1:02d}T10:00:00-07:00"
+        doc = to_ocp({"schema": rows.SCHEMA, "id": ident, "task_id": f"past-task-{i % 2}", "status": "done",
+                      "model": "claude-opus-5-5", "agent": "api", "started_at": at, "ended_at": at,
+                      "cost": {"usd": OLD_USD}, "outcome": {"accepted": i % 3 != 0, "observed_at": at}},
+                     observed_default=at)
+        doc["run"]["id"] = ident
+        doc["run"].setdefault("ext", {})["dev.loopmath.store"] = {"state": "finished", "rev": 1}
+        (folder / "runs" / f"{ident}.ocp.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    return ids
+
+
+def _held_in(folder: Path) -> dict[str, str]:
+    """Every file under a folder, with the hash of its bytes."""
+    return {str(path.relative_to(folder)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+def _everything(c: Customer) -> Step:
+    return c.seam.cmd("describe", keep=False)
+
+
+def _old_data(c: Customer) -> Injected:
+    """The customer used loopmath 0.4 before. Its root folder holds finished runs of no experiment, and `self
+    import` takes them into the log. The customer runs it twice."""
+    before, old, shown = c.ask(keep=False), c.seam.scratch / "old-home", _everything(c)
+    ids = old_home(old)
+    was = _held_in(old)
+    steps = [c.seam.cmd("self", "import", "--from", str(old)) for _ in range(2)]
+    return _wrap(c, steps, ids, before, old=old, was=was, shown=shown, now=_everything(c))
+
+
+def _old_held(c: Customer, did: Injected, final: Step) -> list[str]:
+    first, again = did.steps
+    if first.unbuilt:
+        return []
+    out = [f"`self import` exited {step.code}: {step.said}" for step in did.steps if step.code != 0]
+    if out:
+        return out
+    count, runs, twice = len(did.ids), first.data.get("runs") or {}, again.data.get("runs") or {}
+    if (runs.get("written"), runs.get("not_imported")) != (count, 0):
+        out.append(f"the old root folder holds {count} finished runs, and `self import` says of them {runs}: "
+                   f"{first.data.get('not_imported')}")
+    if (twice.get("written"), twice.get("unchanged")) != (0, count):
+        out.append(f"a second `self import` of the same folder must add nothing; it says {twice}")
+    there = sorted(line["id"] for _, line in c.seam.written() if line.get("id") in did.ids and "task_id" in line)
+    if there != sorted(did.ids):
+        out.append(f"after two imports of {count} runs the log's files hold {len(there)} lines of them: {there}")
+    if _held_in(did.seen["old"]) != did.seen["was"]:
+        out.append("`self import` changed the old root folder; it may only read it")
+    # They are runs of no experiment: the experiment's own answer counts none of them, and none of their dollars.
+    if _own_runs(did.after, c) != _own_runs(did.before, c):
+        out.append(f"the runs of before are counted as the experiment's: {_own_runs(did.after, c)}")
+    if did.after.data.get("spent") != did.before.data.get("spent"):
+        out.append(f"the dollars of the runs of before are counted as the experiment's: {did.after.data.get('spent')}")
+    was, now = did.seen["shown"], did.seen["now"]  # the report on everything, before the import and after it
+    if was.code == 0 and now.code == 0 and "runs" in (was.data.get("numbers") or {}):
+        more = now.data["numbers"]["runs"] - was.data["numbers"]["runs"]
+        usd = now.data["spent"]["runs_usd"] - was.data["spent"]["runs_usd"]
+        if more != count or abs(usd - count * OLD_USD) > 1e-6:
+            out.append(f"`describe` with no experiment shows {more} more runs and {usd:.2f} more dollars after the "
+                       f"import of {count} runs that cost {count * OLD_USD:.2f} dollars")
+    return out
+
+
 # A candidate that joins
 
 def _join(c: Customer) -> Injected:
@@ -237,6 +314,7 @@ def _prices_moved(c: Customer, did: Injected, final: Step) -> list[str]:
 EVENTS: dict[tuple[str, str], Event] = {
     ("before", "stated_prior"): Event("before", _state_prior, _prior_holds),
     ("before", "earlier_scores"): Event("before", _earlier_scores, _earlier_hold),
+    ("before", "old_data"): Event("before", _old_data, _old_held),
     ("candidates", "joins_late"): Event("middle", _join, _join_holds),
     ("dollars", "model_priced"): Event("middle", _move_prices, _prices_moved),
     ("scores", "judge_study"): Event("middle", _study, _study_holds),

@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from .matrix import Scenario
 
-MERGED: frozenset[str] = frozenset({"describe-full", "experiment-full", "generate", "plugins", "prior"})  # the lanes of stage 3 that are merged
+# The lanes of stage 3 that are merged.
+MERGED: frozenset[str] = frozenset({"describe-full", "experiment-full", "generate", "plugins", "prior", "self"})
 
 WAITS: dict[tuple[str, str], tuple[str, ...]] = {
     ("tasks", "held_back"): ("decide-many",),
