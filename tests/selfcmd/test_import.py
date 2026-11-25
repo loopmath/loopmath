@@ -199,6 +199,21 @@ def test_a_run_that_changed_in_the_old_home_is_listed(kept, new):
     assert files(new.home / "log") == log
 
 
+def test_a_document_that_was_lost_from_the_log_is_there_again(kept, new):
+    new("self", "import", "--from", kept.path)
+    check = kept.record("checks")["check"]
+    for name in ("run_a", check):
+        line = next(x for x in new.app.log.snapshot().lines
+                    if name in (x["id"], x.get("experiment") if lines.kind_of(x) == "experiment" else None))
+        for sha in lines.named_files(line):
+            for file in (new.home / "log").rglob(f"*{sha.removeprefix('sha256:')}*"):
+                file.unlink()
+    assert len(new.app.log.snapshot().held) == 2
+    assert new.json("self", "import", "--from", kept.path)["runs"] == {
+        "written": 0, "unchanged": 29, "not_imported": 0}
+    assert new.app.log.snapshot().held == [] and new.json("record", "check")["ok"] is True
+
+
 # A frontier.
 
 

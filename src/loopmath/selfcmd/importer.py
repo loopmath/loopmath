@@ -133,7 +133,11 @@ def write(log: Any, old: OldHome, flows: Sequence[Any], prices: Any) -> dict[str
     made = plan(old, flows)
     snapshot = log.snapshot()
     known = {line_id(line): line for line in (*snapshot.lines, *snapshot.held)}
-    status = _define(log, made, known, prices)
+    waits = {sha for line in snapshot.held for sha in named_files(line)}
+    for run in old.runs.values():  # a line that waits for its document has it again
+        if sha256(run.data) in waits:
+            log.attach(run.data)
+    status = _define(log, made, known, waits, prices)
     counts = {"written": 0, "unchanged": 0, "not_imported": 0}
     new: list[Line] = []
     for run in old.runs.values():
@@ -189,7 +193,7 @@ def _not_in(made: Plan, run: str, why: str) -> None:
     made.in_experiment.pop(run, None)
 
 
-def _define(log: Any, made: Plan, known: Mapping[str, Line], prices: Any) -> dict[str, str]:
+def _define(log: Any, made: Plan, known: Mapping[str, Line], waits: set[str], prices: Any) -> dict[str, str]:
     """Write the define lines, and give what became of each. An experiment that cannot be written has its runs on their
     own."""
     defined = {line["experiment"]: named_files(line) for line in known.values()
@@ -205,6 +209,8 @@ def _define(log: Any, made: Plan, known: Mapping[str, Line], prices: Any) -> dic
             defined[found.id] = named_files(line)
         elif defined[found.id] == named_files(line):
             status[found.id] = "unchanged"
+            if waits.intersection(named_files(line)):
+                log.attach(data)
         else:
             _drop(made, found, "the log has an experiment of that id with another definition")
     for item, line in zip(log.append(lines).items if lines else (), lines):
