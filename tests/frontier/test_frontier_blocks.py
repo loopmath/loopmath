@@ -1,4 +1,5 @@
-"""Strategy adaptive-blocks (the default for new frontiers) and the resume of kg+random frontiers."""
+"""Strategy adaptive-blocks (the default for new frontiers) and the resume of kg+random frontiers. The tests of its
+math are in `tests/decide/test_decide_math.py`."""
 
 import copy
 import json
@@ -7,11 +8,8 @@ import shutil
 
 import numpy as np
 import pytest
-from scipy.stats import norm
 
-from loopmath.frontier import blocks, commands as C, record as R, value
-from loopmath.frontier.belief import AdaptiveBelief
-from loopmath.frontier.misfit import Monitor
+from loopmath.frontier import blocks, commands as C, record as R
 from loopmath.store.commands import UserError
 from loopmath.store.home import Store
 
@@ -80,57 +78,6 @@ def test_init_refuses_bad_settings(tmp_path, kw, message):
         make(tmp_path, **kw)
 
 
-# ---- blocks of 1, 8 and 64 runs
-
-def test_candidates_are_single_runs_and_blocks_of_8_and_64(tmp_path):
-    store, rec = make(tmp_path, n_tasks=70, budget=5000.0)
-    belief = C.rebuild(store, rec)
-    policy = C._block_policy(rec)
-    remaining = policy.open_runs(belief, np.full((3, 70), blocks.UNLIMITED))
-    c_elig, cost = policy.prices(belief)
-    cand = [np.flatnonzero(remaining[s] > 0) for s in range(3)]
-    gains, own, mu, var = policy._pair_table(belief, cand, c_elig)
-    assert np.isfinite(gains).all()                      # every open pair is a single-run candidate
-    table = policy._block_table(belief, remaining, np.zeros(3, bool), own, cost, c_elig, mu, var)
-    assert sorted((s, len(tasks)) for s, tasks, _, _ in table) == [(s, L) for s in range(3) for L in (8, 64)]
-    lengths = {len(trials) for trials in run_blocks(store, rec["frontier"], 14)}
-    assert 1 in lengths and lengths & {8, 64}            # both kinds are bought on this frontier
-
-
-# ---- no penalty in the value that chooses runs
-
-def test_the_choosing_value_has_no_penalty(tmp_path):
-    store, rec = make(tmp_path)
-    assert C._block_policy(rec).kappa == 0.0
-    g = np.random.default_rng(3)
-    S, N = 5, 7
-    mu, var = g.uniform(0.2, 0.8, S), g.uniform(0.001, 0.02, S)
-    shifts, var_after = g.normal(0, 0.05, (N, S)), var * g.uniform(0.5, 1.0, (N, S))
-    c_hat, B = g.uniform(0.1, 3.0, S), np.geomspace(0.05, 5.0, 12)
-    w = np.ones(12) / 12
-    fast = value.gain_pairs(mu, var, shifts, var_after, c_hat, B, w)
-    slow = [value.gain_exact_slow(mu, var, shifts[n], var_after[n], c_hat, B, w) for n in range(N)]
-    np.testing.assert_allclose(fast, slow, rtol=1e-12, atol=1e-15)
-    penalized = value.gain_pairs(mu, var, shifts, var_after, c_hat, B, w, kappa=1.0)
-    assert not np.allclose(fast, penalized)
-
-
-# ---- an optimistic price
-
-def test_eligibility_uses_the_20th_percentile_and_cost_the_median(tmp_path):
-    store, rec = make(tmp_path)
-    run_blocks(store, rec["frontier"], 3)
-    rec = R.load(store, rec["frontier"])
-    belief = C.rebuild(store, rec)
-    c_elig, cost = C._block_policy(rec).prices(belief)
-    fits = [belief.p_fit([c])[0, s] for s, c in enumerate(c_elig)]
-    np.testing.assert_allclose(fits, 0.2, rtol=1e-9)     # P(mean cost per run <= c_elig) = q0
-    h = belief.cost
-    median = np.exp(h.mc + h.sig2 / 2)                   # the median of the belief about the mean cost per run
-    np.testing.assert_allclose(cost[:, 0], median, rtol=1e-12)
-    assert (c_elig < median).all() and (median < belief.c()).all()
-
-
 # ---- the pair cap
 
 def test_pair_cap_holds_and_ends_the_frontier(tmp_path):
@@ -161,23 +108,6 @@ def test_study_mode_respects_the_pool_and_the_cell_cap(tmp_path):
     for t in R.load(store, frontier)["trials"]:
         counts[t["setting"], t["task"]] += 1
     np.testing.assert_array_equal(counts, np.minimum(cells, 4))
-
-
-# ---- the task rule as a parameter
-
-def test_balanced_task_rule_keeps_tasks_level_and_probes_every_run(tmp_path):
-    store, rec = make(tmp_path, n_tasks=10, budget=200.0, policy={"tasks": "balanced"})
-    frontier = rec["frontier"]
-    for trials in run_blocks(store, frontier, 8):
-        assert all(t["explore"] and t["why"]["rule"] == "balanced" for t in trials)
-        assert all(t["p_task"] == pytest.approx(1.0 / t["support"]) for t in trials)
-        counts = np.zeros((3, 10), int)
-        for t in R.load(store, frontier)["trials"]:
-            counts[t["setting"], t["task"]] += 1
-        assert (counts.max(1) - counts.min(1) <= 1).all()
-    rec = R.load(store, frontier)
-    belief = C.rebuild(store, rec)
-    assert belief.misfit()["n"] == len(rec["trials"])    # the monitor scored every run
 
 
 # ---- next, record, report
@@ -325,38 +255,6 @@ def test_a_frontier_never_changes_strategy(tmp_path):
     old_store, old = make(tmp_path / "old", strategy="kg+random")
     with pytest.raises(UserError, match="changed strategy"):
         C.ask(old_store, old["frontier"], strategy="adaptive-blocks")
-
-
-# ---- the misfit monitor
-
-def test_misfit_monitor_flags_a_setting_the_model_misses_and_only_at_epoch_ends():
-    mon = Monitor(["m-a", "m-b"], 6)
-    g = np.random.default_rng(0)
-    for _ in range(30):
-        for _ in range(8):
-            t = int(g.integers(6))
-            mon.probe(0, t, int(g.random() < 0.9), 0.4)  # setting 0 passes far more often than predicted
-            mon.probe(1, t, int(g.random() < 0.4), 0.4)
-        before = mon.misfit()
-        mon.tick()
-    out = mon.misfit()
-    assert out["flag"] and out["flag_s"] == [True, False] and out["s"] == 0 and out["p"] < 0.05
-    assert before["n_open"] == 16 and out["n_open"] == 0 and out["epochs"] == 30
-    with pytest.raises(ValueError):
-        mon.probe(0, 0, 1, 1.5)
-
-
-def test_adaptive_belief_refits_on_the_runner_schedule(tmp_path):
-    store, rec = make(tmp_path)
-    belief = C._new_belief(rec)
-    assert isinstance(belief, AdaptiveBelief)
-    for i in range(19):
-        belief.add(i % 3, i % 12, i % 2, 1.0)
-    belief.block_end()
-    assert belief.last_full == 0 and not belief.refits   # fewer than 20 runs since the last refit
-    belief.add(0, 0, 1, 1.0)
-    belief.block_end()
-    assert belief.last_full == 20 and len(belief.refits) == 1
 
 
 def test_cli_init_options_and_text_report(tmp_path):

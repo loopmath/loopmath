@@ -4,9 +4,10 @@ import math
 from typing import Any
 
 from loopmath.app import INTERFACES, build
-from loopmath.contracts import answers, builders, pipeline, testing
+from loopmath.contracts import LOG_SCHEMA, answers, builders, pipeline, testing
+from loopmath.contracts import state as st
 from loopmath.contracts.canon import canonical
-from loopmath.decide import ThinPolicy
+from loopmath.decide import Policy, ThinPolicy
 
 
 def fake_app(policy=ThinPolicy, home=None, **use):
@@ -15,22 +16,38 @@ def fake_app(policy=ThinPolicy, home=None, **use):
     return build({**dict.fromkeys(INTERFACES, "fake"), "policy": policy, **use}, home=home)
 
 
-class Loop:
-    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice."""
+def as_thin(seen):
+    """Whether `Policy` must answer as the thin policy does: there are two candidates, no dollars for a point of quality,
+    no last runs on held back tasks and no take."""
+    return (len(seen.experiment.names) <= 2 and seen.experiment.usd_per_point is None and not seen.state.takes.ever and
+            not (seen.experiment.held_back and seen.experiment.held_back_use == "last"))
 
-    def __init__(self, truth=None, plan=None, seed=0, **use):
+
+class Loop:
+    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice unless the test
+    plays many loops. Where `Policy` must give the same one, it is asked too."""
+
+    def __init__(self, truth=None, plan=None, seed=0, policy=ThinPolicy, **use):
         self.truth, self.plan, self.seed = truth or testing.a_truth(), plan or builders.Plan(), seed
-        self.app = fake_app(**use)
+        self.app, self.policy = fake_app(policy, **use), policy
         self.minute = 1
         testing.define(self.app, self.truth, self.plan)
 
     def look(self):
-        return pipeline.look(self.app, self.plan.id)
+        """A look, which leaves the scored runs in the state. A tree where it does not yet is helped out here."""
+        seen = pipeline.look(self.app, self.plan.id)
+        if getattr(seen.state, "rows", None) is None:
+            seen.state.rows = st.run_rows(seen.state, seen.scores, seen.design, seen.experiment)
+        return seen
 
-    def ask(self) -> dict[str, Any]:
+    def ask(self, again=True) -> dict[str, Any]:
         seen = self.look()
-        answer = ThinPolicy().next(seen.experiment, seen.engine, seen.state)
-        assert canonical(answer) == canonical(ThinPolicy().next(seen.experiment, seen.engine, seen.state))
+        answer = self.policy().next(seen.experiment, seen.engine, seen.state)
+        if again:
+            assert canonical(answer) == canonical(self.policy().next(seen.experiment, seen.engine, seen.state))
+        if again and as_thin(seen):
+            other = ThinPolicy if self.policy is Policy else Policy
+            assert canonical(answer) == canonical(other().next(seen.experiment, seen.engine, seen.state))
         assert not answers.next_problems(answer), answers.next_problems(answer)
         names = [run["arm"] for run in answer["runs"]]
         left = answer["budget"]
@@ -39,7 +56,9 @@ class Loop:
         if price is not None and left["usd_left"] is not None:
             assert price <= left["usd_left"] + 1e-9
         assert (answer["price_usd"]["usd"] is None) == (answer["price_usd"]["why"] is not None)
-        assert answer["value"]["usd"] is None and answer["value"]["why"]
+        capped = seen.experiment.goal.cost_cap_usd is not None
+        assert (answer["value"]["usd"] is None or capped) == (answer["value"]["why"] is not None)
+        assert answer["value"]["usd"] is None or seen.experiment.usd_per_point is not None
         assert set(answer["rests_on"]["candidates"]) == set(seen.experiment.names)
         assert answer["spent"] == answers.spent_of(seen.state)
         return answer
@@ -74,6 +93,14 @@ class Loop:
         self.put(line)
         return line
 
+    def play(self):
+        """Play to the stop, asking once. Returns the answers."""
+        out = [self.ask(again=False)]
+        while out[-1]["action"] == "run":
+            self.make(out[-1]["runs"])
+            out.append(self.ask(again=False))
+        return out
+
     def finish(self):
         """Play to the stop. Returns the number of runs of each batch, and the last answer."""
         sizes = []
@@ -95,6 +122,14 @@ def blocks(runs):
     for run in runs:
         out.setdefault(run["pair"], []).append(run["arm"])
     return out
+
+
+def join(one, name, arm):
+    """A candidate that joins the experiment of a loop."""
+    one.truth = builders.with_arm(one.truth, name, quality=arm.quality, usd=arm.usd, parts=arm.parts)
+    hint = {} if arm.cost_hint_usd is None else {"cost_hint_usd": arm.cost_hint_usd}
+    one.put({"schema": LOG_SCHEMA, "kind": "experiment", "event": "candidate", "id": f"x-{name}", "experiment": "exp-1",
+             "candidate": {"name": name, "parts": dict(arm.parts), **hint}, "at": "2026-11-02T00:00:00+00:00"})
 
 
 def at_least(share, n):

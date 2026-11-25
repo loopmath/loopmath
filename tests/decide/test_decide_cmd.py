@@ -113,13 +113,6 @@ def test_next_is_worked_out_once_for_one_state(shell):
     assert shell.json("next")["runs"] == first["runs"][1:] and Counted.asked == asked + 1
 
 
-def test_take_is_not_built_yet(shell):
-    shell("next", "--take", code=3)
-    assert "not built yet" in shell.err
-    assert "not built yet" in shell.json("next", "--take", code=3)["error"]
-    assert shell.decisions() == [] and shell.json("next")["action"] == "run"
-
-
 def test_a_late_score_leaves_the_decision_line_as_it_is(shell):
     answer = shell.json("next")
     done = shell.act("--did", "keep", "--id", answer["id"])
