@@ -17,7 +17,6 @@ import shutil
 import stat
 import tempfile
 import weakref
-from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
@@ -100,8 +99,7 @@ class FolderLog:
                 read.append((path, path.read_bytes()))
             except OSError as exc:  # one that was listed and is gone was not read either
                 problems.append(_unreadable(path, exc))
-        names = Counter(path.name for path, _ in read)  # two folders may each hold a file of one name
-        found = lines.read([(_shown(p.name if names[p.name] == 1 else os.path.realpath(p)), data) for p, data in read],
+        found = lines.read([(_shown(name), data) for name, (_, data) in zip(_names([p for p, _ in read]), read)],
                            attached)
         found.problems = warnings.unique(found.problems + problems)
         return found, read
@@ -254,6 +252,21 @@ def file_name(name: str) -> str:
     of the whole of it, after a sign that no safe name has."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:100]
     return safe if safe == name and name else f"{safe or 'writer'}~{sha256(name.encode('utf-8', 'surrogatepass'))[:16]}"
+
+
+def _names(paths: Sequence[Path]) -> list[str]:
+    """What each file of lines is called in the log: its name. When several folders hold a file of that name, each is
+    the name after the number of its folder among those, counted in the order of their real paths: `2/runner.jsonl`.
+    No path is in it, since it goes into answers and into the stamp, and the same files have the same names in whatever
+    order the folders are given."""
+    holders: dict[str, list[str]] = {}
+    for path in paths:
+        holders.setdefault(path.name, []).append(os.path.realpath(path.parent))
+    out = []
+    for path in paths:
+        held = sorted(holders[path.name])
+        out.append(path.name if len(held) == 1 else f"{held.index(os.path.realpath(path.parent)) + 1}/{path.name}")
+    return out
 
 
 def _unreadable(path: Path, exc: OSError) -> dict[str, Any]:
