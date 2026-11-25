@@ -5,10 +5,10 @@ import json
 import shutil
 
 import pytest
-from prior_shell import Shell, a_share
+from prior_shell import Pooling, Shell, a_share
 
 from loopmath.app import INTERFACES, build
-from loopmath.contracts import LOG_SCHEMA, pipeline, testing
+from loopmath.contracts import LOG_SCHEMA, pipeline, prices, testing
 from loopmath.contracts.interfaces import PriorSource
 from loopmath.prior import Priors
 from loopmath.share import export, import_
@@ -217,3 +217,114 @@ def test_two_machines_join_their_logs(tmp_path, docs, capsys):
     for line in two.lines:
         one.app.log.append([line])
     assert one.app.prior_source.shared() == two.app.prior_source.shared() == []
+
+
+# Earlier scores in several logs.
+
+
+def weight(statement):
+    return 0.25 / statement["sd"] ** 2
+
+
+def join(one, *others):
+    """Append what the other logs hold to the first one, as a second folder of the log would."""
+    for other in others:
+        for line in other.lines:
+            one.app.log.append([line])
+
+
+def scored(shell, held, **more):
+    shell.define(min_runs=2, **more)
+    return shell.json("prior", "from-scores", "--file", shell.file(*held))
+
+
+@pytest.mark.parametrize("two_first", [False, True])
+def test_the_same_scores_in_two_logs_weigh_as_one(tmp_path, capsys, two_first):
+    """Two people bring in the same file, each on a log of their own. Read together, the logs hold it once."""
+    one, two = Shell(capsys, tmp_path, "one"), Shell(capsys, tmp_path, "two")
+    held = [{"candidate": "new", "value": 0.9}, {"candidate": "new", "value": 0.7}]
+    for at in (one, two) if not two_first else (two, one):
+        at.define(min_runs=2)
+        at.json("prior", "from-scores", "--file", at.file(*held))
+    join(one, two) if not two_first else join(two, one)
+    both = one if not two_first else two
+    pipeline.refresh(both.app)
+    (kept,) = both.statements
+    assert weight(kept) <= 2 + 1e-9
+    assert sum(weight(s) for s in both.statements) <= 2 + 1e-9
+    held = both.json("prior", "show")
+    assert len(held["statements"]) == 1 and len(held["not_used"]) == 1
+    (dropped,) = held["not_used"]
+    assert dropped["line"] != held["statements"][0]["line"] and dropped["instead"] == held["statements"][0]["line"]
+    assert dropped["why"] and "not used" in both("prior", "show") and dropped["line"] in both("prior", "show")
+    ((left, used, why),) = both.app.prior_source.not_used(both.found)
+    assert (left["id"], used["id"], why) == (dropped["line"], kept["line"], dropped["why"])
+
+
+def test_the_selection_is_the_same_after_a_rebuild(tmp_path, capsys):
+    """On the real log and store, the store made again reads the same one import."""
+    one, two = (Shell(capsys, tmp_path, n, log="real", store="real") for n in ("one", "two"))
+    for at in (one, two):
+        scored(at, [{"candidate": "new", "value": v} for v in (0.9, 0.7, 0.8)])
+    join(one, two)
+    before = one.statements, one.json("prior", "show")["not_used"]
+    assert len(before[0]) == 1 and len(before[1]) == 1
+    one.app.store.rebuild(one.app.log, prices.load(one.app.prices))
+    again = Shell(capsys, tmp_path, "one", log="real", store="real")
+    assert (again.statements, again.json("prior", "show")["not_used"]) == before
+
+
+def test_a_different_file_of_the_same_candidate_in_another_log_is_not_added(tmp_path, capsys):
+    one, two = Shell(capsys, tmp_path, "one"), Shell(capsys, tmp_path, "two")
+    scored(one, [{"candidate": "new", "value": 0.9}, {"candidate": "new", "value": 0.9}])
+    scored(two, [{"candidate": "new", "value": 0.1}, {"candidate": "new", "value": 0.1}])
+    join(one, two)
+    assert sum(weight(s) for s in one.statements) <= 2 + 1e-9
+    assert len(one.statements) == 1 and one.statements[0]["value"] in (pytest.approx(0.9), pytest.approx(0.1))
+
+
+@pytest.mark.parametrize("two_first", [False, True])
+def test_aliases_of_one_candidate_in_two_logs_share_one_weight(tmp_path, capsys, two_first):
+    """Two names that stand for one candidate, each scored in another log."""
+    candidates = [{"name": "old", "base": True}, {"name": "new", "parts": {"prompt": "v2"}},
+                  {"name": "new-2", "parts": {"prompt": "v2"}}]
+    one, two = (Shell(capsys, tmp_path, n, designer=Pooling) for n in ("one", "two"))
+    scored(one, [{"candidate": "new", "value": 0.9}] * 3, candidates=candidates)
+    scored(two, [{"candidate": "new-2", "value": 0.2}] * 3, candidates=candidates)
+    first, second = (two, one) if two_first else (one, two)
+    join(first, second)
+    (kept,) = first.statements
+    assert weight(kept) <= 2 + 1e-9
+    (dropped,) = first.json("prior", "show")["not_used"]
+    assert dropped["candidate"] in ("new", "new-2") and dropped["candidate"] != kept["candidate"]
+
+
+def test_several_aliases_of_one_import_keep_their_share(tmp_path, capsys):
+    """The weight is divided among the names when they come in one file, and what it says stays as it was."""
+    candidates = [{"name": "old", "base": True}, {"name": "new", "parts": {"prompt": "v2"}},
+                  {"name": "new-2", "parts": {"prompt": "v2"}}]
+    one, two = (Shell(capsys, tmp_path, n, designer=Pooling) for n in ("one", "two"))
+    held = [{"candidate": "new", "value": 0.9}, {"candidate": "new-2", "value": 0.2}, {"candidate": "new", "value": 0.8}]
+    for at in (one, two):
+        scored(at, held, candidates=candidates)
+    alone = {s["candidate"]: (s["value"], weight(s)) for s in one.statements}
+    join(one, two)
+    assert {s["candidate"]: (s["value"], weight(s)) for s in one.statements} == alone
+    assert sum(w for _, w in alone.values()) <= 2 + 1e-9
+
+
+def test_a_removed_import_lets_the_next_one_be_used(tmp_path, capsys):
+    one, two = Shell(capsys, tmp_path, "one"), Shell(capsys, tmp_path, "two")
+    first = scored(one, [{"candidate": "new", "value": 0.9}] * 2)["statements"][0]["line"]
+    second = scored(two, [{"candidate": "new", "value": 0.1}] * 2)["statements"][0]["line"]
+    join(one, two)
+    (used,), (other,) = one.statements, one.json("prior", "show")["not_used"]
+    assert used["line"] == first and other["line"] == second
+    one.json("prior", "remove", first)
+    assert [s["line"] for s in one.statements] == [second] and one.json("prior", "show")["not_used"] == []
+
+
+def test_scores_stated_by_hand_hold_beside_scores_of_a_file(defined):
+    defined.state("quality", "new", 0.6, 0.2)
+    defined.json("prior", "from-scores", "--file", defined.file({"candidate": "new", "value": 0.9}))
+    assert len(defined.statements) == 2 and defined.json("prior", "show")["not_used"] == []

@@ -8,12 +8,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import readings
 from ..contracts.experiment import Experiment
-from ..contracts.values import is_name, is_number, near
+from ..contracts.values import is_number, near
 from . import state
-from .source import source_of
+from .source import EARLIER
 
 NAMED = 10  # how many problems of a file are named
-KIND = "scores"  # the kind of source of these statements
 LEAST = 1e-6  # the fewest runs the scores of a candidate can be set to weigh
 
 
@@ -76,7 +75,7 @@ def statements(found: Experiment, keys: Mapping[str, str], earlier: Mapping[str,
         runs = min(together, most) * len(scores) / together
         out.append({"about": "quality", "candidate": name, "versus": None,
                     "value": _mean([_quality(found, v) for v in scores]), "sd": sd_worth(runs),
-                    "source": {"kind": KIND, **source, "scores": len(scores), "mean": _mean(scores), "runs": runs}})
+                    "source": {"kind": EARLIER, **source, "scores": len(scores), "mean": _mean(scores), "runs": runs}})
     return out
 
 
@@ -86,13 +85,6 @@ def sd_worth(runs: float) -> float:
     while state.SPREAD / (sd * sd) > runs:
         sd = math.nextafter(sd, math.inf)
     return sd
-
-
-def earlier_of(found: Experiment) -> list[dict[str, Any]]:
-    """The lines that hold, of statements about a candidate that were made from earlier scores."""
-    return [line for line in found.priors
-            if line["event"] == "prior" and source_of(line["statement"]).get("kind") == KIND
-            and is_name(line["statement"].get("candidate")) and line["statement"].get("versus") is None]
 
 
 def _quality(found: Experiment, value: float) -> float:

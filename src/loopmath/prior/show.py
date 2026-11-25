@@ -9,18 +9,21 @@ from ..contracts.experiment import Experiment
 from ..contracts.values import is_number, range_problem
 from ..output import counted
 from ..priors.show import fit_prior, starting_prior
-from . import scores, state
-from .source import Priors, source_of
+from . import state
+from .source import EARLIER, Priors, select, source_of
 
 SHOW_SCHEMA = "loopmath.prior_show/1"
 
 
 def shown(priors: Priors, found: Experiment | None, known: Sequence[str] = (),
           meta: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The statements of an experiment, the shared priors that are active, and the prior data that ships: what a belief
-    starts from now, or with the `meta` of a kept fit, what that one started from."""
+    """The statements of an experiment that hold and those that are not used, each with the one that is used instead,
+    the shared priors that are active, and the prior data that ships: what a belief starts from now, or with the `meta`
+    of a kept fit, what that one started from."""
+    held, left = ([], []) if found is None else (select(found)[0], priors.not_used(found))
     return {"schema": SHOW_SCHEMA, "experiment": None if found is None else found.id, "experiments": list(known),
-            "statements": [] if found is None else [statement(x) for x in found.priors if x["event"] == "prior"],
+            "statements": [statement(x) for x in held],
+            "not_used": [{**statement(x), "instead": instead["id"], "why": why} for x, instead, why in left],
             "shared": [asdict(held) for held in priors.shared(found)],
             "shipped": starting_prior() if meta is None else fit_prior(dict(meta))}
 
@@ -50,6 +53,8 @@ def text(held: Mapping[str, Any]) -> str:
         out.append(f"experiment {held['experiment']}: {counted(len(held['statements']), 'statement')}")
         for one in held["statements"]:
             out += [f"  {one['line']}  {sentence(one)}", f"    {_from(one['source'])}"]
+        for one in held["not_used"]:
+            out += [f"  not used: {one['line']}  {sentence(one)}", f"    {_from(one['source'])}; {one['why']}"]
     elif held["experiments"]:
         out.append(f"To see the statements of an experiment, name it with --experiment: {', '.join(held['experiments'])}")
     else:
@@ -81,7 +86,7 @@ def sentence(one: Mapping[str, Any]) -> str:
 
 def _from(source: Mapping[str, Any]) -> str:
     """Where a statement comes from."""
-    if source.get("kind") == scores.KIND and is_number(source.get("scores")) and is_number(source.get("mean")):
+    if source.get("kind") == EARLIER and is_number(source.get("scores")) and is_number(source.get("mean")):
         return f"from {counted(source['scores'], 'earlier score')} in {source.get('file')}, mean {source['mean']:.4g}"
     by = f"stated by {source['by']}" if source.get("by") else "stated"
     return by + (f": {source['why']}" if source.get("why") else "")

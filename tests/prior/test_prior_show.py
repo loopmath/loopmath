@@ -16,7 +16,7 @@ META = {"runs_by_source": {"own": 3, "shipped": 40}, "options": {"without": ["sw
 def test_an_empty_log(shell):
     held = shell.json("prior", "show")
     assert held == {"schema": "loopmath.prior_show/1", "experiment": None, "experiments": [], "statements": [],
-                    "shared": [], "shipped": starting_prior()}
+                    "not_used": [], "shared": [], "shipped": starting_prior()}
     assert "The log has no experiment" in shell("prior", "show")
 
 

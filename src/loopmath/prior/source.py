@@ -5,10 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Statement
 from ..contracts.lines import Line, resolve
+from ..contracts.values import is_name
 from ..share import import_ as share
+
+EARLIER = "scores"  # the kind of source of a statement that was made from earlier scores
 
 
 @dataclass(frozen=True)
@@ -34,9 +38,14 @@ class Priors:
         self._read: dict[str, dict[str, Any] | str] = {}  # by sha256: a share, or why the file is none
 
     def statements(self, experiment: Experiment) -> list[Statement]:
-        """The statements of an experiment, as they were written, each with its `source` and the id of its `line`."""
+        """The statements of an experiment that hold, as they were written, each with its `source` and the id of its
+        `line`. Earlier scores that came in twice hold once: see `select`."""
         return [{**line["statement"], "source": source_of(line["statement"]), "line": line["id"]}
-                for line in experiment.priors if line["event"] == "prior"]
+                for line in select(experiment)[0]]
+
+    def not_used(self, experiment: Experiment) -> list[tuple[Line, Line, str]]:
+        """The statements of an experiment that were left out, each with the one that is used instead, and why."""
+        return select(experiment)[1]
 
     def shared(self, experiment: Experiment | None = None) -> list[Shared]:
         """The shared priors that are active: for an experiment, or with none, those that hold for every one."""
@@ -71,13 +80,70 @@ class Priors:
 
 
 def share_of(data: bytes) -> dict[str, Any] | str:
-    """The share a file holds, or why it holds none."""
+    """The share a file holds, or why it holds none. The runs of one are sound by the OCP rules too."""
     try:
         held = share.parse_share(data)
-        problems = share.check_share(held)
+        problems = share.check_share(held)[:1] or share.ocp_problems(held)
     except (ValueError, RecursionError) as exc:
         return str(exc) if isinstance(exc, ValueError) else "nested too deep"
-    return problems[0] if problems else held
+    return "; ".join(problems) if problems else held
+
+
+def select(experiment: Experiment) -> tuple[list[Line], list[tuple[Line, Line, str]]]:
+    """The statements of an experiment that hold, and those that do not, each with the one that holds instead and why.
+
+    Earlier scores weigh at most as many runs as the experiment asks for before a verdict, and one import decides that
+    for a candidate. Logs may be joined, so more than one import can be there: the same file on two machines, or two
+    files with the scores of one candidate. Then the first one in the order of the log is used for that candidate, and
+    all its lines for it, so the names that share a weight keep their shares. A statement that was made by hand, or of
+    a part, or of a difference, always holds.
+
+    A later line that says the same as one in its own import is left out too: it is a copy."""
+    alike, first, said = candidates(experiment), {}, set()
+    held: list[Line] = []
+    left: list[tuple[Line, Line, str]] = []
+    for line in experiment.priors:
+        if line["event"] != "prior":
+            continue
+        if not is_earlier(line):
+            held.append(line)
+            continue
+        name = line["statement"]["candidate"]
+        one = alike.get(name, name)
+        winner = first.setdefault(one, line)
+        if import_of(line) == import_of(winner) and (one, name) not in said:
+            said.add((one, name))
+            held.append(line)
+        else:
+            left.append((line, winner, f"earlier scores of {winner['statement']['candidate']} are in already, in line "
+                                       f"{winner['id']}, and a candidate takes one import of them"))
+    return held, left
+
+
+def is_earlier(line: Line) -> bool:
+    """Whether a line states a quality of a candidate that was made from earlier scores."""
+    said = line["statement"]
+    return (said.get("about") == "quality" and source_of(said).get("kind") == EARLIER and is_name(said.get("candidate"))
+            and said.get("versus") is None and said.get("part") is None)
+
+
+def import_of(line: Line) -> tuple[Any, Any]:
+    """Which import of earlier scores a line is of: the file, and when."""
+    source = source_of(line["statement"])
+    return str(source.get("sha256")), line["at"]
+
+
+def candidates(experiment: Experiment) -> dict[str, str]:
+    """By name, what stands for the candidate (D3): the parts, a part that is not named having the value of the base, or
+    for a candidate with no parts its name. Two names with the same one are one candidate."""
+    base = next((c.parts for c in experiment.candidates if c.base), {})
+    return {c.name: "parts " + canonical({**base, **c.parts}) if c.parts else "name " + c.name
+            for c in experiment.candidates}
+
+
+def earlier_of(experiment: Experiment) -> list[Line]:
+    """The lines that hold, of statements that were made from earlier scores."""
+    return [line for line in experiment.priors if line["event"] == "prior" and is_earlier(line)]
 
 
 def source_of(statement: Statement) -> dict[str, Any]:

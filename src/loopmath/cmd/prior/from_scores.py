@@ -24,7 +24,7 @@ def run(args: Any, app: Any) -> int:
 
     from ...contracts.canon import sha256
     from ...output import counted
-    from ...prior import scores, show, state
+    from ...prior import scores, show, source, state
     from ..common import Stop, emit, experiment_of, now, read_bytes
     from . import number, put
 
@@ -34,22 +34,31 @@ def run(args: Any, app: Any) -> int:
     data = read_bytes(args.file)
     rows = _rows(data)
     name = "standard input" if args.file == "-" else PurePath(args.file).name
-    source = {"file": name.encode("utf-8", errors="replace").decode("utf-8"), "sha256": sha256(data)}
+    come_from = {"file": name.encode("utf-8", errors="replace").decode("utf-8"), "sha256": sha256(data)}
     ident, at = experiment_of(args, app), now()
     held: dict[str, Any] = {}
 
     def make() -> list[dict[str, Any]]:
         found = app.store.experiment(ident)
-        keys = app.designer.design(found, ()).keys
+        keys, alike = app.designer.design(found, ()).keys, source.candidates(found)
         earlier, held["empty"] = scores.read(found, rows)
-        new = [state.line_of(found, said, at) for said in scores.statements(found, keys, earlier, weight, source)]
-        before = scores.earlier_of(found)
-        mine = [x for x in before if keys.get(x["statement"].get("candidate")) in {keys[n] for n in earlier}]
+        new = [state.line_of(found, said, at) for said in scores.statements(found, keys, earlier, weight, come_from)]
+
+        def ours(line: Any) -> bool:
+            name = line["statement"]["candidate"]
+            return any(keys.get(name) == keys[n] or alike.get(name) == alike[n] for n in earlier)
+
+        mine = [x for x in source.earlier_of(found) if ours(x)]
         held["most"], held["lines"] = scores.most_runs(found, weight), new
         if not mine:
             return new
-        if {state.says(x["statement"]) for x in mine} == {state.says(x["statement"]) for x in new}:
-            held["lines"] = [x for n in found.names for x in mine if x["statement"]["candidate"] == n]
+
+        def made(line: Any) -> tuple[Any, ...]:
+            return *state.says(line["statement"]), source.source_of(line["statement"]).get("sha256")
+
+        if {made(x) for x in mine} == {made(x) for x in new}:  # the same file again
+            used = {x["id"] for x in source.select(found)[0]}
+            held["lines"] = [x for n in found.names for x in mine if x["statement"]["candidate"] == n and x["id"] in used]
             return []
         raise Stop("earlier scores of " + ", ".join(dict.fromkeys(x["statement"]["candidate"] for x in mine)) +
                    " are in already, and to count some twice would weigh too much", hint="take them out first: "

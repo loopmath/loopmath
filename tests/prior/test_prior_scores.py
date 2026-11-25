@@ -272,3 +272,26 @@ def test_json_and_text_say_the_same(defined):
     assert "1 statement written" in out and "1 line with no value left out" in out
     assert "quality of old: 0.25, give or take 0.354, on 0 to 1; weighs 2 runs at most" in out
     assert "a verdict rests on the experiment's own runs" in out
+
+
+def test_another_file_is_not_the_same_import(shell):
+    """Two files can say the same of a candidate: the mean of 0 and 1 is that of four times 0.5. The second is not the
+    first, and its scores are not added."""
+    shell.define(min_runs=2)
+    first = shell.json("prior", "from-scores", "--file", shell.file({"candidate": "new", "value": 0},
+                                                                    {"candidate": "new", "value": 1}, name="first.jsonl"))
+    assert first["written"]
+    other = shell.file(*[{"candidate": "new", "value": 0.5}] * 4, name="second.jsonl")
+    said = shell.json("prior", "from-scores", "--file", other, code=1)
+    assert "are in already" in said["error"] and "prior remove" in said["hint"]
+    assert len(shell.lines) == 1
+    again = shell.json("prior", "from-scores", "--file", shell.folder / "first.jsonl")
+    assert not again["written"] and [s["line"] for s in again["statements"]] == [s["line"] for s in first["statements"]]
+
+
+def test_a_copy_of_the_file_is_the_same_import(shell):
+    shell.define(min_runs=2)
+    rows = [{"candidate": "new", "value": 0.4}, {"candidate": "old", "value": 0.8}]
+    shell.json("prior", "from-scores", "--file", shell.file(*rows, name="a.jsonl"))
+    assert not shell.json("prior", "from-scores", "--file", shell.file(*rows, name="b.jsonl"))["written"]
+    assert len(shell.lines) == 2
