@@ -28,6 +28,7 @@ from . import prices as price_tables
 from . import state as st
 from .canon import canonical, sha256
 from .interfaces import Design, NotBuilt, ScoreInput
+from .values import same_json
 
 # Shared pieces.
 
@@ -781,6 +782,32 @@ class DesignerContract:
         assert all(len(row) == len(design.columns) and set(map(math.isfinite, row)) <= {True}
                    for row in design.rows.values())
         assert design.cost_hints.get(design.key_of("box"), design.cost_hints.get("box")) == 0.25
+
+    def grids(self) -> list[Any]:
+        """Experiments whose parts give columns of every kind: one part, parts that change together, interactions."""
+        def of(*parts: dict[str, Any], base: bool = True) -> Any:
+            return an_experiment(candidates=[{"name": f"c{i}", "parts": p, **({"base": True} if base and not i else {})}
+                                             for i, p in enumerate(parts)] + [{"name": "box"}])
+
+        grid = [{"model": m, "prompt": p} for m in ("m1", "m2") for p in ("a", "b")]
+        return [of(*grid), of(*grid, base=False), of(*grid, {"model": "m2", "prompt": "b", "tools": [1, 2.0]}),
+                of({"prompt": "a", "tools": "x"}, {"prompt": "b", "tools": "y"}, {"prompt": "c", "tools": "x"}),
+                of({"model": "m1", "effort": "low", "prompt": "a"}, {"model": "m2", "effort": "high", "prompt": "b"},
+                   {"model": "m2", "effort": "high", "prompt": "b", "k": None}, {"model": "m1", "effort": 3})]
+
+    def test_terms_say_what_each_column_marks(self) -> None:
+        for found in [self.some(), *self.grids()]:
+            design = self.make().design(found, ["stray"])
+            assert len(design.terms) == len(design.columns)
+            for j, terms in enumerate(design.terms):
+                assert terms and all(term for term in terms)
+                said = [(part, value) for term in terms for part, value in term.items()]
+                assert len({part for part, _ in said}) == len(said)  # a key has one value of a part
+                assert (design.part_of(j) == said[0]) == (len(said) == 1)
+                for key, row in design.rows.items():
+                    held = design.parts.get(key) or {}
+                    has = all(part in held and same_json(held[part], value) for part, value in said)
+                    assert row[j] == float(has), (design.columns[j], key)
 
 
 class EngineThinContract:
