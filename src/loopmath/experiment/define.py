@@ -3,6 +3,7 @@ differs from the experiment that has its id already."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any, Iterator, Mapping
@@ -34,6 +35,33 @@ class NotWritten(ValueError):
     """The log refused the line."""
 
 
+# An input made from that of another experiment.
+
+
+def from_old(old: Experiment, ident: str, changes: Any) -> dict[str, Any]:
+    """The input of an old experiment under a new id, with the top level members of `changes` in place of its own.
+    Raises BadInput when the two cannot be put together; what they make is not checked here."""
+    if not old.input:
+        raise BadInput([f"experiment {old.id!r} was not made from an input file, so there is none to start from"])
+    if not isinstance(changes, Mapping):
+        raise BadInput(["the changes are a JSON object, with members of the input"])
+    if changes.get("id") is not None and not same_json(changes["id"], ident):
+        raise BadInput(unprintable(changes["id"], "id") or
+                       [f"id: the new experiment is {_short(ident)}, and the changes say {_short(changes['id'])}"])
+    kept = dict(old.input)
+    if kept.get("criteria") is not None:  # they have an order, and a document sorts the members of an object
+        kept["criteria"] = {name: kept["criteria"][name] for name, _ in old.criteria}
+    return copy.deepcopy({**kept, **changes, "id": ident})
+
+
+def left_out(old: Experiment, given: Mapping[str, Any]) -> dict[str, Any]:
+    """What an old experiment has beside its input, and a new one made from that input does not: the candidates that
+    joined it, unless the new input names them, and the number of priors stated for it."""
+    named = {c["name"] for c in given["candidates"]}
+    return {"candidates": [c.name for c in old.candidates if c.joined and c.name not in named],
+            "priors": sum(p.get("experiment") == old.id for p in old.priors)}
+
+
 # What is wrong with an input file.
 
 
@@ -55,8 +83,8 @@ def define_line(given: Any, *, at: str, prices: Any) -> tuple[Line, bytes]:
 def _unreadable(given: Any) -> list[str]:
     """What the check of the input cannot look at: text that is not Unicode, a task id that is no text, and a list or an
     object where the name of a score belongs."""
-    out = [f"{where}: text with half a character in it (a lone surrogate)" for where in _halves(given, "")]
-    if out or not isinstance(given, Mapping):  # such text cannot be printed, so no other message may quote it
+    out = unprintable(given)
+    if out or not isinstance(given, Mapping):
         return out
     tasks = given.get("tasks")
     ids = tasks.get("ids") if isinstance(tasks, Mapping) else None
@@ -67,6 +95,11 @@ def _unreadable(given: Any) -> list[str]:
         if isinstance(held, Mapping) and isinstance(held.get("score"), (list, dict)):
             out.append(f"{where}.score: the name of a score in scoring")
     return out
+
+
+def unprintable(value: Any, where: str = "") -> list[str]:
+    """Each member whose text cannot be printed, so that no other message may quote it."""
+    return [f"{at}: text with half a character in it (a lone surrogate)" for at in _halves(value, where)]
 
 
 def _halves(value: Any, where: str) -> Iterator[str]:
@@ -176,7 +209,7 @@ def put(log: Any, line: Line, data: bytes) -> tuple[Line, bool]:
     before = found.input if found is not None else {}
     if first["document"] != line["document"] and not same_json(before, given):
         raise Taken(f"experiment {line['experiment']!r} is defined already, with another input: "
-                    + _first(differences(before, given)))
+                    + what_differs(before, given))
     return first, False
 
 
@@ -199,6 +232,11 @@ def _none_pending(log: Any, line: Line) -> None:
         raise Pending(f"experiment {line['experiment']!r} is in the log already, and what it says is not here: "
                       + "; ".join(f"its define line of {held['at']} waits for document {sha}"
                                   for held, sha in zip(waiting, waits)), waits)
+
+
+def what_differs(before: Any, now: Any, where: str = "") -> str:
+    """The differences in one text. Of many, the first few and how many more there are."""
+    return _first(differences(before, now, where))
 
 
 def differences(before: Any, now: Any, where: str = "") -> list[str]:
