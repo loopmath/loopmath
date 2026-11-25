@@ -8,7 +8,8 @@ from loopmath import cmd
 from loopmath.app import INTERFACES, build
 from loopmath.contracts import DESCRIBE_SCHEMA, answers, builders, pipeline, render, testing
 from loopmath.contracts.builders import Plan
-from loopmath.describe import ThinDescriber
+from loopmath.describe import FullDescriber
+from loopmath.describe.text import more
 
 
 class Shell:
@@ -36,7 +37,7 @@ class Shell:
 
 @pytest.fixture
 def shell(capsys, tmp_path):
-    return Shell(build({**dict.fromkeys(INTERFACES, "fake"), "describer": ThinDescriber}, home=tmp_path / "home"),
+    return Shell(build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber}, home=tmp_path / "home"),
                  capsys)
 
 
@@ -85,8 +86,8 @@ def ranged(held, show):
 
 def test_the_text_and_the_json_hold_the_same_numbers(full):
     text, report = full("--experiment", "exp-1"), full.json("--experiment", "exp-1")
-    assert text == render(report)
-    held = words(text)
+    assert text == render(report) + more(report)
+    held = words(render(report))
     for one in report["candidates"]:
         name = one["name"]
         assert dict(held)[f"{name} quality"] == ranged(one["quality"], num)
@@ -144,7 +145,7 @@ def test_what_is_not_listed_and_what_is_held_back_is_marked_in_both(full):
 def test_with_no_experiment_it_is_about_everything(full):
     testing.define(full.app, testing.a_truth(), Plan(id="exp-2"))
     text, report = full(), full.json()
-    assert text == render(report) and text.startswith("experiment  everything in the log\n")
+    assert text == render(report) + more(report) and text.startswith("experiment  everything in the log\n")
     for one in report["numbers"]["experiments"]:
         assert f"holds       experiment {one['id']}: {one['runs']} runs" in text.splitlines()
     assert [e["id"] for e in report["numbers"]["experiments"]] == ["exp-1", "exp-2"]
@@ -155,7 +156,8 @@ def test_with_no_experiment_it_is_about_everything(full):
 
 def test_on_an_empty_log_it_says_so_and_does_not_fail(shell):
     assert "everything in the log" in shell()
-    assert shell.json()["numbers"] == {"experiments": [], "runs": 0}
+    numbers = shell.json()["numbers"]
+    assert (numbers["experiments"], numbers["runs"], numbers["was_right"]["decisions"]) == ([], 0, [])
 
 
 def test_an_experiment_that_is_not_there_is_refused_with_the_near_one(full):
@@ -171,7 +173,7 @@ def test_asking_twice_gives_the_same_bytes(full):
 def test_a_thin_engine_is_enough_for_the_command(capsys, tmp_path):
     from loopmath.contracts import fakes
 
-    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": ThinDescriber,
+    app = build({**dict.fromkeys(INTERFACES, "fake"), "describer": FullDescriber,
                  "engine": testing.thin(fakes.FakeEngine)}, home=tmp_path / "home")
     assert builders.build_log(testing.a_truth(), Plan(blocks=2), 1).put(app.log).ok
     shell = Shell(app, capsys)
