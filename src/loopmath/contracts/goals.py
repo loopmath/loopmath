@@ -12,6 +12,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from ..output import counted
 from .experiment import SURE, Experiment, Goal
 from .state import LoopState, block_name
 
@@ -281,31 +282,33 @@ def leader(engine: Any, experiment: Experiment) -> tuple[str | None, float | Non
 
 def _claim(experiment: Experiment, held: bool) -> str:
     tasks = len(experiment.held_back) if held else len(experiment.tasks)
-    which = "held back tasks" if held else "search tasks"
-    return f"the {tasks} {which} of the experiment"
+    return f"the {counted(tasks, 'held back task' if held else 'search task')} of the experiment"
 
 
 def describe_goal(experiment: Experiment) -> str:
     """The goal in words, in the numbers the code reads."""
-    goal, than = experiment.goal, f" than {experiment.base}" if experiment.base is not None else ""
+    goal, base = experiment.goal, experiment.base
     if goal.kind == "best_under_cost":
         cap = "" if goal.cost_cap_usd is None else f" at no more than {goal.cost_cap_usd:g} USD a run"
-        return f"higher {goal.score}{than}{cap}"
+        return (f"the highest {goal.score}" if base is None else f"a higher {goal.score} than {base}") + cap
     if goal.kind == "cheapest_within_margin":
-        return f"cheaper{than or ' than the others'}, with {goal.score} at most {goal.margin:g} lower on 0 to 1"
-    return f"a lower cost for each accepted result{than}"
+        if base is None:
+            return f"the lowest cost, with {goal.score} at most {goal.margin:g} below the highest (on 0 to 1)"
+        return f"a lower cost than {base}, with {goal.score} at most {goal.margin:g} lower (on 0 to 1)"
+    return "the lowest cost for each accepted result" if base is None else \
+        f"a lower cost for each accepted result than {base}"
 
 
 def _grounds(engine: Any, experiment: Experiment, word: str, name: str | None, value: float | None,
              line: float) -> str:
     said = "cannot be said" if value is None else f"is {value:.3f}"
     if word == "keep":
-        return f"the chance that no candidate is {describe_goal(experiment)} {said}, and {line:g} is needed"
+        return f"the chance that no candidate has {describe_goal(experiment)} {said}, and {line:g} is needed"
     if name is None:
         return "there is no candidate"
     short = "" if supported(engine, experiment, name) else \
-        f"; it has {own_runs(engine, name)} runs of its own and {experiment.min_runs} are needed"
-    return f"the chance that {name} is {describe_goal(experiment)} {said}, and {line:g} is needed{short}"
+        f"; it has {counted(own_runs(engine, name), 'run')} of its own and {experiment.min_runs} are needed"
+    return f"the chance that {name} has {describe_goal(experiment)} {said}, and {line:g} is needed{short}"
 
 
 def _checked(engine: Any, experiment: Experiment, held: bool) -> tuple[tuple[str, ...], tuple[str, ...]]:

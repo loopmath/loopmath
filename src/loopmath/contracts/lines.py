@@ -621,18 +621,16 @@ class Linked:
         found, out = self.experiments[line["experiment"]], []
         if line["arm"] not in found.names:
             out.append(f"candidate {line['arm']!r} is not in experiment {found.id!r}: kept as a run not asked for")
-        elif not asked(line, self.taken):
+        elif not was_asked(line.get("chosen"), key_of(line) in self.taken):
             out.append("kept as a run not asked for")
         if line["task_id"] not in found.tasks and line["task_id"] not in found.held_back:
             out.append(f"task {line['task_id']!r} is not in experiment {found.id!r}: kept, not used")
         return out
 
 
-def asked(row: Line, taken: set[tuple[str, str, str, str]]) -> bool:
-    """Whether a run was asked for: it was chosen by the plan or by a draw, or its key was taken."""
-    chosen = row.get("chosen")
-    by = chosen.get("by") if isinstance(chosen, dict) else None
-    return by in ("plan", "draw") or key_of(row) in taken
+def was_asked(chosen: Any, taken: bool) -> bool:
+    """Whether a run was asked for: it was chosen by the plan or by a draw, or its key was in a take."""
+    return taken or (isinstance(chosen, dict) and chosen.get("by") in ("plan", "draw"))
 
 
 def taken_keys(line: Line) -> list[tuple[str, str, str, str]]:
@@ -704,7 +702,7 @@ def _read_experiments(out: Linked, attached: Attached, refuse: Any) -> None:
             continue
         try:
             doc = finite.loads(data.decode("utf-8"))
-            found = experiments.read(doc, [x for x in out.setup if x.get("experiment") == ident])
+            found = experiments.read(doc, out.of(ident))
         except (ValueError, UnicodeDecodeError) as exc:
             refuse(line, f"document: {exc}")
             continue

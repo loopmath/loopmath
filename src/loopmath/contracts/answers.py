@@ -7,6 +7,7 @@ is a digest of its own bytes, so an answer that was changed is found out.
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Iterable, Mapping, Sequence
 
 from . import DESCRIBE_SCHEMA, LOG_SCHEMA, NEXT_SCHEMA, SOFTWARE, goals, warnings
@@ -159,6 +160,41 @@ def against(line: Line) -> bool:
     if line["did"] == "adopt":
         return stop.get("verdict") not in ("adopt", "best") or stop.get("candidate") != line.get("candidate")
     return line["did"] == "keep" and stop.get("verdict") != "keep"
+
+
+RANGE = 0.9  # the share of the belief that a range printed by `describe` holds
+_Z = 1.6448536269514722
+
+
+def candidate_entry(experiment: Experiment, engine: Any, state: LoopState, name: str) -> dict[str, Any]:
+    """What `describe` says of a candidate, or of an arm the experiment does not list: its quality and cost with a
+    range, its runs, how sure the belief is, and what does not fit."""
+    found, key = experiment.candidate(name), goals.key_of(engine, name)
+    mean, cov = engine.normal([key])
+    q, sd = float(mean[0]), float(cov[0][0]) ** 0.5
+    cost = None
+    if goals.has_cost(engine, name):
+        lo, hi = engine.c_interval([key], RANGE)
+        cost = {"mean": float(engine.c([key])[0]), "lo": float(lo[0]), "hi": float(hi[0])}
+    own = [r for r in state.filler.values() if state.runs[r].arm == name]
+    return {"name": name, "parts": dict(found.parts) if found else {}, "base": name == experiment.base,
+            "listed": found is not None, "quality": {"mean": q, "lo": q - _Z * sd, "hi": q + _Z * sd},
+            "cost_usd": cost, "own_runs": len(own), "priced_runs": sum(state.runs[r].usd is not None for r in own),
+            "sure": goals.sure(engine, experiment, name) if found is not None else None,
+            "misfit": engine.misfit(key)}
+
+
+def criteria_means(experiment: Experiment, state: LoopState) -> list[dict[str, Any]]:
+    """Each candidate's mean of each criterion, on 0 to 1, over the runs on the search tasks."""
+    held: dict[str, dict[str, list[float]]] = {}
+    for item in state.used:
+        run = state.runs.get(item["run"])
+        if run is None or run.arm not in experiment.names or run.task not in experiment.tasks:
+            continue
+        for criterion, value in item["criteria"].items():
+            held.setdefault(criterion, {}).setdefault(run.arm, []).append(value)
+    return [{"criterion": c, "means": {n: math.fsum(by[n]) / len(by[n]) for n in experiment.names if n in by}}
+            for c, by in sorted(held.items())]
 
 
 def describe_answer(experiment: Experiment | None, engine: Any, state: Any, *,

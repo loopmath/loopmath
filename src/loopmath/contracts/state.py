@@ -14,7 +14,7 @@ from . import warnings
 from .canon import short
 from .cost import run_usd
 from .experiment import Experiment
-from .lines import Line, overruled, taken_keys
+from .lines import Line, line_id, line_time, overruled, taken_keys, was_asked
 from .project import CHOSEN_KEY, LOG_KEY
 from .times import order
 
@@ -58,8 +58,6 @@ class Counted:
 
 def fact(line: Line) -> Run:
     """The facts of a run line of an experiment."""
-    from .lines import line_id, line_time
-
     return Run(line_id(line), line["arm"], line["task_id"], line.get("pair") or None, line_time(line),
                line.get("status") or "done", line.get("chosen"), line.get("replaces"))
 
@@ -110,9 +108,8 @@ def takes_of(decisions: Sequence[Line]) -> Takes:
 
 
 def is_asked(run: Run, takes: Takes) -> bool:
-    """Whether a run was asked for: chosen by the plan or by a draw, or its key was in a take."""
-    by = run.chosen.get("by") if isinstance(run.chosen, Mapping) else None
-    return by in ("plan", "draw") or run.key in takes.ever
+    """Whether a run was asked for."""
+    return was_asked(run.chosen, run.key in takes.ever)
 
 
 def classify(runs: Iterable[Run], experiment: Experiment, takes: Takes) -> dict[str, Counted]:
@@ -130,10 +127,9 @@ def classify(runs: Iterable[Run], experiment: Experiment, takes: Takes) -> dict[
         extra = () if asked else (NOT_ASKED,)
         if run.task not in known:
             out[run.id] = Counted(False, (UNKNOWN_TASK, *extra))
-        elif run.id in replaced:
-            out[run.id] = Counted(False, (REPLACED, *extra))
-        elif run.status == "failed":
-            out[run.id] = Counted(False, (FAILED, *extra))
+        elif run.id in replaced or run.status == "failed":
+            word = REPLACED if run.id in replaced else FAILED
+            out[run.id] = Counted(False, (word, *(extra if run.arm in names else (UNDECLARED, NOT_ASKED))))
         elif run.arm not in names:
             out[run.id] = Counted(True, (UNDECLARED, NOT_ASKED))
         else:
@@ -234,8 +230,8 @@ class LoopState:
     def made(self) -> int:
         """How many runs of the planned size are made or handed out: the runs on keys of listed candidates, failed
         and replaced ones too, and the keys that are taken."""
-        counts = (OWN, REPLACED, FAILED)
-        return sum(any(w in c.counts for w in counts) for c in self.counted.values()) + len(self.outstanding())
+        made = [c.counts for c in self.counted.values() if UNDECLARED not in c.counts]
+        return sum(any(w in c for w in (OWN, REPLACED, FAILED)) for c in made) + len(self.outstanding())
 
 
 def loop_state(store: Any, experiment: Experiment) -> LoopState:
