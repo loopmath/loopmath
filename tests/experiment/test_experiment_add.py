@@ -148,9 +148,77 @@ def test_somebody_else_adds_it_in_between(shell, monkeypatch, parts, code):
 
     monkeypatch.setattr(shell.app.log, "append", append)
     said = add(shell, LATE, code=code)
-    assert code == 0 or "never changes its parts" in said["error"]
+    assert said["written"] is False if code == 0 else "already, with other parts" in said["error"]
     late = found(shell).candidate("late")
     assert late.parts == parts and found(shell).refused == {} and late.cost_hint_usd is None
+
+
+def between(shell, monkeypatch, write, times=1):
+    """The log, in which somebody else writes just before each of the first appends of this command."""
+    real, left = shell.app.log.append, [times]
+
+    def append(new, expect=None):
+        if left[0]:
+            left[0] -= 1
+            write()
+        return real(new, expect)
+
+    monkeypatch.setattr(shell.app.log, "append", append)
+
+
+def test_the_cost_hint_that_is_recorded_in_between_stays(shell, monkeypatch):
+    """Their line has the same name and parts, and comes after the name was checked. Ours has the earlier time."""
+    shell.define(testing.an_input())
+    theirs = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "experiment": "exp-1",
+              "id": "e-9", "candidate": {"name": "late", "parts": {"p": 1}, "cost_hint_usd": 1},
+              "at": "2030-01-01T00:00:00+00:00"}
+    between(shell, monkeypatch, lambda: shell.app.log.files.update({"laptop.jsonl": log_lines.to_bytes(theirs)}))
+    said = add(shell, {"name": "late", "parts": {"p": 1}, "cost_hint_usd": 9})
+    assert (said["written"], said["line"], said["notes"]) == (False, None, ["its cost hint is not changed"])
+    assert [x["id"] for x in joined_lines(shell)] == ["e-9"] and found(shell).candidate("late").cost_hint_usd == 1
+
+
+@pytest.mark.parametrize("times, code", [(1, 0), (2, 0), (3, 4)])
+def test_a_log_that_keeps_moving(shell, monkeypatch, times, code):
+    """Three tries, as the other commands make. Nothing is written after the last."""
+    shell.define(testing.an_input())
+    count = iter(range(99))
+    between(shell, monkeypatch, lambda: shell.app.log.files.update(
+        {"laptop.jsonl": log_lines.to_bytes(testing.a_row(f"r-{next(count)}", experiment="exp-1", arm="new"))}), times)
+    said = add(shell, LATE, code=code)
+    assert len(joined_lines(shell)) == (code == 0)
+    if code:
+        assert said["error"] == "the log moved 3 times while the line was written, so nothing was written"
+
+
+BASED = {"candidates": [{"name": "old", "base": True, "parts": {"model": "M"}},
+                        {"name": "new", "parts": {"prompt": "v2"}}]}
+
+
+@pytest.mark.parametrize("again", [
+    {"name": "new", "parts": {"prompt": "v2", "model": "M"}}, {"name": "new", "parts": {"prompt": "v2"}},
+    {"name": "old", "parts": {"model": "M"}, "base": True}, {"name": "old", "parts": {"model": "M"}, "base": None},
+    {"name": "old", "parts": {"model": "M"}}])
+def test_the_parts_that_are_inherited_may_be_stated_or_not(shell, again):
+    """D3: what a candidate does not mention it has from the base, so both are the same candidate."""
+    shell.define(testing.an_input(**BASED))
+    before = shell.in_the_log
+    assert add(shell, again)["written"] is False and shell.in_the_log == before
+
+
+@pytest.mark.parametrize("given, message", [
+    ({"name": "new", "parts": {"prompt": "v2", "model": "N"}}, 'parts.model is "M" in the log and "N" here'),
+    ({"name": "new", "parts": {"prompt": "v2", "model": "M", "x": 1}}, "parts.x is left out in the log and 1 here"),
+    ({"name": "new"}, "candidate 'new' is in experiment 'exp-1' already, with other parts"),
+    ({"name": "new", "parts": {}}, "candidate 'new' is in experiment 'exp-1' already, with other parts"),
+    ({"name": "old", "parts": {"model": "N"}, "base": True}, 'parts.model is "M" in the log and "N" here'),
+    ({"name": "new", "parts": {"prompt": "v2"}, "base": True}, "candidate.base: a candidate that joins cannot be the"),
+    ({"name": "late", "parts": {"prompt": "v2"}, "base": True}, "candidate.base: a candidate that joins cannot be the"),
+])
+def test_what_is_not_the_same_candidate_or_not_its_base_is_refused(shell, given, message):
+    shell.define(testing.an_input(**BASED))
+    before = shell.in_the_log
+    assert message in add(shell, given, code=1)["error"] and shell.in_the_log == before
 
 
 def test_a_line_the_log_refuses_is_told(shell, monkeypatch):
