@@ -1,0 +1,137 @@
+{
+ "schema": "loopmath.screen/1",
+ "screen": "scr_01M8A2K86TAV7TZTCCAY9ST23Y",
+ "created_at": "2026-11-25T19:23:22Z",
+ "base": {
+  "path": "/private/work/tree/base",
+  "digest": "sha256:6cb095f2055fa921d328576faf0dc32e67cff2f1786da2331ee1704c3231b583"
+ },
+ "edits": [
+  {
+   "name": "tone",
+   "path": "/work/tree/edits/tone",
+   "digest": "d-tone",
+   "ops": []
+  },
+  {
+   "name": "tests",
+   "path": "/work/tree/edits/tests",
+   "digest": "d-tests",
+   "ops": []
+  }
+ ],
+ "rule": "accept",
+ "settings": {
+  "objective": "cpar",
+  "confidence": 0.9,
+  "seed": 0
+ },
+ "design": {
+  "kind": "hadamard-4",
+  "orthogonal": true,
+  "pairs": 4,
+  "edits": 2
+ },
+ "pairs": [
+  {
+   "pair": "p01",
+   "task": {
+    "id": "s0",
+    "type": "docs",
+    "repo": "r"
+   },
+   "row": [
+    1,
+    1
+   ],
+   "order": [
+    "A",
+    "B"
+   ],
+   "slate": null,
+   "runs": {
+    "A": "run_s_A_0",
+    "B": "run_s_B_0"
+   },
+   "ran": [
+    "A",
+    "B"
+   ]
+  },
+  {
+   "pair": "p02",
+   "task": {
+    "id": "s1",
+    "type": "docs",
+    "repo": "r"
+   },
+   "row": [
+    -1,
+    -1
+   ],
+   "order": [
+    "A",
+    "B"
+   ],
+   "slate": null,
+   "runs": {
+    "A": "run_s_A_1",
+    "B": "run_s_B_1"
+   },
+   "ran": [
+    "A",
+    "B"
+   ]
+  },
+  {
+   "pair": "p03",
+   "task": {
+    "id": "s2",
+    "type": "docs",
+    "repo": "r"
+   },
+   "row": [
+    1,
+    -1
+   ],
+   "order": [
+    "A",
+    "B"
+   ],
+   "slate": null,
+   "runs": {
+    "A": "run_s_A_2",
+    "B": "run_s_B_2"
+   },
+   "ran": [
+    "A",
+    "B"
+   ]
+  },
+  {
+   "pair": "p04",
+   "task": {
+    "id": "s3",
+    "type": "docs",
+    "repo": "r"
+   },
+   "row": [
+    -1,
+    1
+   ],
+   "order": [
+    "A",
+    "B"
+   ],
+   "slate": null,
+   "runs": {
+    "A": "run_s_A_3",
+    "B": "run_s_B_3"
+   },
+   "ran": [
+    "A",
+    "B"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,181 @@
+{
+ "ocp": "0.3",
+ "producer": {
+  "name": "loopmath/harness-runs",
+  "version": "0.4.6",
+  "source_contract": "loopmath.harness-runs/0.1",
+  "emitted_at": "2026-10-05T10:00:00-07:00",
+  "capabilities": {
+   "task": true,
+   "configuration": true,
+   "signals": true,
+   "slate": false,
+   "receipt": false,
+   "events": true,
+   "artifacts": false,
+   "cost_tokens": true,
+   "cost_usd": true,
+   "outcome_evidence": true
+  }
+ },
+ "privacy": {
+  "profile": "metadata_only"
+ },
+ "run": {
+  "id": "run_f",
+  "started_at": "2026-10-05T10:00:00-07:00",
+  "task": {
+   "id": "t5",
+   "type": "research",
+   "repo": "unknown",
+   "source": {
+    "kind": "live"
+   },
+   "labeled_by": {
+    "how": "default"
+   }
+  },
+  "configuration": {
+   "id": "cfg_04fe2c5fb041",
+   "workflow": {
+    "id": "solo",
+    "version": 1,
+    "title": "One agent implements",
+    "pieces": [
+     {
+      "id": "implement",
+      "role": "implementer",
+      "width": 1
+     }
+    ],
+    "artifacts": [
+     {
+      "id": "issue",
+      "kind": "issue"
+     },
+     {
+      "id": "repo",
+      "kind": "repo"
+     },
+     {
+      "id": "diff",
+      "kind": "diff"
+     }
+    ],
+    "edges": [
+     [
+      "issue",
+      "implement"
+     ],
+     [
+      "repo",
+      "implement"
+     ],
+     [
+      "implement",
+      "diff"
+     ]
+    ],
+    "control": {
+     "gates": [],
+     "repair": {},
+     "budget": 1,
+     "rescue": {
+      "kind": "configuration",
+      "ref": "usual"
+     }
+    }
+   },
+   "settings": {
+    "implement": {
+     "harness": "api",
+     "model": {
+      "raw": "claude-opus-5-5",
+      "id": "claude-opus-5-5"
+     },
+     "effort": "default",
+     "context_policy": "fresh",
+     "options": {}
+    }
+   },
+   "source": "habit"
+  },
+  "provenance": {
+   "kind": "logged",
+   "chooser": "user"
+  },
+  "acceptance_rule": {
+   "name": "tests",
+   "definition": "the task's tests pass",
+   "requires": [
+    "tests"
+   ],
+   "score": null,
+   "excludes_events": [
+    "revert",
+    "incident"
+   ],
+   "window_days": 14
+  },
+  "signals": [],
+  "workspace": "unknown",
+  "ext": {
+   "dev.loopmath.adapter.harness-runs": {
+    "schema": "loopmath.harness-runs/0.1",
+    "row_id": "run_f",
+    "status": "failed"
+   },
+   "dev.loopmath.store": {
+    "state": "finished",
+    "rev": 1
+   }
+  },
+  "ended_at": "2026-10-05T10:00:00-07:00"
+ },
+ "nodes": [
+  {
+   "id": "implement",
+   "kind": "impl",
+   "vertex": "implement",
+   "state": "failed"
+  }
+ ],
+ "edges": [],
+ "attempts": [
+  {
+   "id": "att_hr_3df4dcdb43b7d32855cb_1",
+   "node": "implement",
+   "vertex": "implement",
+   "n": 1,
+   "round": 1,
+   "harness": "api",
+   "model": {
+    "raw": "claude-opus-5-5",
+    "id": "claude-opus-5-5"
+   },
+   "effort": "default",
+   "cause": {
+    "type": "initial"
+   },
+   "status": "failed",
+   "started_at": "2026-10-05T10:00:00-07:00",
+   "ended_at": "2026-10-05T10:00:00-07:00",
+   "outcome": {
+    "result": "failed",
+    "evidence": "reported"
+   }
+  }
+ ],
+ "artifacts": [],
+ "events": [
+  {
+   "at": "2026-10-05T10:00:00-07:00",
+   "type": "note",
+   "detail": "run started"
+  },
+  {
+   "at": "2026-10-05T10:00:00-07:00",
+   "type": "run_finished"
+  }
+ ]
+}

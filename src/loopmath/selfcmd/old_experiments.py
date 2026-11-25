@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from .. import compare
 from ..contracts import experiment as experiments
+from ..contracts import readings
 from ..contracts.canon import canonical, short
 from ..contracts.state import block_name
 from ..contracts.times import START, instant, order
@@ -191,11 +192,13 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
                            "chosen": dict(PLANNED)}
     if not tasks:
         raise CannotBe("none of its pairs has a task yet")
-    scoring, seen = _scores(rule, placed, runs, config, out)
+    scoring, seen, judges = _scores(rule, placed, runs, config, out)
     given: dict[str, Any] = {
         "id": ident, "tasks": {"ids": tasks}, "candidates": candidates, "scoring": [scoring],
         "goal": _goal(settings, scoring), "budget": {"runs": sum(len(name) for name in names)},
         "note": f"{of} {ident} of loopmath 0.4, judged by the rule {rule}: {'; '.join(said)}"}
+    if judges:
+        given["judges"] = judges
     if is_amount(settings.get("budget_usd")) and settings["budget_usd"] > 0:
         given["budget"]["usd"] = settings["budget_usd"]
     if is_amount(settings.get("value_usd")):
@@ -210,9 +213,10 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
     return out
 
 
-def _scores(rule: Any, placed: Mapping[str, Any], runs: Mapping[str, OldRun], config: Any,
-            out: OldExperiment) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    """How the runs are scored, and each run's outcome as 0.4.6 reads it. A run it cannot read is left out."""
+def _scores(rule: Any, placed: Mapping[str, Any], runs: Mapping[str, OldRun], config: Any, out: OldExperiment,
+            ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """How the runs are scored, each run's outcome as 0.4.6 reads it, and the judges when they have names. A run that
+    0.4.6 cannot read is left out."""
     try:
         named = compare.score_rule(rule)
         compare.resolve_rule(rule, config)
@@ -225,14 +229,28 @@ def _scores(rule: Any, placed: Mapping[str, Any], runs: Mapping[str, OldRun], co
         except (ValueError, TypeError) as exc:
             out.left[run] = f"{out.of} {out.id} cannot read it: {exc}"
     if named is None:
-        return dict(ACCEPTED_SCORE), {run: _outcome(runs[run], seen.outcome, seen.failed) for run, seen in held.items()}
+        outcomes = {run: _outcome(runs[run], seen.outcome, seen.failed) for run, seen in held.items()}
+        return dict(ACCEPTED_SCORE), outcomes, []
     name, lower = named
     scored = [s for s in held.values() if s.outcome is not None]
     if any(s.scale != "fraction" or not 0 <= s.outcome <= 1 for s in scored) or not scored:
         raise CannotBe(f"its score {name!r} is not known to go from 0 to 1, and an experiment needs the range of a score"
                        if scored else f"none of its runs has the score {name!r}, so its range is not known")
-    scoring = {"name": name, "scale": "fraction", "better": "lower" if lower else "higher"}
-    return scoring, {run: _outcome(runs[run], seen.outcome, seen.failed) for run, seen in held.items()}
+    inside = {run: _judges(runs[run], name) for run in held}
+    judges = {ident: by for found in inside.values() for ident, by in found.items()}
+    if any(not inside[run] and seen.outcome is not None for run, seen in held.items()):
+        judges.setdefault(readings.OUTCOME, "program")
+    outcomes = {run: _outcome(runs[run], None if inside[run] else seen.outcome, seen.failed)
+                for run, seen in held.items()}
+    return ({"name": name, "scale": "fraction", "better": "lower" if lower else "higher"}, outcomes,
+            [{"id": ident, "by": judges[ident], "score": name} for ident in sorted(judges)])
+
+
+def _judges(run: OldRun, name: str) -> dict[str, str]:
+    """Who gave that score in the run's document, where it is then read from."""
+    found = (readings.from_signal(signal, run.id) for signal in run.doc["run"].get("signals") or ())
+    return {reading["judge"]: "person" if reading.get("by") == "person" else "model" for reading in found
+            if reading is not None and reading["name"] == name}
 
 
 def _outcome(run: OldRun, value: Any, failed: bool) -> dict[str, Any]:
