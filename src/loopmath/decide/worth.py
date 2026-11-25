@@ -6,10 +6,12 @@ pick of now. Every block of an answer is valued with the same normals.
 
 - `best_under_cost`: the rise of the mean quality of the best candidate under the cap, in points. Whether one is under
   the cap is judged by the optimistic end of its cost, as today, and one with no cost evidence is always eligible. One run
-  moves the belief in one direction, and there `block_gains` is exact. The runs of several keys move it in several.
+  moves the belief in one direction, and there `block_gains` is exact, as it is for any block when two keys are eligible:
+  then all that counts is the difference of the two. The runs of several keys move three or more in several directions.
 - `cheapest_within_margin`: the rise of what the pick saves. A pick that breaks the margin saves nothing, so a candidate
   is worth its saving times the chance that it is inside. With no base the margin is below the best of the others.
-- `cost_per_accepted`: the fall of the pick's cost for each accepted result.
+- `cost_per_accepted`: the fall of the pick's cost for each accepted result, which has no end for one that accepts
+  nothing. So that a gain is a number, no pick counts as dearer than `DEAR` times the best one of now.
 
 The cost of a candidate is its own where there is evidence, and else the price that is planned. It is not moved.
 """
@@ -28,7 +30,7 @@ from .strategy import Seen
 
 RANK, LAST = 12, 16  # the draws to compare blocks with, and to state what one is worth, as powers of two
 NESTED = {RANK: 8, LAST: 10}  # the same, where the qualities under each draw of the belief are drawn too
-FEW = 0.05  # the smallest share of accepted results that a cost for each of them is worked out with
+DEAR = 20.0
 
 Pairs = Sequence[tuple[str, str]]
 
@@ -88,6 +90,12 @@ class Worth:
         return np.where(np.isnan(low), np.asarray(self.seen.engine.c(self.keys), float), low)
 
     @cached_property
+    def high(self) -> np.ndarray:
+        """The optimistic end of the quality of each key, as far out as that of a cost."""
+        quantile = NormalDist().inv_cdf(1 - POLICY_DEFAULTS["q0"])
+        return self.mean + quantile * np.sqrt(np.maximum(np.diag(self.now), 0.0))
+
+    @cached_property
     def eligible(self) -> np.ndarray:
         """Whether a key may be under the cap."""
         if self.goal.kind != "best_under_cost" or self.goal.cost_cap_usd is None:
@@ -100,6 +108,8 @@ class Worth:
     def gain(self, pairs: Pairs, power: int = RANK) -> float:
         """What a block is expected to bring: points of quality, or dollars for a goal that is about cost."""
         after = self.after(pairs)
+        if self.goal.kind == "best_under_cost" and self.eligible.sum() == 2:
+            return self._two(after)
         if self.goal.kind == "best_under_cost" and len(pairs) == 1 and not self.planned:
             return self._one(after)
         size = len(self.keys)
@@ -123,6 +133,17 @@ class Worth:
         return float(block_gains(self.mean, np.diag(self.before), moved[:, s][None] / size, np.diag(after)[None],
                                  np.where(self.eligible, 1.0, 2.0), one, one)[0])
 
+    def _two(self, after: np.ndarray) -> float:
+        """Only the difference of two keys counts, and any block moves it along one line. What the runs that are planned
+        on bring is taken off."""
+        one, other = np.flatnonzero(self.eligible)
+        step = np.zeros(len(self.keys))
+        step[one], step[other] = 1.0, -1.0
+        moves = [np.sqrt(max(float(step @ (self.before - cov) @ step), 0.0)) for cov in (after, self.now)]
+        with_it, without = block_gains([step @ self.mean, 0.0], np.zeros(2), [[m, 0.0] for m in moves], np.zeros((2, 2)),
+                                       np.ones(2), np.ones(1), np.ones(1))
+        return max(0.0, float(with_it - without))
+
     def _better(self, start: np.ndarray, new: np.ndarray, after: np.ndarray, power: int) -> np.ndarray:
         """In each draw, how much better the pick under the new means is than the pick under the old ones."""
         if self.goal.kind == "best_under_cost":
@@ -130,8 +151,7 @@ class Worth:
                 return np.zeros(len(new))
             old, value = np.where(self.eligible, start, -np.inf), np.where(self.eligible, new, -np.inf)
         elif self.goal.kind == "cost_per_accepted":
-            cost = self._known_cost()
-            old, value = -cost / np.maximum(start, FEW), -cost / np.maximum(new, FEW)
+            old, value = -self._per_accepted(start), -self._per_accepted(new)
         else:
             old, value = self._saved(start, self.now, power), self._saved(new, after, power)
         pick = np.broadcast_to(old.argmax(axis=1), len(value))
@@ -141,6 +161,17 @@ class Worth:
         """The costs. With no price at all every run counts the same."""
         cost = self.cost
         return np.where(np.isnan(cost), 1.0, cost)
+
+    def _per_accepted(self, quality: np.ndarray) -> np.ndarray:
+        """What each key costs for each accepted result, as a verdict has it, and at most `DEAR` times what the best one
+        of now does, by the optimistic end of the qualities when no mean is above zero."""
+        def per(at: np.ndarray) -> np.ndarray:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                return np.where(at > 0, cost / at, np.inf)
+
+        cost = self._known_cost()
+        best = next((b for b in (per(self.mean).min(), per(self.high).min()) if np.isfinite(b)), 0.0)
+        return np.minimum(per(quality), DEAR * best)
 
     def _saved(self, mean: np.ndarray, cov: np.ndarray, power: int) -> np.ndarray:
         """What each key saves as a pick, for each row of means."""
@@ -165,13 +196,11 @@ class Worth:
     def hopeful(self) -> list[str]:
         """The keys other than the base, the most hopeful first: those that may be in by the optimistic end of their
         quality and cost, the best first. A key with no cost evidence has the most hopeful cost there is."""
-        quantile = NormalDist().inv_cdf(1 - POLICY_DEFAULTS["q0"])  # as far out as the optimistic end of a cost
-        high = self.mean + quantile * np.sqrt(np.maximum(np.diag(self.now), 0.0))
-        low = np.nan_to_num(self.lowest, nan=0.0)
+        high, low = self.high, np.nan_to_num(self.lowest, nan=0.0)
         if self.goal.kind == "best_under_cost":
             rank = [(not e, -h) for e, h in zip(self.eligible, high)]
         elif self.goal.kind == "cost_per_accepted":
-            rank = [(False, c / max(h, FEW)) for c, h in zip(low, high)]
+            rank = [(False, c / h if h > 0 else np.inf) for c, h in zip(low, high)]
         else:
             target = (self.mean[self.base] if self.base is not None else self.mean.max()) - self.goal.margin
             rank = [(h < target, c) for c, h in zip(low, high)]

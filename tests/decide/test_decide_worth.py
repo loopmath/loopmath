@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from decide_ways import Loop
 
-from loopmath.contracts import builders
+from loopmath.contracts import builders, goals
 from loopmath.contracts.state import RunRow
 from loopmath.decide import search
 from loopmath.decide.search import Search, blocks, dollars
@@ -91,8 +91,9 @@ def picked(seen, means, cov):
         low = np.asarray(seen.engine.c_interval(keys, 0.6)[0], float)
         under = np.ones(len(keys), bool) if goal.cost_cap_usd is None else low <= goal.cost_cap_usd
         return np.where(under, means, -np.inf)
-    if goal.kind == "cost_per_accepted":
-        return -cost / np.maximum(means, 0.05)
+    if goal.kind == "cost_per_accepted":  # as a verdict has it, and at most twenty times the best one of now
+        now = goals._per_accepted(np.asarray(seen.engine.normal(keys)[0], float), cost)
+        return -np.minimum(goals._per_accepted(means, cost), 20.0 * now.min())
     from scipy.stats import multivariate_normal, norm
 
     n = len(keys)
@@ -162,6 +163,69 @@ def test_one_run_under_a_cap_is_exact():
                                                                                  abs=1e-9)
 
 
+def between(d, s):
+    """What the better one of two is expected to bring over the one that is better now, by an integral on a fine grid:
+    they are `d` apart, and the difference moves by `s`."""
+    z = np.linspace(-12.0, 12.0, 200_001)
+    return float((np.maximum(0.0, s * z - abs(d)) * np.exp(-0.5 * z ** 2)).sum() * (z[1] - z[0]) / np.sqrt(2 * np.pi))
+
+
+@pytest.mark.parametrize("quality", [0.6, 0.8, 0.9])
+@pytest.mark.parametrize("planned", [(), (("c", "t3"),)])
+def test_a_block_is_exact_where_two_may_be_under_the_cap(quality, planned):
+    """However little it is worth, and with as few draws as blocks are compared with."""
+    goal = {"kind": "best_under_cost", "cost_cap_usd": 0.8}
+    seen = a_state(goal, builders.with_arm(THREE, "c", quality=quality), planned=planned)
+    worth = Worth(seen)
+    assert list(worth.eligible) == [False, True, True]
+    for pairs in some_blocks(seen):
+        mean, before = seen.engine.normal(worth.keys)
+        step = np.array([0.0, 1.0, -1.0])
+        moved = [np.sqrt(max(0.0, step @ (np.asarray(before) - cov) @ step)) for cov in (worth.after(pairs), worth.now)]
+        exact = between(step @ mean, moved[0]) - (between(step @ mean, moved[1]) if planned else 0.0)
+        assert worth.gain(pairs) == worth.gain(pairs, LAST) == pytest.approx(exact, rel=1e-3, abs=1e-15)
+        assert worth.gain(pairs) > 0 or exact < 1e-15
+
+
+def test_the_value_of_a_block_under_a_cap_is_that_of_the_exact_contrast():
+    """Two of the three may be under the cap of 0.80 dollars, and the better one is far ahead."""
+    seen = a_state({"kind": "best_under_cost", "cost_cap_usd": 0.8}, builders.with_arm(THREE, "c", quality=0.8), 0)
+    pairs = [(seen.key_of(n), "t2") for n in NAMES]
+    assert Worth(seen).gain(pairs) == Worth(seen).gain(pairs, LAST) == pytest.approx(1.6902e-6, rel=1e-4)
+
+
+def given(goal, mean, sds, cost=None, truth=THREE):
+    """A value with a belief of its own: the means, and how far a block moves each of them on its own."""
+    worth = Worth(a_state(goal, truth))
+    pairs = [(worth.keys[1], "t2")]
+    worth.mean = np.array(mean)
+    worth.before = worth.now = np.diag(np.square(sds))
+    worth._after = {tuple(pairs): np.zeros((3, 3))}
+    worth.cost = np.ones(3) if cost is None else np.array(cost)
+    return worth, pairs
+
+
+def test_a_small_share_of_accepted_results_is_worth_what_the_shared_rule_says():
+    """One dollar a run and one accepted result in fifty. The second may turn out a little better or worse."""
+    worth, pairs = given({"kind": "cost_per_accepted", "accept_at": 0.5}, [0.02, 0.02, 0.01], [0.0, 0.001, 0.0])
+    assert worth.gain(pairs, LAST) == pytest.approx(0.9394, rel=0.02)
+    assert worth.gain(pairs) == pytest.approx(0.9394, rel=0.02)
+
+
+def test_the_cost_of_an_accepted_result_is_the_one_of_the_verdict():
+    """Also where nothing is accepted. A gain has an end all the same: no pick counts as dearer than twenty times the
+    best one of now, and with no hope of an accepted result no run is worth anything."""
+    goal = {"kind": "cost_per_accepted", "accept_at": 0.5}
+    worth, pairs = given(goal, [0.5, 0.04, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 2.0])
+    at = np.array([[0.5, 0.06, 0.07], [0.2, 0.11, 1.0]])
+    assert np.array_equal(worth._per_accepted(at), goals._per_accepted(at, worth.cost))
+    assert list(worth._per_accepted(np.array([[0.01, 0.0, -0.1]]))[0]) == [40.0, 40.0, 40.0]
+    worth, pairs = given(goal, [0.0, -0.1, -0.1], [0.1, 0.5, 0.1])  # one may still be accepted
+    assert np.isfinite(worth.gain(pairs)) and worth.gain(pairs) > 0
+    worth, pairs = given(goal, [-0.5, -0.5, -0.5], [0.0, 0.1, 0.1])
+    assert worth.gain(pairs) == 0.0 and len(worth.hopeful()) == 2
+
+
 def test_every_block_is_valued_with_the_same_random_numbers():
     """With the same normals two blocks that tell the same are worth the same, to the last bit."""
     seen = a_state({"kind": "best_under_cost"}, made=())
@@ -205,7 +269,7 @@ def test_the_blocks_to_choose_among():
     assert shapes == {(9, 1), (5, 1), (3, 1), (2, 1), (1, 1), (1, 8), (1, 64)}
     assert all(len(set(b.keys)) == len(b.keys) and (len(b.arms) == 1 or b.arms[0] == "c0") for b in found)
     assert all(len({p.partition("#")[0] for p in b.pairs}) == len(b.pairs) for b in found)
-    assert {b.arms[0] for b in found if len(b.arms) == 1} == {"c0", *top}
+    assert {b.arms[0] for b in found if len(b.arms) == 1} == set(seen.names)  # the one that fits may be any of them
 
 
 def test_with_no_base_every_block_compares_two_or_is_one_run():
@@ -241,18 +305,21 @@ def every_block(seen):
     return out
 
 
+@pytest.mark.parametrize("cap", [None, 0.8])
 @pytest.mark.parametrize("seed", range(5))
-def test_the_stop_by_value_is_where_brute_force_stops(seed):
+def test_the_stop_by_value_is_where_brute_force_stops(seed, cap):
     """Brute force: the dollars for a point at which the best block, of all of them, is worth no more than its price."""
     made = [(n, t) for n in NAMES for t in TASKS[:2]]
+    goal = {"kind": "best_under_cost", **({} if cap is None else {"cost_cap_usd": cap})}
 
     def ended(usd):
-        seen = a_state({"kind": "best_under_cost"}, THREE, seed, made, usd_per_point=usd, min_runs=2)
+        seen = a_state(goal, THREE, seed, made, usd_per_point=usd, min_runs=2)
         offer = Search().offer(seen)
         assert (offer.ended is None) == bool(offer.runs) and dollars(seen) == usd
         return offer.ended
 
-    seen = a_state({"kind": "best_under_cost"}, THREE, seed, made)
+    seen = a_state(goal, THREE, seed, made)
+    assert sum(Worth(seen).eligible) == (3 if cap is None else 2)
     prices = search.Prices(seen)
     brute = min(prices.of(b.names) / gain for b in every_block(seen)
                 if (gain := enumerated(seen, seen.pairs(b.keys))) > 1e-12)
