@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
 from ..contracts import answers, goals
@@ -54,7 +53,7 @@ def _configs(engine: Any, names: dict[str, list[str]]) -> list[dict[str, Any]]:
     if priced:
         lo, hi = engine.c_interval(priced, answers.RANGE)
         cost = {k: {"mean": float(c), "lo": float(lo[i]), "hi": float(hi[i])}
-                for i, (k, c) in enumerate(zip(priced, engine.c(priced))) if math.isfinite(c)}
+                for i, (k, c) in enumerate(zip(priced, engine.c(priced)))}
     return [{"name": names[key][0], "pooled_with": names[key][1:], "parts": dict(engine.design.parts.get(key) or {}),
              "base": False, "listed": True, "quality": shown.span(float(mean[i]), float(cov[i][i])),
              "cost_usd": cost.get(key), "own_runs": int(support[key]["own_runs"]),
