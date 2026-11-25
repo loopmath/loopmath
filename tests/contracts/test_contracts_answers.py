@@ -209,7 +209,7 @@ def test_the_warning_about_runs_nobody_asked_for_says_how_many_the_belief_uses()
     for answer in (pipeline.next_answer(app, "exp-1"), pipeline.describe_answer(app, "exp-1")):
         warning, = (w for w in answer["warnings"] if w["code"] == "run_not_asked")
         assert (warning["count"], warning["used"]) == (5, 3)
-        assert warning["text"] == "5 runs of exp-1 were not asked for; the belief uses 3 of them"
+        assert warning["text"] == "runs of exp-1 that were not asked for: 5; the belief uses 3 of them"
         assert f"warning     {warning['text']}" in printing.render(answer).splitlines()
     assert handed is None or len(handed) == 3
     before, = (w for w in st.loop_state(app.store, seen.experiment).warnings if w["code"] == "run_not_asked")

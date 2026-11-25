@@ -64,7 +64,7 @@ register("prior_only", "what is said about candidate {candidate} rests on a prio
          "Run it. A prior never gives a verdict.")
 register("engine_note", "{text}", "Nothing to do unless you expected otherwise.")
 # The runs.
-register("run_not_asked", "{count} runs of {experiment} were not asked for; the belief uses {used} of them",
+register("run_not_asked", "runs of {experiment} that were not asked for: {count}; the belief uses {used} of them",
          "Copy `chosen` from the answer of `next` onto the row of each run it hands out.")
 register("candidate_not_listed", "run {run} is of candidate {candidate}, which {experiment} does not list",
          "Add the candidate to the experiment, or fix the row's arm.")
