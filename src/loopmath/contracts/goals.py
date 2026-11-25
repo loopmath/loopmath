@@ -29,6 +29,16 @@ LINES: dict[str, tuple[tuple[float, float], ...]] = {kind: ((math.inf, SURE),) f
 
 
 @dataclass(frozen=True)
+class Looks:
+    """Which look at the verdict this is, counted from 1, and how many the policy plans in all, or None when it cannot
+    say. A policy works both out from the state of the log, never from a count of calls, so the same log gives the
+    same line."""
+
+    nth: int
+    planned: int | None
+
+
+@dataclass(frozen=True)
 class Verdict:
     """What the belief says: the verdict, the candidate it is about, the numbers it rests on and what it covers."""
 
@@ -67,8 +77,8 @@ def supported(engine: Any, experiment: Experiment, candidate: str) -> bool:
     return own_runs(engine, candidate) >= experiment.min_runs
 
 
-def line_for(experiment: Experiment) -> float:
-    """How sure the belief must be for a verdict."""
+def line_for(experiment: Experiment, looks: Looks | None = None) -> float:
+    """How sure the belief must be for a verdict. `looks` is not read yet: the table is flat."""
     if experiment.sure is not None:
         return experiment.sure
     return next(line for most, line in LINES[experiment.goal.kind] if len(experiment.names) <= most)
@@ -106,19 +116,24 @@ def _per_accepted(quality: Any, cost: Any) -> np.ndarray:
 
 
 def best_of(goal: Goal, quality: np.ndarray, cost: np.ndarray) -> np.ndarray:
-    """The column of the best candidate in each draw, or -1 in a draw where none can be the best."""
+    """The column of the best candidate in each draw, or -1 in a draw where none can be the best, or where one whose
+    cost is unknown could be."""
+    unknown = np.isnan(cost)
     with np.errstate(invalid="ignore"):
         if goal.kind == "best_under_cost":
-            fits = np.ones_like(quality, bool) if goal.cost_cap_usd is None else cost <= goal.cost_cap_usd
+            capped = goal.cost_cap_usd is not None
+            fits = cost <= goal.cost_cap_usd if capped else np.ones_like(quality, bool)
             value = np.where(fits, quality, -np.inf)
+            rival = unknown & (quality > value.max(axis=1, keepdims=True)) if capped else np.zeros_like(unknown)
         elif goal.kind == "cheapest_within_margin":
-            fits = (quality >= quality.max(axis=1, keepdims=True) - goal.margin) & ~np.isnan(cost)
+            near = quality >= quality.max(axis=1, keepdims=True) - goal.margin
+            fits, rival = near & ~unknown, near & unknown
             value = np.where(fits, -cost, -np.inf)
         else:
             price = _per_accepted(quality, cost)
-            fits = np.isfinite(price)
+            fits, rival = np.isfinite(price), unknown & (quality > 0)
             value = np.where(fits, -price, -np.inf)
-    return np.where(fits.any(axis=1), value.argmax(axis=1), -1)
+    return np.where(fits.any(axis=1) & ~rival.any(axis=1), value.argmax(axis=1), -1)
 
 
 def order(goal: Goal) -> Callable[[Any, str], tuple[float, str]]:
@@ -195,15 +210,16 @@ def fits(engine: Any, experiment: Experiment, state: LoopState, names: Sequence[
     return price is None or price <= rest["usd_left"] + 1e-12
 
 
-def wants_held_back(engine: Any, experiment: Experiment, state: LoopState) -> str | None:
+def wants_held_back(engine: Any, experiment: Experiment, state: LoopState, looks: Looks | None = None) -> str | None:
     """The candidate that qualifies on the search tasks and must still run on the held back tasks, or None."""
     if experiment.held_back_use != "last" or not experiment.held_back:
         return None
-    for name in _qualified(engine, experiment):
+    line = line_for(experiment, looks)
+    for name in _qualified(engine, experiment, line):
         if not _ran_held_back(experiment, state, name):
             return name
-        value = sure(engine, experiment, name, tasks=list(experiment.held_back))
-        if value is not None and value >= line_for(experiment):
+        value = _sure_held_back(engine, experiment, state, name)[0]
+        if value is not None and value >= line:
             return None  # it has its verdict
     return None
 
@@ -216,9 +232,19 @@ def _ran_held_back(experiment: Experiment, state: LoopState, candidate: str) -> 
                for name in {candidate, experiment.base or candidate} for task in experiment.held_back)
 
 
-def _qualified(engine: Any, experiment: Experiment) -> list[str]:
+def _sure_held_back(engine: Any, experiment: Experiment, state: LoopState,
+                    candidate: str) -> tuple[float | None, list[str]]:
+    """How sure a candidate is on the held back tasks where it and the base both have a score, and those tasks. None
+    when there is no such task: a run that gave no score says nothing."""
+    scored = {(state.runs[r].arm, state.runs[r].task) for r in state.filler.values() if r in state.scored}
+    both = {candidate, experiment.base or candidate}
+    tasks = [t for t in experiment.held_back if all((n, t) in scored for n in both)]
+    return (sure(engine, experiment, candidate, tasks=tasks) if tasks else None), tasks
+
+
+def _qualified(engine: Any, experiment: Experiment, line: float) -> list[str]:
     """The candidates that are sure enough on the search tasks, and supported, the best first."""
-    line, base = line_for(experiment), experiment.base
+    base = experiment.base
     if base is not None and not supported(engine, experiment, base):
         return []
     found = []
@@ -233,29 +259,29 @@ def _qualified(engine: Any, experiment: Experiment) -> list[str]:
 
 
 def verdict(engine: Any, experiment: Experiment, state: LoopState, ended: str | None = None,
-            block: Sequence[str] | None = None) -> Verdict | None:
+            block: Sequence[str] | None = None, looks: Looks | None = None) -> Verdict | None:
     """The verdict, or None when the experiment goes on.
 
     `ended`: why a policy makes no more runs. `block`: the candidates of the block the policy would run next, every
-    listed one by default; when it does not fit in the budget, the experiment cannot go on.
+    listed one by default; when it does not fit in the budget, the experiment cannot go on. `looks`: for `line_for`.
     """
-    line, base = line_for(experiment), experiment.base
+    line, base = line_for(experiment, looks), experiment.base
     word = "adopt" if base is not None else "best"
     held = experiment.held_back_use == "last" and bool(experiment.held_back)
-    for name in _qualified(engine, experiment):
-        value, claim = sure(engine, experiment, name), _claim(experiment, held)
+    for name in _qualified(engine, experiment, line):
+        value, tasks = sure(engine, experiment, name), []
         if held:
             if not _ran_held_back(experiment, state, name):
                 break  # the last runs come first
-            value = sure(engine, experiment, name, tasks=list(experiment.held_back))
+            value, tasks = _sure_held_back(engine, experiment, state, name)
             if value is None or value < line:
                 continue
-        return Verdict(word, name, value, line, claim, _grounds(engine, experiment, word, name, value, line),
-                       *_checked(engine, experiment, held))
+        return Verdict(word, name, value, line, _claim(experiment, tasks),
+                       _grounds(engine, experiment, word, name, value, line), *_checked(engine, experiment, held))
     if base is not None:
         none = sure_none(engine, experiment)
         if none is not None and none >= line and all(supported(engine, experiment, n) for n in experiment.names):
-            return Verdict("keep", base, none, line, _claim(experiment, False),
+            return Verdict("keep", base, none, line, _claim(experiment),
                            _grounds(engine, experiment, "keep", base, none, line),
                            *_checked(engine, experiment, False))
     why = ended
@@ -264,7 +290,7 @@ def verdict(engine: Any, experiment: Experiment, state: LoopState, ended: str | 
     if why is None:
         return None
     name, value = leader(engine, experiment)
-    return Verdict("undecided", name, value, line, _claim(experiment, False),
+    return Verdict("undecided", name, value, line, _claim(experiment),
                    f"{why}; " + _grounds(engine, experiment, "undecided", name, value, line),
                    *_checked(engine, experiment, False))
 
@@ -280,9 +306,12 @@ def leader(engine: Any, experiment: Experiment) -> tuple[str | None, float | Non
     return best[1], best[0]
 
 
-def _claim(experiment: Experiment, held: bool) -> str:
-    tasks = len(experiment.held_back) if held else len(experiment.tasks)
-    return f"the {counted(tasks, 'held back task' if held else 'search task')} of the experiment"
+def _claim(experiment: Experiment, held: Sequence[str] = ()) -> str:
+    """What a verdict covers: the search tasks, or the held back tasks it was read on."""
+    if not held:
+        return f"the {counted(len(experiment.tasks), 'search task')} of the experiment"
+    some = f"{len(held)} of " if len(held) < len(experiment.held_back) else ""
+    return f"{some}the {counted(len(experiment.held_back), 'held back task')} of the experiment"
 
 
 def describe_goal(experiment: Experiment) -> str:
@@ -327,4 +356,6 @@ def _checked(engine: Any, experiment: Experiment, held: bool) -> tuple[tuple[str
         checked.append("held back tasks")
     elif experiment.held_back:
         missing.append("held back tasks")
+    if any(engine.misfit(key_of(engine, n)) == "not checked" for n in experiment.names):
+        missing.append("fit: the engine does not check whether its model fits")
     return tuple(checked), tuple(missing)

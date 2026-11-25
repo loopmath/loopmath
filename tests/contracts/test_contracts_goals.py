@@ -22,7 +22,7 @@ class Hand:
         self.runs_of = runs if isinstance(runs, dict) else dict.fromkeys(q, runs)
         self.priced = priced if isinstance(priced, dict) else (self.runs_of if priced is None else
                                                                dict.fromkeys(q, priced))
-        self.price = price
+        self.price, self.fits = price, None
         self.design = SimpleNamespace(key_of=lambda n: (keys or {}).get(n, n), keys=tuple(q))
 
     def draws(self, keys, n, rng, tasks=None):
@@ -42,6 +42,9 @@ class Hand:
 
     def plan_price(self, keys):
         return [self.price for _ in keys]
+
+    def misfit(self, key):
+        return self.fits
 
 
 def names(*given, base="old", **goal):
@@ -161,6 +164,25 @@ def test_a_cost_that_is_not_known_gives_no_verdict_under_a_goal_that_reads_it(go
         assert any(text.startswith("cost") for text in found.not_checked) and "cost" not in found.checked
 
 
+@pytest.mark.parametrize("goal", [{"cost_cap_usd": 10.0}, {"kind": "cheapest_within_margin", "margin": 0.1},
+                                  {"kind": "cost_per_accepted", "accept_at": 1}])
+def test_with_no_base_none_is_best_while_one_of_unknown_cost_could_be(goal):
+    exp = names("one", "two", base=None, **goal)
+    c = {"one": [0.01], "two": [math.nan]}
+    open_ = Hand({"one": [0.10], "two": [0.99]}, c, priced={"one": 20, "two": 0})
+    assert says(exp, open_) is None
+    found = goals.verdict(open_, exp, empty(exp), ended="no more")
+    assert found.verdict == "undecided" and not found.sure and "cost" in " ".join(found.not_checked)
+    with_it = Hand({"one": [0.10], "two": [0.99]}, {"one": [0.01], "two": [0.02]})
+    assert says(exp, with_it)[0] == "best"
+
+
+def test_with_no_base_one_of_unknown_cost_that_cannot_win_stops_nothing():
+    exp = names("one", "two", base=None, cost_cap_usd=10.0)
+    worse = Hand({"one": [0.99], "two": [0.10]}, {"one": [0.01], "two": [math.nan]}, priced={"one": 20, "two": 0})
+    assert says(exp, worse) == ("best", "one")
+
+
 def test_a_hint_or_the_price_of_another_is_no_evidence():
     exp = names("old", "new", "newer", cost_cap_usd=2.0)
     engine = Hand({"old": EVEN, "new": DOWN, "newer": UP}, priced={"old": 20, "new": 20, "newer": 0}, price=1.0)
@@ -241,6 +263,30 @@ def test_the_held_back_tasks_come_last():
     assert goals.wants_held_back(good, exp, ran(exp, "old", "new")) is None
 
 
+def test_held_back_runs_with_no_score_are_no_check():
+    exp, good = held(), Hand({"old": EVEN, "new": UP})
+    for scored in ([], ["r-old"], ["r-new"]):
+        state = ran(exp, "old", "new")
+        state.scored, state.no_score = frozenset(scored), frozenset({"r-old", "r-new"} - set(scored))
+        assert goals.verdict(good, exp, state) is None
+        found = goals.verdict(good, exp, state, ended="no more")
+        assert found.verdict == "undecided" and "held back tasks" not in found.checked
+        assert any("held back" in text for text in found.not_checked)
+
+
+def test_the_claim_names_the_held_back_tasks_that_were_scored():
+    exp = an_experiment(tasks={"ids": ["t1", "t2", "t3", "t4"], "held_back": ["t3", "t4"]})
+    good, state = Hand({"old": EVEN, "new": UP}), ran(exp, "old", "new")
+    for arm in ("old", "new"):
+        state.runs[f"q-{arm}"] = st.Run(f"q-{arm}", arm, "t4", "t4#1")
+        state.filler[(arm, "t4", "t4#1")] = f"q-{arm}"
+    state.no_score = frozenset({"q-old", "q-new"})
+    found = goals.verdict(good, exp, state)
+    assert found.verdict == "adopt" and "1 of the 2 held back tasks" in found.claim
+    state.scored |= {"q-old", "q-new"}
+    assert "1 of the 2" not in goals.verdict(good, exp, state).claim
+
+
 def test_a_candidate_that_is_worse_on_the_held_back_tasks_is_not_adopted():
     exp = held()
     c = {"old": [1.0], "new": [1.0]}
@@ -260,3 +306,26 @@ def test_each_goal_says_what_it_is_in_the_numbers_the_code_reads():
                        ({"kind": "cost_per_accepted", "accept_at": 1}, "accepted result")):
         assert text in goals.describe_goal(names("old", "new", **goal))
         assert goals.describe_goal(names("one", "two", base=None, **goal)).startswith("the ")
+
+
+# Looks, and the fit.
+
+
+@pytest.mark.parametrize("looks", [goals.Looks(1, 1), goals.Looks(7, None), goals.Looks(30, 30)])
+def test_which_look_it_is_changes_nothing_yet(looks):
+    for exp in (names("old", "new"), names("one", "two", base=None), an_experiment(sure=0.9)):
+        assert goals.line_for(exp, looks) == goals.line_for(exp)
+        for q in (UP, EVEN, DOWN, UP * 93 + DOWN * 7, UP + DOWN):
+            first, second = exp.names
+            engine = Hand({first: EVEN, second: q})
+            for ended in (None, "no more"):
+                assert goals.verdict(engine, exp, empty(exp), ended=ended, looks=looks) == \
+                    goals.verdict(engine, exp, empty(exp), ended=ended)
+
+
+def test_a_fit_that_was_not_checked_is_listed():
+    exp, engine = names("old", "new"), Hand({"old": EVEN, "new": UP})
+    assert not any("fit" in text for text in goals.verdict(engine, exp, empty(exp)).not_checked)
+    engine.fits = "not checked"
+    found = goals.verdict(engine, exp, empty(exp))
+    assert found.verdict == "adopt" and any(text.startswith("fit") for text in found.not_checked)
