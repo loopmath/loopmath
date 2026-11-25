@@ -115,6 +115,10 @@ class Store(Protocol):
     def refresh(self, log: Log, prices: Any) -> dict[str, Any]:
         """Fold the log again when its stamp or the price table's digest changed. Gives `as_of`."""
 
+    def rebuild(self, log: Log, prices: Any) -> dict[str, Any]:
+        """Throw away what was folded and fold the log again, whatever the stamps say. The kept answers stay. Gives
+        `as_of`. It is what `self rebuild` calls."""
+
     def experiment(self, id: str) -> Experiment:
         """One experiment. KeyError when the log has none of that id."""
 

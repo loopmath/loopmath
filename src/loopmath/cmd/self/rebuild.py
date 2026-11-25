@@ -14,7 +14,7 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Rebuild, and say what the store holds. A store that keeps nothing has only to fold."""
+    """Rebuild, and say what the store holds."""
     from ...contracts import prices as price_tables
     from ...contracts.state import readings_of
     from ...output import EXIT_LOCKED, EXIT_USER
@@ -23,7 +23,7 @@ def run(args: Any, app: Any) -> int:
 
     store = app.store
     try:
-        getattr(store, "rebuild", store.refresh)(app.log, price_tables.load(app.prices))
+        store.rebuild(app.log, price_tables.load(app.prices))
     except StoreLocked as exc:
         raise Stop(str(exc), EXIT_LOCKED, "another process is making it; try again") from None
     except OSError as exc:

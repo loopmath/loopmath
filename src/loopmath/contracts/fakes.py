@@ -138,6 +138,11 @@ class FakeStore:
             self.folds += 1
         return self.as_of
 
+    def rebuild(self, log: Any, prices: Any) -> dict[str, Any]:
+        """Throw away what was folded and fold again. The answers stay."""
+        self._folded = Folded({})
+        return self.refresh(log, prices)
+
     def experiment(self, id: str) -> Experiment:
         """One experiment."""
         return self._folded.experiments[id]
