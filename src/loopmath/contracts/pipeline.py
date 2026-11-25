@@ -48,6 +48,7 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
     engine = app.engine(found, design, app.prior_source.statements(found), table)
     rows = run_rows(state, scores, design, found)
     engine.add(rows)
+    state.rows = rows  # so that whoever reads the state has the one quality of each run, and not the readings again
     # How many of the runs nobody asked for the belief uses is known for sure only here: those that were handed on.
     state.warnings = [not_asked_warning(state, found, sum(not r.asked for r in rows))
                       if w.get("code") == "run_not_asked" else w for w in state.warnings]

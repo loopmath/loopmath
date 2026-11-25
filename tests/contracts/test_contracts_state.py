@@ -160,3 +160,34 @@ def test_what_judging_cost():
         testing.a_score("s-5", "r-1", judge="ana", by="person", cost={"minutes": 3})]).ok
     spent = pipeline.look(app, "exp-1").state.spent
     assert spent.runs_usd == 1.0 and spent.judging_usd == pytest.approx(0.7) and spent.unknown == 0
+
+
+def test_a_look_leaves_the_scored_runs_in_the_state_for_the_describer():
+    from loopmath.contracts import pipeline
+    from test_contracts_readings import _app
+
+    app = _app()
+    assert app.log.append([
+        testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1"),
+        testing.a_row("r-2", experiment="exp-1", arm="new", pair="t1#1"),
+        testing.a_row("r-3", experiment="exp-1", arm="new", pair="t2#1", task_id="t2"),
+        testing.a_score("s-1", "r-1", value=0.2), testing.a_score("s-2", "r-1", value=0.6, judge="ana", by="person"),
+        testing.a_score("s-3", "r-2", value=0.9)]).ok
+    seen = pipeline.look(app, "exp-1")
+    assert seen.state.rows == st.run_rows(seen.state, seen.scores, seen.design, seen.experiment)
+    held = {row.run: row for row in seen.state.rows}
+    assert set(held) == {"r-1", "r-2"}  # a run with no score has no row
+    assert all(held[r].quality == seen.scores.quality[r][0] for r in held)  # the scorer's, one for each run
+    assert held["r-2"].key == seen.design.key_of("new") and held["r-2"].task == "t1"
+    assert st.loop_state(app.store, seen.experiment).rows is None  # a state that nothing scored says so
+
+    got, real = [], app.describer
+
+    class Spy:
+        def describe(self, experiment, engine, state):
+            got.append(state.rows)
+            return real.describe(experiment, engine, state)
+
+    app._made["describer"] = Spy()
+    pipeline.describe_answer(app, "exp-1")
+    assert got == [seen.state.rows]
