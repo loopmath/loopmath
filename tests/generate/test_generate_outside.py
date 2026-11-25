@@ -1,4 +1,4 @@
-"""A generator from outside: it joins through the plugin host of the contracts, as ours could, and meets the same rules."""
+"""A generator from outside: it joins through the plugin host of the contracts, as ours could."""
 
 import pytest
 

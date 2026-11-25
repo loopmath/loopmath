@@ -68,6 +68,10 @@ def parts_option(experiment: Experiment, options: Mapping[str, Any]) -> dict[str
             raise ValueError(f"parts: {part!r} is not the name of a part")
         if not isinstance(values, (list, tuple)) or not values:
             raise ValueError(f"parts.{part}: a list of values, at least one")
+        try:
+            canonical([part, values]).encode("utf-8")
+        except ValueError:
+            raise ValueError(f"parts.{part!r}: values that can be written as JSON") from None
         out[part] = _once(values)
     return out
 
