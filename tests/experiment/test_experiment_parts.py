@@ -11,6 +11,8 @@ from loopmath.contracts import experiment as experiments
 from loopmath.contracts.builders import START
 from loopmath.contracts.warnings import codes
 from loopmath.experiment import PartsDesigner, PlainDesigner
+from loopmath.experiment.parts import EFFORT
+from loopmath.frontier import commands as frontier_commands
 
 
 class TestPartsDesigner(testing.DesignerContract):
@@ -219,6 +221,25 @@ def test_the_names_of_columns_cannot_be_taken_for_each_other():
     assert {"p=a", 'p="a=b"', 'p="1"', "p=1", "p=é", 'p=["a"]', '"p=a"=a'} <= set(design.columns)
 
 
+def test_a_long_value_and_its_abbreviation_are_two_columns():
+    """What a long value is shown as is a value that somebody may have, and the columns must not be one."""
+    values = ["x" * 72, "y" * 60, "x" * 80 + "z", ["x" * 72], {"a": "x" * 72}, "[" + "1," * 40 + "1]",
+              [1] * 60, "é" * 72, "not " + "x" * 72]
+    for _ in range(3):
+        values += [name.removeprefix("p=") for name in design_of({"p": "base"}, **{
+            f"c{i}": {"p": v} for i, v in enumerate(values)}).columns if name.removeprefix("p=") not in values]
+    design = design_of({"p": "base"}, **{f"c{i}": {"p": v} for i, v in enumerate(values)})
+    assert len(design.columns) == len(values) and len({tuple(r) for r in design.rows.values()}) == len(values) + 1
+    assert all(len(c) < 70 for c in design.columns)
+
+
+def test_a_part_with_a_long_name_and_its_abbreviation_are_two():
+    long = "x" * 72
+    short = design_of({long: 1}, new={long: 2}).columns[0].removesuffix("=2")
+    design = design_of({long: 1, short: 1}, new={long: 2}, other={short: 2}, both={long: 2, short: 2})
+    assert len(design.columns) == 2 and len(set(design.columns)) == 2
+
+
 # The overlap guard.
 
 
@@ -288,6 +309,83 @@ def test_a_stated_spread_that_is_removed_is_not_known():
     stated, gone = a_line("prior", "e-1", statement=STATED), a_line("prior_remove", "e-2", target="e-1")
     for lines, known in (([stated], ("prompt",)), ([stated, gone], ())):
         assert PartsDesigner().design(experiments.read(doc, lines), []).known_spread == known
+
+
+@pytest.mark.parametrize("bad", [[], {}, True, 3, ["prompt"], "", "a\nb", "x" * 300, None])
+def test_a_stated_part_that_is_no_name_is_left_alone(bad):
+    """The log takes a prior that names a candidate and a part of another kind, so the part is not checked there."""
+    held = {"about": "quality", "candidate": "new", "part": bad, "value": 0, "sd": 0.1}
+    design = design_of({"model": "m1", "prompt": "a"}, priors=[held], new={"model": "m2", "prompt": "b"})
+    assert design.known_spread == ("model",) and said(design, "parts_merged") == ["model and prompt"]
+
+
+def test_a_stated_part_that_is_no_name_leaves_show_and_next_working(shell):
+    shell.define(testing.an_input())
+    held = {"about": "quality", "candidate": "new", "part": [], "value": 0, "sd": 0.1}
+    assert shell.app.log.append([a_line("prior", "e-p0", statement=held)]).ok
+    shell.json("experiment", "show", "exp-1")
+    shell.json("next", "--experiment", "exp-1")
+
+
+@pytest.mark.parametrize("one, two, known", [
+    ("low", "high", True), ("medium", "default", True), ("", "max", True), (False, True, False), (0, 1, False),
+    ("low", "turbo", False), ("turbo", "low", True), (None, "low", True), (["low"], ["high"], False),
+    ("low", None, False), ("LOW", "HIGH", False)])
+def test_an_effort_is_known_to_the_prior_when_the_engine_reads_its_value(one, two, known):
+    """A value that is not one of the engine's table is no level of effort there, whatever it looks like."""
+    design = design_of({"model": "m1", "effort": one}, new={"model": "m2", "effort": two})
+    if known:
+        assert len(design.columns) == 2 and said(design, "parts_split_by_prior") == ["effort and model"]
+        assert design.merged == () and design.known_spread == ("effort", "model")
+    else:
+        assert len(design.columns) == 1 and said(design, "parts_merged") == ["model and effort"]
+        assert design.merged[0]["why"] == "they always change together" and said(design, "parts_split_by_prior") == []
+        assert ("effort" in design.known_spread) == (isinstance(one, str) and one in EFFORT), "a level that is read"
+
+
+def test_the_words_of_an_effort_are_those_of_the_engine():
+    assert set(EFFORT) == set(frontier_commands.EFFORT)
+
+
+def test_efforts_the_engine_reads_and_one_it_does_not():
+    design = design_of({"model": "m1", "effort": "low"}, a={"effort": "high"}, b={"model": "m2", "effort": "turbo"})
+    assert marks(design) == {"effort=high": {"a"}, "model=m2 + effort=turbo": {"b"}}
+    assert design.known_spread == ("effort", "model")
+
+
+def test_two_parts_that_are_never_both_are_one_contrast():
+    """Without a base, a column for `p=true` and one for `q=true` in the others are one contrast told twice."""
+    a, b = ({"batch": i, part: True} for i, part in ((1, "p"), (1, "q")))
+    c, d = ({"batch": i, part: True} for i, part in ((2, "p"), (2, "q")))
+    design = design_of(one=a, two=b, three=c, four=d)
+    contrast, = (n for n in design.columns if "p" in n or "q" in n)
+    assert contrast == "p=true + not q=true" and marks(design)[contrast] == {"one", "three"}
+    assert design.merged == ({"parts": ["p=true", "not q=true"], "why": "they always change together"},)
+    assert said(design, "parts_merged") == ["p and q"]
+
+
+def test_two_parts_that_are_never_both_and_have_a_known_spread_stay_apart():
+    design = design_of(priors=[STATED], a={"model": "m", "x": 1}, b={"prompt": "v", "x": 1}, c={"model": "m", "x": 2},
+                       d={"prompt": "v", "x": 2})
+    assert {"model=m", "prompt=v"} <= set(design.columns) and design.merged == ()
+    assert said(design, "parts_split_by_prior") == ["model and prompt"]
+
+
+def test_the_two_values_of_one_part_are_no_contrast_of_two_parts():
+    assert set(design_of(one={"p": 1}, two={"p": 2}).columns) == {"p=1", "p=2"}
+    design = design_of(one={"p": 1}, two={"p": 2, "q": 1})
+    assert design.columns == ("p=1", "p=2 + q=1") and said(design, "parts_merged") == ["p=2 and q=1"]
+
+
+def test_three_parts_of_which_two_are_never_with_the_third():
+    design = design_of(one={"p": 1, "r": 1}, two={"q": 1}, three={"p": 1, "r": 1, "x": 1}, four={"q": 1, "x": 1})
+    assert design.columns == ("p=1 + r=1 + not q=1", "x=1") and said(design, "parts_merged") == ["p, r and q"]
+    assert marks(design) == {"p=1 + r=1 + not q=1": {"one", "three"}, "x=1": {"three", "four"}}
+
+
+def test_a_contrast_is_told_from_a_part_whose_name_looks_like_one():
+    design = design_of(one={"p": 1, "not q": 1}, two={"q": 1}, three={"p": 1, "not q": 1}, four={"q": 1})
+    assert design.columns == ('"not q"=1 + p=1 + not q=1',)
 
 
 def test_an_interaction_of_parts_that_were_merged_is_one_column():
@@ -367,15 +465,25 @@ def test_the_order_of_the_members_of_an_object_changes_nothing():
     assert one == two and one.columns == ("p=2 + t=2", 'a={"x":1,"y":2} + z=1')
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_what_holds_for_any_candidates(seed):
-    """Against the rules written out, on candidates drawn at random: which names share a key, that every value and every
-    pair of values that runs can tell something about has a column, and that nothing else has one."""
+def drawn(seed):
+    """The parts of a base, or None for no base, and those of the other candidates, drawn at random."""
     rng = random.Random(seed)
     names = ["model", "effort", "p", "q", "r"][:rng.randint(1, 5)]
-    base = {n: 0 for n in names if rng.random() < 0.8} if rng.random() < 0.8 else None
-    cells = {f"c{i}": {n: rng.randrange(rng.choice([2, 3])) for n in names if rng.random() < 0.7}
-             for i in range(rng.randint(1, 25))}
+
+    def value(name, size=2):
+        return rng.choice(["low", "high", "turbo"][:size]) if name == "effort" else rng.randrange(size)
+
+    base = {n: value(n) for n in names if rng.random() < 0.8} if rng.random() < 0.5 else None
+    cells = {f"c{i}": {n: value(n, rng.choice([2, 3])) for n in names if rng.random() < 0.7}
+             for i in range(rng.randint(1, 25) if seed % 2 else rng.randint(2, 5))}
+    return base, cells
+
+
+@pytest.mark.parametrize("seed", range(120))
+def test_what_holds_for_any_candidates(seed):
+    """Against the rules written out, on candidates drawn at random: which names share a key, which values are one
+    column or stay apart, that each pair of terms that some keys have both of has one, and that nothing else has one."""
+    base, cells = drawn(seed)
     design = design_of(base, ["stray"], **cells)
     given = {**({} if base is None else {"old": base}), **cells}
     full = {n: {**(base or {}), **held} if held else {} for n, held in given.items()}
@@ -384,21 +492,56 @@ def test_what_holds_for_any_candidates(seed):
     assert all(design.parts[design.key_of(n)] == held for n, held in full.items())
 
     described = [k for k in design.listed if full[k] or k == design.keys.get("old")]
-    values = {(p, v) for k in described for p, v in full[k].items()}
-    mains = {}
-    for p, v in values:
+    everyone = frozenset(described)
+    mains = {}  # by part and value, the keys that have it
+    for p, v in {(p, v) for k in described for p, v in full[k].items()}:
         marked = frozenset(k for k in described if full[k].get(p, "none") == v)
-        if (base is None or base.get(p, "none") != v) and len(marked) < len(described):
+        if (base is None or base.get(p, "none") != v) and marked != everyone:
             mains[p, v] = marked
-    pairs = {a & b for (p, a), (q, b) in itertools.combinations([(p, m) for (p, _), m in mains.items()], 2) if p != q}
-    wanted = {*mains.values(), *(marked for marked in pairs if len(marked) > 1)}
-    found = [frozenset(marked) for marked in marks(design).values()]
-    assert set(found) == wanted
-    for marked in wanted:
-        sure = sum(m == marked and p in ("model", "effort") for (p, _), m in mains.items())
-        assert found.count(marked) == max(sure, 1), "only parts with a known spread are kept apart"
-    together = {marked for marked in mains.values() if list(mains.values()).count(marked) > 1}
+    same = {}
+    for which, marked in mains.items():
+        same.setdefault(marked, set()).add(which)
+    groups, done = [], set()
+    for marked, several in same.items():
+        others = same.get(everyone - marked, set())
+        if marked in done:
+            continue
+        if others and not {p for p, _ in several} & {p for p, _ in others}:
+            done.add(everyone - marked)
+            several = several | others
+        groups.append(several)
+
+    found = marks(design)
+    main_columns = {c: frozenset(m) for c, m in found.items() if " & " not in c}
+    crossed = {c: frozenset(m) for c, m in found.items() if " & " in c}
+    merges = splits = 0
+    for several in groups:
+        sure = [w for w in several if w[0] == "model" or (w[0] == "effort" and w[1] in EFFORT)]
+        masks = {mains[w] for w in several}
+        columns = [m for m in main_columns.values() if m in masks]
+        assert sorted(map(sorted, columns)) == sorted(map(sorted, [mains[w] for w in sure])) if sure else \
+            len(columns) == 1, "one column, or one for each that a prior knows"
+        merges += len(several) > len(sure) and len(several) > max(len(sure), 1) if sure else len(several) > 1
+        splits += len(sure) > 1
+    of_groups = [[m for m in main_columns.values() if m in {mains[w] for w in g}] for g in groups]
+    assert sum(map(len, of_groups)) == len(main_columns), "and nothing else has a column"
+    pairs = {a & b for a, b in itertools.combinations(main_columns.values(), 2) if len(a & b) > 1}
+    assert set(crossed.values()) == pairs - set(main_columns.values())
+    assert len(set(crossed.values())) == len(crossed), "an interaction that marks what another marks is that one"
+
     warned = {w["code"] for w in design.warnings}
-    assert bool(together) == bool(warned & {"parts_merged", "parts_split_by_prior"})
+    assert ("parts_merged" in warned) == bool(merges) and ("parts_split_by_prior" in warned) == bool(splits)
+    assert sum(m["why"] == "they always change together" for m in design.merged) == merges
     assert len({frozenset(design.names_of(k)) for k in design.listed}) == len(design.listed)
     assert ("identical_parts" in warned) == (len(design.listed) < len(given))
+
+
+def test_the_random_candidates_reach_what_they_are_for():
+    """The draws above hold both kinds of group, or the test above would hold nothing of them."""
+    reached = set()
+    for seed in range(120):
+        base, cells = drawn(seed)
+        design = design_of(base, ["stray"], **cells)
+        reached |= {w["code"] for w in design.warnings} | {"not" for c in design.columns if "not " in c}
+        reached |= {"cross" for c in design.columns if " & " in c}
+    assert reached >= {"identical_parts", "parts_merged", "parts_split_by_prior", "not", "cross"}
