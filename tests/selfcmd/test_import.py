@@ -267,6 +267,30 @@ def test_a_trial_whose_run_is_gone_is_listed(kept, new):
     assert why(done, "trial", trial["trial"]) == [f"its run {trial['run']} is not in that folder as a finished run"]
 
 
+@pytest.mark.parametrize("setting", [99, -1, None, "x"])
+def test_a_trial_of_a_setting_the_frontier_does_not_have_is_listed(kept, new, setting):
+    rec = kept.frontiers()[0]
+    trial = next(t for t in rec["trials"] if t["state"] == "recorded")
+    trial["setting"] = setting
+    (kept.path / "frontiers" / f"{rec['frontier']}.json").write_text(json.dumps(rec))
+    done = new.json("self", "import", "--from", kept.path)
+    assert why(done, "trial", trial["trial"]) == ["it names a setting or a task that the frontier does not have"]
+    assert "experiment" not in run_lines(new)[trial["run"]] and done["runs"]["written"] == 29
+
+
+@pytest.mark.parametrize("folder, member", [("frontiers", "settings"), ("checks", "pairs"), ("screens", "edits")])
+@pytest.mark.parametrize("value", [None, 3, "x", [3]])
+def test_a_record_that_is_not_as_0_4_6_wrote_it_is_listed_and_its_runs_come_alone(kept, new, folder, member, value):
+    file = sorted((kept.path / folder).glob("*_*.json"))[0]
+    rec = json.loads(file.read_text())
+    rec[member] = value
+    file.write_text(json.dumps(rec))
+    done = new.json("self", "import", "--from", kept.path)
+    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 0}
+    [said] = why(done, folder.removesuffix("s"), file.stem)
+    assert said.startswith("it cannot be an experiment, and its runs are imported on their own: ")
+
+
 # A check, a screen and a flow.
 
 
