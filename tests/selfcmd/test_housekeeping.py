@@ -385,10 +385,23 @@ def test_refit_shows_the_belief_of_each_experiment(filled):
     assert f"{one['experiment']}: quick fit of {one['runs']} runs by" in filled("self", "refit")
 
 
-def test_an_engine_with_no_full_fit_says_so(filled):
-    [one] = filled.json("self", "refit", "--full")["experiments"]
+def test_an_engine_with_no_full_fit_says_so(tmp_path, capsys):
+    class Quick(FrontierEngine):
+        refit = None  # the engine has a full fit since lane engine-parts; this one has none
+
+    quick = fill(Shell(tmp_path / "home", capsys, engine=Quick))
+    [one] = quick.json("self", "refit", "--full")["experiments"]
     assert one["fit"] == "quick" and "has no full fit" in one["why"]
-    assert "has no full fit" in filled("self", "refit", "--full")
+    assert "has no full fit" in quick("self", "refit", "--full")
+
+
+def test_the_full_fit_of_the_engine_is_shown_beside_its_quick_one(filled):
+    """The engine of the application, with the full fit that lane engine-parts built."""
+    [one] = filled.json("self", "refit", "--full")["experiments"]
+    assert one["fit"] == "full" and "why" not in one and set(one["quick_quality"]) == set(one["quality"])
+    assert all(0 <= mean <= 1 for mean in one["quality"].values())
+    assert "full fit of" in filled("self", "refit", "--full")
+    assert filled.json("self", "refit")["experiments"][0]["fit"] == "quick"  # asked again with no --full
 
 
 def test_the_full_fit_is_shown_beside_the_quick_one(tmp_path, capsys):

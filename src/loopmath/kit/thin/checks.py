@@ -188,7 +188,9 @@ def missing_cost(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
 
 def price(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
     """Check 6, for the price of the runs handed out: with no dollars on any run it is unknown, and it is
-    never 0. A fault's rows may state dollars, so the first part is asked only where no fault added a row."""
+    never 0. A fault's rows may state dollars, so the first part is asked only where no fault added a row. A
+    candidate that names its model has a price before any run: what the price table says of that model (plans/
+    03-widen.md section 3.6). How near that is to what a run of the customer costs is not checked here."""
     planned = (answer.get("price_usd") or {}).get("usd")
     if answer["action"] != "run" or planned is None:
         return []
@@ -196,7 +198,8 @@ def price(c: Customer, answer: dict[str, Any], strays: int) -> list[str]:
         return [] if planned == 0 else [f"every run is free, and `next` plans {planned} dollars for the runs"]
     if planned <= 0:
         return [f"`next` hands out {len(answer['runs'])} runs and plans {planned} dollars for them"]
-    if not strays and not any("cost" in e["row"] for e in c.entries() if e["recorded"]):
+    by_model = any("model" in arm.parts for arm in c.frame.truth.arms.values())
+    if not strays and not by_model and not any("cost" in e["row"] for e in c.entries() if e["recorded"]):
         return [f"no run in the log states a cost, and `next` plans {planned} dollars for the runs it hands out"]
     return []
 

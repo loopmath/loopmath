@@ -268,7 +268,8 @@ class Seam:
         rows = run_rows(seen.state, seen.scores, seen.design, seen.experiment)
         if run not in {row.run for row in rows}:
             return "left out" if any(row.key == key for row in rows) else None
-        other = self.app.engine(seen.experiment, seen.design, self.app.prior_source.statements(seen.experiment), table)
+        stated = pipeline.stated(self.app, seen.experiment)
+        other = self.app.engine(seen.experiment, seen.design, stated, table)
         other.add([row for row in rows if row.run != run])
         (mean, spread), (mean_other, spread_other) = (e.normal([key]) for e in (seen.engine, other))
         same = float(mean[0]) == float(mean_other[0]) and float(spread[0][0]) == float(spread_other[0][0])
