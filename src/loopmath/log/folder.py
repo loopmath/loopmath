@@ -45,8 +45,7 @@ class FolderLog:
             folders = [own]
         given: dict[str, Path] = {}  # a folder named twice is one folder
         for folder in folders:
-            path = Path(os.path.abspath(Path(folder).expanduser()))
-            given.setdefault(os.path.realpath(path), path)
+            given.setdefault(os.path.realpath(folder), Path(os.path.abspath(folder)))
         self.folders = list(given.values())
         self.folder = self.folders[0]
         self.writer = file_name(writer or configured(self.folder) or os.uname().nodename)
@@ -195,7 +194,9 @@ class FolderLog:
     @contextlib.contextmanager
     def _writing(self) -> Iterator[None]:
         self.folder.mkdir(parents=True, exist_ok=True)
-        with _locked(self.folder / LOCK, os.O_RDWR | os.O_CREAT):
+        with _locked(self.folder / LOCK, os.O_RDWR | os.O_CREAT) as fd:
+            with contextlib.suppress(OSError):  # whoever may write in the folder may hold its lock
+                os.fchmod(fd, self.folder.stat().st_mode & 0o666)
             yield
 
     @contextlib.contextmanager

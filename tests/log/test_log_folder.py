@@ -404,6 +404,14 @@ def test_an_attached_file_may_be_read_by_whoever_may_read_the_lines(tmp_path):
     assert len(modes) == 1 and modes.pop() & 0o400
 
 
+@pytest.mark.parametrize("mode", [0o755, 0o775, 0o700])
+def test_whoever_may_write_in_the_folder_may_hold_its_lock(tmp_path, mode):
+    (tmp_path / "log").mkdir()
+    (tmp_path / "log").chmod(mode)
+    FolderLog([tmp_path / "log"]).append([a_row()])
+    assert (tmp_path / "log" / module.LOCK).stat().st_mode & 0o777 == mode & 0o666
+
+
 # The names of files, and repair.
 
 
