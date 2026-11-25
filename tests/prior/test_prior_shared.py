@@ -3,6 +3,7 @@
 import copy
 import gzip
 import json
+import shutil
 
 import pytest
 from prior_shell import Shell, a_share
@@ -280,6 +281,21 @@ def test_two_homes_that_each_imported_the_other_have_nothing_shared_when_joined(
         both = joined(one, two, own_first)
         assert [bool(x.problem) for x in both.app.prior_source.shared()] == [True, True]
         assert both.app.prior_source.documents() == []
+
+
+def test_the_listing_is_what_the_application_uses_for_a_log_kept_elsewhere(tmp_path, capsys):
+    """The source is made with the log alone, so it finds no salt above a log that is not in the root folder. What is
+    listed says so too. With the root folder given, our runs are known."""
+    one, path = exporting(capsys, tmp_path, "one")
+    (one.app.home / "config.toml").write_text('org = "renamed"\n')
+    two = Shell(capsys, tmp_path, "two", log="real", store="real")
+    two.json("prior", "import", path)
+    shutil.copytree(one.app.home / "log", tmp_path / "team" / "log")
+    both = copy.copy(one)
+    both.app = one.app.at(logs=[tmp_path / "team" / "log", two.app.home / "log"])
+    (shown,) = both.json("prior", "show")["shared"]
+    assert shown["runs"] == len(both.app.prior_source.documents()) and shown["problem"] is None
+    assert Priors(both.app.log, one.app.home).documents() == []
 
 
 def test_a_salt_that_comes_later_is_seen(tmp_path, capsys):

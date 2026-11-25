@@ -26,5 +26,6 @@ def run(args: Any, app: Any) -> int:
     found = None
     if args.experiment is not None or len(known) == 1:
         found = app.store.experiment(experiment_of(args, app))
-    held = show.shown(Priors(app.log, app.home), found, known, meta)
+    used = app.prior_source  # what the engine reads, so what is listed is what it uses
+    held = show.shown(used if isinstance(used, Priors) else Priors(app.log), found, known, meta)
     return emit(args, held, show.text(held))

@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from prior_shell import a_share
+from prior_shell import Shell, a_share
 
 from loopmath.contracts import builders, testing
 from loopmath.output import counted
@@ -111,3 +111,11 @@ def test_text_and_json_have_the_same_numbers(defined):
 def test_help(shell):
     said = shell("prior", "show", "--help")
     assert all(o in said for o in ("--experiment", "--fit", "--json", "--home", "--log"))
+
+
+def test_show_works_with_a_source_that_is_not_ours(tmp_path, capsys):
+    """A source of another kind says the statements and no more, so what is in the log is read for the rest."""
+    shell = Shell(capsys, tmp_path, prior_source="fake")
+    shell.define()
+    shell.json("prior", "state", "--candidate", "new", "--about", "quality", "--value", "0.8", "--sd", "0.1")
+    assert len(shell.json("prior", "show")["statements"]) == 1 and shell.json("prior", "show")["shared"] == []
