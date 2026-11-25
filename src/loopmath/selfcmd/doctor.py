@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import errno
+import os
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
 from ..contracts import prices as price_tables
+from ..contracts.fold import fold
 from ..contracts.lines import KINDS
 from ..skill import doctor
 
@@ -36,17 +40,38 @@ def check_log(log: Any) -> dict[str, Any]:
 
 
 def check_cache(log: Any, store: Any, prices: Any) -> dict[str, Any]:
-    """Whether the store can be made from the log, and what it did not use."""
+    """Whether the store's folder can be used, and whether the log can be folded into one. A store whose folder cannot
+    be used is in memory alone, which no command says. Nothing is written."""
+    folder = getattr(store, "folder", None)
     try:
-        store.refresh(log, price_tables.load(prices))
+        there = folder is not None and _usable(folder)
+        made = fold(log.snapshot(), log.attached, price_tables.load(prices))
     except (OSError, ValueError, RuntimeError) as exc:
-        return _check("cache", "fail", f"it cannot be made from the log: {_said(exc)}")
-    found = [dict(w) for w in store.report()]
-    told = f"{len(store.runs(None))} runs and {len(store.experiments())} experiments"
+        return _check("cache", "fail", f"it cannot be used: {_said(exc)}")
+    found = [dict(w) for w in made.report]
+    told = (f"{len(made.documents)} runs and {len(made.experiments)} experiments from the log"
+            + ("" if there else "; it is not made yet"))
     if found:
         return _check("cache", "warn", f"{told}; {len(found)} lines are not used or wait, see `loopmath record check`",
                       report=found)
-    return _check("cache", "ok", f"{told}, made from the log", report=found)
+    return _check("cache", "ok", told, report=found)
+
+
+def _usable(folder: Path) -> bool:
+    """Whether the store's folder is there. OSError when it, or something in it, is not what the store can use."""
+    if not os.path.lexists(folder):
+        return False
+    for path, is_folder in ((folder, True), (folder / "answers", True), (folder / "lock", False),
+                            (folder / "current", False)):
+        if not os.path.lexists(path):
+            continue
+        mode = os.lstat(path).st_mode
+        if not (stat.S_ISDIR(mode) if is_folder else stat.S_ISREG(mode)):
+            there, goes = ("file", "folder") if is_folder else ("folder", "file")
+            raise FileExistsError(errno.EEXIST, f"a link or a {there} is where a {goes} of the store goes", str(path))
+        if not os.access(path, os.R_OK | os.W_OK | (os.X_OK if is_folder else 0)):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    return True
 
 
 def _check(name: str, status: str, summary: str, **detail: Any) -> dict[str, Any]:

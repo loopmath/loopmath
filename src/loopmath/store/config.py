@@ -315,6 +315,21 @@ def check_rescue(key: str, value: Any) -> Any:
     return int(value) if key == "rescue.max_attempts" else value
 
 
+def check_log(value: Any) -> None:
+    """ConfigError for a `[log]` table with which no command would start: each reads it first."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"log takes a table, got {value!r}")
+    writer, folders = value.get("writer", "a"), value.get("folders", [])
+    if not (isinstance(writer, str) and writer.strip()):
+        raise ConfigError(f"log.writer takes a name, got {writer!r}")
+    try:
+        fine = isinstance(folders, list) and all(v.strip() and Path(v).expanduser() for v in folders)
+    except (AttributeError, RuntimeError):  # no text, or the home of a user that is not known
+        fine = False
+    if not fine:
+        raise ConfigError(f"log.folders takes a list of folders, got {folders!r}")
+
+
 def _finite(value: int | float) -> bool:
     try:
         return math.isfinite(value)
@@ -342,8 +357,7 @@ def coerce(key: str, value: str) -> Any:
     if parts[0] in STRING_ROOTS:
         return value
     if dotted == "log.writer" and value.strip() != "null":
-        if not value.strip():
-            raise ConfigError("log.writer takes a name")
+        check_log({"writer": value})
         return value.strip()
     if dotted in LABELER_KEYS:
         return check_labeler(value)
@@ -353,9 +367,8 @@ def coerce(key: str, value: str) -> Any:
         parsed = value
     if (dotted in LIST_KEYS or (parts[0] == "efforts" and len(parts) == 2)) and isinstance(parsed, str):
         parsed = [v.strip() for v in parsed.split(",") if v.strip()]
-    if dotted == "log.folders" and parsed is not None and not (
-            isinstance(parsed, list) and all(isinstance(v, str) and v.strip() for v in parsed)):
-        raise ConfigError(f"{dotted} takes a list of folders, got {value!r}")
+    if dotted in ("log", "log.folders") and parsed is not None:
+        check_log(parsed if dotted == "log" else {"folders": parsed})
     if dotted in NUMBER_KEYS and parsed is not None:
         if isinstance(parsed, bool) or not isinstance(parsed, (int, float)):
             raise ConfigError(f"{dotted} takes a number, got {value!r}")

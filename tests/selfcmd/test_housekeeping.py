@@ -71,7 +71,7 @@ def test_doctor_checks_the_machine_the_log_and_the_store(shell):
 def test_doctor_says_what_is_in_the_log_and_what_is_wrong_in_it(filled):
     said = {c["name"]: c for c in filled.json("self", "doctor")["checks"]}
     assert "1 experiment" in said["log"]["summary"] and said["log"]["status"] == "ok"
-    assert "1 experiments, made from the log" in said["cache"]["summary"]
+    assert "1 experiments from the log" in said["cache"]["summary"]
     file = next((filled.home / "log").glob("*.jsonl"))
     with file.open("a", encoding="utf-8") as out:
         out.write("{}\n")
@@ -90,6 +90,39 @@ def test_a_log_that_cannot_be_read_fails_the_check(tmp_path, capsys):
     said = {c["name"]: c for c in found["checks"]}
     assert found["ok"] is False and said["log"]["status"] == said["cache"]["status"] == "fail"
     assert said["log"]["summary"] == "it cannot be read: log/a.jsonl: Permission denied"
+
+
+def test_doctor_on_an_empty_root_folder_makes_no_file(shell):
+    shell.home.mkdir()
+    said = {c["name"]: c for c in shell.json("self", "doctor")["checks"]}
+    assert list(shell.home.iterdir()) == []
+    assert said["cache"]["status"] == "ok" and "it is not made yet" in said["cache"]["summary"]
+
+
+def test_doctor_does_not_write_the_store(filled):
+    before = {p: p.stat().st_mtime_ns for p in filled.home.rglob("*")}
+    filled("self", "doctor")
+    assert {p: p.stat().st_mtime_ns for p in filled.home.rglob("*") if p != filled.home} == before
+    filled("describe")
+    said = {c["name"]: c for c in filled.json("self", "doctor")["checks"]}
+    assert said["cache"]["status"] == "ok" and "it is not made yet" not in said["cache"]["summary"]
+
+
+@pytest.mark.parametrize("spoil, said", [
+    (lambda store: store.write_text("x"), "a link or a file is where a folder of the store goes"),
+    (lambda store: store.symlink_to(store.parent), "a link or a file is where a folder of the store goes"),
+    (lambda store: (store.mkdir(), (store / "current").mkdir()), "a link or a folder is where a file of the store goes"),
+    (lambda store: (store.mkdir(), (store / "lock").mkdir()), "a link or a folder is where a file of the store goes"),
+    (lambda store: (store.mkdir(), (store / "answers").write_text("x")),
+     "a link or a file is where a folder of the store goes"),
+    (lambda store: store.mkdir(mode=0o500), "Permission denied")])
+def test_a_store_that_cannot_be_used_fails_the_check(filled, spoil, said):
+    store = filled.home / "store"
+    spoil(store)
+    found = filled.json("self", "doctor", code=1)
+    check = {c["name"]: c for c in found["checks"]}["cache"]
+    assert found["ok"] is False and check["status"] == "fail" and said in check["summary"]
+    assert str(store) in check["summary"]
 
 
 # Status.
@@ -171,6 +204,31 @@ def test_the_log_is_where_the_settings_say(tmp_path, shell):
 def test_a_bad_setting_is_refused(shell, key, value, code, said):
     shell("self", "config", "set", key, value, code=code)
     assert said in shell.said.err and not (shell.home / "config.toml").exists()
+
+
+@pytest.mark.parametrize("key, value, said", [
+    ("log", '{"writer":7}', "log.writer takes a name"), ("log", '{"writer":" "}', "log.writer takes a name"),
+    ("log", '{"writer":null}', "log.writer takes a name"), ("log", "7", "log takes a table"),
+    ("log", "office", "log takes a table"), ("log", "[]", "log takes a table"),
+    ("log", '{"folders":"x"}', "log.folders takes a list of folders"),
+    ("log", '{"folders":[""]}', "log.folders takes a list of folders"),
+    ("log", '{"folders":[3]}', "log.folders takes a list of folders"),
+    ("log", '{"folders":["~no-user-of-that-name/x"]}', "log.folders takes a list of folders"),
+    ("log.folders", '["~no-user-of-that-name/x"]', "log.folders takes a list of folders")])
+def test_a_setting_of_the_log_with_which_no_command_would_start_is_refused(shell, key, value, said):
+    shell("self", "config", "set", "log.writer", "office")
+    shell("self", "config", "set", key, value, code=1)
+    assert said in shell.said.err
+    assert shell.json("self", "config", "get", "log.writer")["value"] == "office"
+    shell("self", "config", "unset", "log")
+    assert shell.json("self", "config", "get", "log.writer")["set"] is False
+
+
+def test_the_whole_table_of_the_log_can_be_set_and_taken_out(shell):
+    shell("self", "config", "set", "log", '{"writer":"office","folders":["one"]}')
+    assert shell.json("self", "config", "get", "log")["value"] == {"writer": "office", "folders": ["one"]}
+    shell("self", "config", "set", "log", "null")
+    assert shell.json("self", "config", "get", "log")["set"] is False
 
 
 def test_a_setting_that_is_not_read_can_be_taken_out(shell):
