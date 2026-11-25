@@ -143,24 +143,33 @@ def test_the_log_refuses_a_bad_reading(shell, argv):
     assert report["refused"] == 1 and lines(shell) == []
 
 
-def test_a_line_that_is_no_score_is_refused_by_itself(shell, tmp_path):
+def test_a_broken_line_of_any_kind_is_refused_by_itself(shell, tmp_path):
     drawn = rows(shell)
     before = len(list(shell.app.log.read()))
-    scores = [testing.a_score("s-one", drawn[0].row["id"]), testing.a_score("s-two", drawn[1].row["id"])]
-    given = [testing.a_row("r-good"), scores[0], {"schema": "loopmath.harness-runs/0.1", "id": "r-bad"},
-             "not json", scores[1], testing.a_score("s-bad", drawn[2].row["id"], value="high")]
+    given = [testing.a_score("s-one", drawn[0].row["id"]), {"schema": "loopmath.harness-runs/0.1", "id": "r-bad"},
+             "not json", testing.a_score("s-two", drawn[1].row["id"]),
+             testing.a_score("s-bad", drawn[2].row["id"], value="high")]
     path = tmp_path / "scores.jsonl"
     path.write_text("".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in given))
     report = shell.json("score", "add", path, code=1)
-    assert (report["written"], report["refused"]) == (2, 4) and report["schema"] == "loopmath.append/1"
-    assert [(x["id"], x["status"]) for x in report["lines"]] == [
-        ("r-good", "refused"), ("s-one", "written"), ("r-bad", "refused"), (None, "refused"), ("s-two", "written"),
-        ("s-bad", "refused")]
-    assert all("record add" in report["lines"][k]["reason"] for k in (0, 2))
-    assert "record add" not in report["lines"][5]["reason"]
+    assert (report["written"], report["refused"]) == (2, 3) and report["schema"] == "loopmath.append/1"
+    assert [(x["kind"], x["id"], x["status"]) for x in report["lines"]] == [
+        ("score", "s-one", "written"), ("run", "r-bad", "refused"), (None, None, "refused"),
+        ("score", "s-two", "written"), ("score", "s-bad", "refused")]
+    assert all(x["reason"] for x in report["lines"] if x["status"] == "refused")
     assert [x["id"] for x in lines(shell)] == ["s-one", "s-two"] and len(list(shell.app.log.read())) == before + 2
     text = shell("score", "add", path, code=1)
-    assert "written 0, unchanged 2, refused 4" in text and "refused  run r-bad: " in text
+    assert "written 0, unchanged 2, refused 3" in text and "refused  run r-bad: " in text
+
+
+def test_a_valid_line_of_another_kind_is_named_and_nothing_is_written(shell, tmp_path):
+    drawn = rows(shell)
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(x) + "\n" for x in (
+        testing.a_score("s-one", drawn[0].row["id"]), *(testing.a_row(f"r-{i}") for i in range(6)))))
+    shell("score", "add", path, code=1)
+    assert "nothing was written: run r-0, run r-1, run r-2, run r-3, run r-4, and more" in shell.err
+    assert "record add" in shell.err and lines(shell) == []
 
 
 # score show
