@@ -632,8 +632,9 @@ class TaskPosterior(PoolMixin, Posterior):
 
         Where scores are worth more than a pass or fail run each, the slopes take each as one run only: plugged in
         without an uncertainty, they would use them twice. By the share that this leaves out, tau comes from all they
-        are worth, at equal slopes."""
-        seen = self.nst.sum(1) > 0
+        are worth, at equal slopes. A setting is seen once its runs are worth one pass or fail run: a score that says
+        next to nothing must not make it count."""
+        seen = self.nst.sum(1) >= 1
         if seen.sum() < 2 or self.nst.sum() < min_runs:
             return None
         lm = task_fit

@@ -44,11 +44,15 @@ REFIT_EVERY = 20
 RUN_VARIANCE = 0.25  # the variance of a pass or fail run at a half, the largest a score can have
 SPREAD_START = 1 / 12  # the spread of a run before its residuals are seen: that of a score anywhere from 0 to 1 ...
 SPREAD_RUNS = 1.0  # ... and how many runs say so
+SD_SQUARED = 1e154  # about the largest sd whose square is not too large for a float
 
 
 def run_weight(sd, spread=RUN_VARIANCE):
     """How many pass or fail runs a score is worth: its sd is `sd`, and `spread` is the variance of a run around its
-    mean where the mean is a half. With the spread of a pass or fail run and no sd that is exactly 1."""
+    mean where the mean is a half. With the spread of a pass or fail run and no sd that is exactly 1. A sd whose square
+    is too large for a float is worth next to nothing."""
+    if np.ndim(sd) == 0 and sd > SD_SQUARED:
+        return RUN_VARIANCE / sd / sd
     return RUN_VARIANCE / (spread + sd ** 2)
 
 

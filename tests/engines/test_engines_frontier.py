@@ -11,7 +11,7 @@ from loopmath.contracts import builders
 from loopmath.contracts.interfaces import NotBuilt
 from loopmath.contracts.testing import EngineThinContract, a_truth
 from loopmath.engines.frontier import FrontierEngine, _prior
-from loopmath.frontier.belief import AdaptiveBelief, InertCost, run_weight
+from loopmath.frontier.belief import RUN_VARIANCE, AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
 
 
@@ -160,6 +160,25 @@ def test_a_huge_sd_is_read():
     for mine, theirs in zip(*(filled(change=lambda r, i: replace(r, quality_sd=sd))[0].normal(engine.keys)
                               for sd in (1e5, 1e155))):
         assert np.allclose(mine, theirs, rtol=0, atol=1e-6)
+
+
+def test_the_runs_of_a_pass_or_fail_log_are_weighed_by_the_plain_formula_to_the_bit(monkeypatch):
+    """One number at a time: for an array, the square of a number can differ from its power in the last bit."""
+    sds, fed, add = [0.2551, 0.0, 0.05, 0.3, 1.1], [], AdaptiveBelief.add
+
+    def watched(self, s, t, y, usd, probe=None, weight=1.0):
+        fed.append(weight)
+        add(self, s, t, y, usd, probe, weight)
+
+    monkeypatch.setattr(AdaptiveBelief, "add", watched)
+    engine, _, rows = filled(change=lambda r, i: replace(r, quality=float(i % 2), quality_sd=sds[i % len(sds)]))
+    engine.normal(engine.keys)
+    assert fed == [RUN_VARIANCE / (RUN_VARIANCE + r.quality_sd ** 2) for r in sorted(rows, key=lambda r: r.run)]
+
+
+def test_a_huge_sd_is_a_weight_near_zero():
+    assert run_weight(1e8) == 0.25 / (0.25 + 1e16)
+    assert run_weight(1e155) == 0.25 / 1e155 / 1e155 and run_weight(1e200) == 0.0
 
 
 @pytest.mark.parametrize("qualities", [(0.7, 0.7), (1.0, 0.0), (0.9999, 0.0001), (1.0, 1.0), (0.0, 0.999)])

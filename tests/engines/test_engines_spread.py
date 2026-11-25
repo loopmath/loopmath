@@ -126,6 +126,35 @@ def test_one_run_of_two_candidates_says_little():
             assert goals.sure(engine, experiment, keys[1]) < LINE
 
 
+def test_a_pass_and_a_fail_with_a_huge_sd_say_nothing():
+    """One run each, of a base that fails and a rival that passes: as if there were none."""
+    experiment, design, rows, keys, _, _ = equal(2, 1, 1, [0.0] * 2, 0, shift=0.0)
+    quiet = learned(experiment, design, [], None).normal(keys)
+    for sd in (1e8, 1e5, 1e155):
+        pair = [replace(r, quality=float(r.key == keys[1]), quality_sd=sd) for r in rows]
+        for mine, theirs in zip(learned(experiment, design, pair, None).normal(keys), quiet):
+            assert np.allclose(mine, theirs, rtol=0, atol=NOTHING), (sd, mine, theirs)
+
+
+def test_a_late_score_that_says_next_to_nothing_changes_nothing():
+    """The rival passed eight blocks, and the runs of the base wait for scores. Then comes one reading of the base. And a
+    setting counts as seen once its runs are worth one pass or fail run: two readings of half a run, not one."""
+    experiment, design, rows, keys, _, _ = equal(2, 1, 8, [0.0] * 2, 0, shift=0.0)
+    passed = [replace(r, quality=1.0, quality_sd=0.0) for r in rows if r.key == keys[1]]
+    waits = [r for r in rows if r.key == keys[0]]
+    plain = learned(experiment, design, passed, None)
+    mean, cov = plain.normal(keys)
+    for quality, sd in ((0.5, 1e5), (0.5, 1e155), (0.0, 1e8)):
+        late = learned(experiment, design, [*passed, replace(waits[0], quality=quality, quality_sd=sd)], None)
+        for mine, theirs in zip(late.normal(keys), (mean, cov)):
+            assert np.allclose(mine, theirs, rtol=0, atol=NOTHING), (quality, sd, mine, theirs)
+        assert abs(goals.sure(late, experiment, keys[1]) - goals.sure(plain, experiment, keys[1])) <= NOTHING
+    halves = [replace(r, quality=0.0, quality_sd=0.5) for r in waits[:2]]
+    for some, enough in ((halves[:1], False), (halves, True)):
+        late = learned(experiment, design, [*passed, *some], None)
+        assert (late._belief().refits[-1]["tasks"] is not None) == enough
+
+
 def counted(*extra):
     """The base fails six times and its rival passes three times of six, on one task; and more scores of the base."""
     experiment, design, rows, keys, _, _ = equal(2, 1, 6, [0.0] * 2, 0, shift=0.0)

@@ -29,13 +29,12 @@ from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design, NotBuilt
 from ..contracts.state import RunRow
 from ..contracts.values import same_json
-from ..frontier.belief import RUN_VARIANCE, SPREAD_START, AdaptiveBelief, run_weight
+from ..frontier.belief import RUN_VARIANCE, SD_SQUARED, SPREAD_START, AdaptiveBelief, run_weight
 from ..frontier.cost import FrontierCost
 from ..frontier.model import N_EFFORT, ModelConfig, build_prior, family
 
 ROUNDS = 10  # at most that many fits to learn the spread of a run ...
 CLOSE = 0.01  # ... and no more once it moves by less than that share
-SD_MOST = 1e6  # a larger sd of a score from 0 to 1 says no less than this one
 
 
 @cache
@@ -100,14 +99,14 @@ class FrontierEngine:
     def _fit(self, rows: list[RunRow]) -> AdaptiveBelief:
         """The belief of some runs. Scores are read with the spreads of a run that their own fit shows."""
         s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows], int).reshape(-1, 2).T
-        y, sd = np.array([(r.quality, min(r.quality_sd, SD_MOST)) for r in rows]).reshape(-1, 2).T
+        y, sd = np.array([(r.quality, min(r.quality_sd, SD_SQUARED)) for r in rows]).reshape(-1, 2).T
         says, ends = run_weight(sd), (y == 0) | (y == 1)
         of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
         for _ in range(ROUNDS):
             spread = toss * RUN_VARIANCE + (1 - toss) * learned
-            belief = self._fed(rows, run_weight(sd, spread[s]))
+            belief = self._fed(rows, spread)
             if np.all(toss == 1):
                 break
             learned, before = belief.run_spreads(s, t, y, sd, spread), learned
@@ -115,13 +114,15 @@ class FrontierEngine:
                 break
         return belief
 
-    def _fed(self, rows: list[RunRow], weights: Sequence[float]) -> AdaptiveBelief:
+    def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
         paid = [r.usd for r in rows if r.usd]
         anchor = math.exp(math.fsum(map(math.log, paid)) / len(paid)) if paid else 1.0  # 1.0 is never read: no evidence
         size = len(self.keys)
         belief = AdaptiveBelief(_prior(size), self._weights(None), _cost_head(size, anchor), self.keys)
-        for r, weight in zip(rows, weights):
-            belief.add(self._at[r.key], self._column[r.task], r.quality, r.usd or None, weight=float(weight))
+        for r in rows:
+            s = self._at[r.key]
+            weight = float(run_weight(r.quality_sd, spread[s]))  # of one number: an array's square can be a bit off
+            belief.add(s, self._column[r.task], r.quality, r.usd or None, weight=weight)
         belief.refit()
         return belief
 
