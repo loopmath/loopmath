@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from loopmath.app import build
 from loopmath.belief import rules
 from loopmath.contracts import builders, lines, pipeline
+from loopmath.contracts.canon import canonical
 from loopmath.contracts.state import run_rows
 from loopmath.contracts.testing import a_truth
 from loopmath.engines.main import MainEngine
@@ -73,6 +74,15 @@ def a_run(n, task="x1", accepted=True, model="made-up-1", usd=0.5, **more):
             "model": model, "effort": "high", "started_at": f"2026-10-{n + 1:02d}T00:00:00+00:00",
             "ended_at": f"2026-10-{n + 1:02d}T00:10:00+00:00", "cost": {"usd": usd}, "outcome": {"accepted": accepted},
             **more}
+
+
+def attached_run(app, doc):
+    """The line of a run whose document is attached to the log."""
+    run = doc["run"]
+    run = {**run, "ext": {k: v for k, v in run["ext"].items() if not k.startswith("dev.loopmath.")}}
+    return {"schema": "loopmath.harness-runs/0.1", "id": run["id"], "task_id": run["task"]["id"],
+            "started_at": run["started_at"], "ended_at": run["ended_at"],
+            "document": {"sha256": app.log.attach(canonical({**doc, "run": run}).encode())}}
 
 
 def add(app, *rows):

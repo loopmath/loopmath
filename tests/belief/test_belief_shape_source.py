@@ -54,7 +54,7 @@ def _bundle(*, user_pi: int = 0, score: dict | None = None, seed: int = 3) -> li
                                   ("user", PI, user_pi, "run_u")):
         for i in range(n):
             task = simdata.make_task(rng, i, n_tasks=40)
-            doc = simdata.simulate_run(truth, task, simdata.config(wf, OPUS), f"{prefix}{i:04d}", rng,
+            doc = simdata.logged_run(truth, task, simdata.config(wf, OPUS), f"{prefix}{i:04d}", rng,
                                        source=origin, score=score)
             out.append((origin, doc))
     return out

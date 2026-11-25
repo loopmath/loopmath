@@ -1,16 +1,19 @@
 """The main belief of everything in the log: what it is made of, when it is made, and what it says."""
 
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
-from main_world import AT, Imported, a_run, a_share, add, import_line, put, remove_line
+from main_world import AT, Imported, a_run, a_share, add, attached_run, import_line, put, remove_line
 
 from loopmath.app import build
 from loopmath.belief import fit as beliefs
-from loopmath.contracts import builders, pipeline
+from loopmath.contracts import answers, builders, pipeline
 from loopmath.contracts.builders import Arm, Truth
 from loopmath.contracts.interfaces import ScoreResult
+from loopmath.contracts.state import overview
 from loopmath.contracts.testing import a_truth, define
 from loopmath.engines import main_fit
 from loopmath.engines.main import Everything
@@ -18,6 +21,9 @@ from loopmath.engines.main_fit import everything, gather, live_belief, newest, s
 from loopmath.log import FolderLog
 from loopmath.logstore import LogStore
 from loopmath.share import import_
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "belief"))
+import simdata  # noqa: E402
 
 KEPT = "store/belief/quick.npz"
 
@@ -76,6 +82,46 @@ def test_it_is_of_every_candidate_and_of_every_other_configuration():
     assert engine.runs("exp-1/new", "t1") == 6 and engine.runs(others[0], "x1") == 4
     with pytest.raises(ValueError, match="takes no more runs"):
         engine.add([])
+
+
+def test_it_says_of_a_configuration_what_the_live_belief_predicts():
+    """Of an agent alone, of two with gates and of three at once, all from documents that were attached."""
+    app, at = build(), simdata.SETTINGS
+    configs = [simdata.config(simdata.SOLO, at[0]), simdata.config(simdata.IR, at[1], at[4]),
+               simdata.config(simdata.SWEEP, at[0], at[5]), simdata.config(simdata.BON, at[3])]
+    docs, _ = simdata.simulate(120, seed=4, source="live", n_tasks=12, configs=configs)
+    add(app, *(attached_run(app, d) for d in docs))
+    engine, state = everything(app), live_belief(app).state
+    tasks = ["tsk_sim0001", "tsk_sim0002"]
+    (q, sd), c = engine.by_task(engine.keys, tasks), engine.c_by_task(engine.keys, tasks)
+    assert set(engine.keys) == {g.id for g in configs} and engine.notes() == []
+    for i, key in enumerate(engine.keys):
+        for j, task in enumerate(tasks):
+            said = state.predict(engine._reads().task_of(key, task), engine._reads().subjects[key].config)
+            assert q[i, j] == pytest.approx(said.p_success.mean, abs=0.01) and 0 < sd[i, j] < 0.5
+            assert c[i, j] == pytest.approx(said.cost.usd.mean, rel=0.03)
+
+
+def test_the_report_on_everything_takes_it():
+    app = build()
+    put(app, blocks=4)
+    define(app, a_truth(), builders.Plan(id="exp-2", start="2026-11-02T00:00:00+00:00"))
+    add(app, *(a_run(i) for i in range(3)))
+    engine = everything(app)
+    says = answers.engine_says(engine, engine.keys)
+    assert {w["candidate"] for w in says if w["code"] == "prior_only"} == {"exp-2/old", "exp-2/new"}
+    report = answers.describe_answer(None, engine, overview(app.store), warn=says)
+    assert report["fit"] == {"engine": "main", "kind": "quick"} and answers.answer_problems(report) == []
+    assert [engine.design.names_of(k) for k in engine.keys[:2]] == [("exp-1/old",), ("exp-1/new",)]
+
+
+def test_a_run_the_belief_cannot_read_is_said():
+    app = build()
+    (doc,), _ = simdata.simulate(1, seed=4, source="live")
+    del doc["run"]["configuration"]
+    add(app, attached_run(app, doc), a_run(1))
+    (note,) = everything(app).notes()
+    assert note.startswith("this belief does not read every run: dropped 1")
 
 
 def test_a_candidate_with_no_run_is_there_and_rests_on_the_prior():

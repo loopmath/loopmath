@@ -72,7 +72,7 @@ def _docs(k_new: int = 0, seed: int = 5) -> list[dict]:
     for i in range(N_FAMILY + k_new):
         s = FAMILY if i < N_FAMILY else NEW
         task = simdata.make_task(rng, i, n_tasks=30, ttype="feature")
-        doc = simdata.simulate_run(truth, task, simdata.config(simdata.SOLO, s), f"run_p{i:04d}", rng)
+        doc = simdata.logged_run(truth, task, simdata.config(simdata.SOLO, s), f"run_p{i:04d}", rng)
         tokens = int(50_000 * math.exp(0.3 * rng.standard_normal()))
         doc["attempts"][0]["cost"] = ({"output_tokens": tokens, "basis": "measured"} if s is FAMILY else
                                       {"usd": round(tokens * 20.0 / 1e6, 6), "basis": "measured"})
