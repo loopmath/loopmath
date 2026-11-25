@@ -178,6 +178,60 @@ def test_the_key_of_a_cached_answer():
     assert answers.key(*base[:4], {**as_of, "files": [{"name": "x", "lines": 1}]}) == answers.key(*base)
 
 
+def looked(*lines_):
+    """A look at an experiment on the fakes, with some lines in its log."""
+    app = build()
+    testing.define(app, testing.a_truth(criteria={"accuracy": 0.0}), builders.Plan())
+    assert app.log.append(list(lines_)).ok
+    return app, pipeline.look(app, "exp-1")
+
+
+def a_run(ident, arm, value=None, **more):
+    row = a_row(ident, experiment="exp-1", arm=arm, **more)
+    return [row] if value is None else [row, a_score(f"s-{ident}", ident, criterion="accuracy", value=value)]
+
+
+def test_the_mean_of_a_criterion_is_over_the_runs_the_belief_uses():
+    _, seen = looked(*a_run("good", "new", 0.8), *a_run("bad", "new", 0.0, status="failed"),
+                     *a_run("off", "new", 0.0, task_id="t9"), *a_run("x-1", "stray", 0.2), *a_run("x-2", "stray", 0.4),
+                     *a_run("a-1", "also", 1.0), *a_run("o-1", "old", 0.5))
+    means, = answers.criteria_means(seen.experiment, seen.state)
+    assert means["criterion"] == "accuracy"
+    assert list(means["means"].items()) == [("old", 0.5), ("new", 0.8), ("also", 1.0), ("stray", pytest.approx(0.3))]
+
+
+def test_the_warning_about_runs_nobody_asked_for_says_how_many_the_belief_uses():
+    lines_ = [*a_run("g-1", "new", 0.8), *a_run("g-2", "new", 0.6, pair="t1#2"), *a_run("bare", "new", pair="t1#3"),
+              *a_run("bad", "new", 0.0, status="failed", pair="t1#4"), *a_run("x-1", "stray", 0.2)]
+    app, seen = looked(*lines_)
+    handed = [r for r in seen.engine.rows if not r.asked] if hasattr(seen.engine, "rows") else None
+    for answer in (pipeline.next_answer(app, "exp-1"), pipeline.describe_answer(app, "exp-1")):
+        warning, = (w for w in answer["warnings"] if w["code"] == "run_not_asked")
+        assert (warning["count"], warning["used"]) == (5, 3)
+        assert warning["text"] == "5 runs of exp-1 were not asked for; the belief uses 3 of them"
+        assert f"warning     {warning['text']}" in printing.render(answer).splitlines()
+    assert handed is None or len(handed) == 3
+    before, = (w for w in st.loop_state(app.store, seen.experiment).warnings if w["code"] == "run_not_asked")
+    assert (before["count"], before["used"]) == (5, 3)
+
+
+def test_the_text_of_an_answer_names_its_fit_and_the_runs_of_a_candidate_that_is_not_listed():
+    app, _ = looked(*a_run("x-1", "stray", 0.2), *a_run("x-2", "stray", 0.4, pair="t1#2"),
+                    *a_run("y-1", "ghost", status="failed"))
+    report, answer = pipeline.describe_answer(app, "exp-1"), pipeline.next_answer(app, "exp-1")
+    for one in (report, answer):
+        assert f"fit         {one['fit']['engine']}, {one['fit']['kind']}" in printing.render(one).splitlines()
+    text = printing.render(report).splitlines()
+    for name, runs in (("stray", 2), ("ghost", 1)):
+        at = text.index(f"candidate   {name} (not listed)")
+        block = text[at + 1:next(i for i in range(at + 1, len(text)) if not text[i].startswith("  "))]
+        assert f"  runs      {runs}, none of them asked for" in block
+    listed = text[text.index("candidate   new") + 1:text.index("candidate   ghost (not listed)")]
+    assert not [x for x in listed if x.startswith("  runs")]
+    everything = pipeline.describe_answer(app, None)
+    assert everything["fit"] is None and not [x for x in printing.render(everything).splitlines() if x[:3] == "fit"]
+
+
 def test_the_pipeline_says_under_which_key_it_keeps_an_answer(tmp_path):
     app = build({"log": fakes_.FakeLog, "store": fakes_.FakeStore}, home=tmp_path / "h")
     testing.play(app, testing.a_truth(), builders.Plan(budget={"runs": 120}), 1)
@@ -217,8 +271,9 @@ def test_what_is_made_on_the_spot_has_a_name_of_its_own():
     assert first.name_of("policy") == first.name_of("policy") != second.name_of("policy")
     assert build({"policy": partial(fakes_.FakePolicy, 1)}).name_of("policy") != \
         build({"policy": partial(fakes_.FakePolicy, 2)}).name_of("policy")
-    assert build().name_of("policy") == build({"policy": "fake"}).name_of("policy") == \
-        "loopmath.contracts.fakes.FakePolicy"
+    assert build({"policy": "fake"}).name_of("policy") == "loopmath.contracts.fakes.FakePolicy"
+    made = type(build().policy)
+    assert build().name_of("policy") == f"{made.__module__}.{made.__qualname__}"
 
 
 def test_a_run_with_dollars_and_no_quality_is_no_evidence_of_a_price():

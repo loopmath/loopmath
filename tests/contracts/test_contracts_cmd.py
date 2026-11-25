@@ -330,9 +330,20 @@ def test_the_module_runs(tmp_path):
     assert got.returncode == 3 and "not built yet" in got.stderr
 
 
-def test_the_application():
+def test_the_application(monkeypatch):
+    from loopmath import app as application
+    from loopmath.contracts import fakes
+
+    class Mine(fakes.FakePolicy):
+        pass
+
+    monkeypatch.delitem(application.REAL, "policy", raising=False)
     with pytest.raises(NotReal):
         build({"policy": "real"})
+    assert type(build().policy) is fakes.FakePolicy
+    monkeypatch.setitem(application.REAL, "policy", Mine)
+    assert type(build().policy) is type(build({"policy": "real"}).policy) is Mine
+    assert type(build({"policy": "fake"}).policy) is fakes.FakePolicy
     with pytest.raises(ValueError):
         build({"polciy": "fake"})
     with pytest.raises(ValueError):

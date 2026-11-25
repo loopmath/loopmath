@@ -9,7 +9,7 @@ from . import answers, prices as price_tables
 from . import warnings
 from .experiment import Experiment
 from .interfaces import Design, Engine, ScoreInput, ScoreResult
-from .state import LoopState, loop_state, overview, run_rows
+from .state import LoopState, loop_state, not_asked_warning, overview, run_rows
 
 
 @dataclass
@@ -46,7 +46,11 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
     scores = app.scorer.score(given)
     design = app.designer.design(found, sorted({r.arm for _, r, _ in used}))
     engine = app.engine(found, design, app.prior_source.statements(found), table)
-    engine.add(run_rows(state, scores, design, found))
+    rows = run_rows(state, scores, design, found)
+    engine.add(rows)
+    # How many of the runs nobody asked for the belief uses is known for sure only here: those that were handed on.
+    state.warnings = [not_asked_warning(state, found, sum(not r.asked for r in rows))
+                      if w.get("code") == "run_not_asked" else w for w in state.warnings]
     if found.prices is not None and found.prices != price_tables.digest(table):
         state.warnings.append(warnings.make("prices_changed"))
     if scores.cut:

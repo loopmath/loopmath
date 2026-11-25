@@ -87,7 +87,9 @@ def _money(answer: Mapping[str, Any]) -> list[str]:
 
 def _tail(answer: Mapping[str, Any]) -> list[str]:
     out = [f"warning     {w['text']}" for w in answer["warnings"]]
-    as_of = answer["as_of"]
+    as_of, fit = answer["as_of"], answer.get("fit")
+    if fit is not None:
+        out.append(f"fit         {fit['engine']}, {fit['kind']}")
     return out + [f"answer      {answer['id']}",
                   f"as of       log {as_of['log'][:19]}, prices {as_of['prices'][:12]}, loopmath {as_of['software']}"]
 
@@ -110,6 +112,8 @@ def _describe(answer: Mapping[str, Any]) -> str:
             out.append("  parts     " + ", ".join(f"{k}={v}" for k, v in sorted(held["parts"].items())))
         out += [f"  quality   {_range(held.get('quality'))}", f"  cost      {_range(held.get('cost_usd'), True)}",
                 f"  sure      {_num(held.get('sure'))}"]
+        if not held.get("listed", True):  # a listed one has its counts under "rests on"
+            out.append(f"  runs      {held.get('not_asked_runs', 0)}, none of them asked for")
         if held.get("misfit"):
             out.append(f"  misfit    {held['misfit']}")
     for task in answer["tasks"]:

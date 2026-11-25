@@ -1,10 +1,7 @@
-"""What the report must hold that the shared code of `contracts` decides. Each test is expected to fail until the shared
-code is changed, and then fails loudly until its mark is taken away. Everything here runs on the fakes, with the
+"""What the report must hold that the shared code of `contracts` decides. Everything here runs on the fakes, with the
 describer alone real."""
 
 import re
-
-import pytest
 
 from loopmath.app import INTERFACES, build
 from loopmath.contracts import answers, fakes, pipeline, render, testing
@@ -66,7 +63,6 @@ def test_what_the_tests_below_stand_on():
     assert {c["name"]: c["not_asked_runs"] for c in report["candidates"] if not c["listed"]} == {"ghost": 5, "stray": 7}
 
 
-@pytest.mark.xfail(strict=True, reason="contracts: review finding 1")
 def test_a_failed_run_changes_no_mean_of_a_criterion():
     alone, _ = both(an_app(*a_run("good", "new", 0.8)))
     report, text = both(an_app(*a_run("good", "new", 0.8), *FAILED))
@@ -75,20 +71,17 @@ def test_a_failed_run_changes_no_mean_of_a_criterion():
     assert "criterion   accuracy: new 0.8" in text.splitlines()
 
 
-@pytest.mark.xfail(strict=True, reason="contracts: review finding 2")
 def test_the_runs_nobody_asked_for_are_counted_with_how_many_the_belief_uses():
     report, text = both(an_app(*NOT_ASKED))
     warning, = (w for w in report["warnings"] if w["code"] == "run_not_asked")
     assert {5, 2} <= whole(warning["text"]) and f"warning     {warning['text']}" in text.splitlines()
 
 
-@pytest.mark.xfail(strict=True, reason="contracts: review finding 3")
 def test_the_text_says_which_fit_it_came_from():
     report, text = both(an_app(engine=Kestrel))
     assert all(re.search(rf"\b{word}\b", text) for word in report["fit"].values())
 
 
-@pytest.mark.xfail(strict=True, reason="contracts: review finding 5")
 def test_the_text_holds_the_count_of_runs_of_each_candidate_that_is_not_listed():
     report, text = both(an_app(*UNLISTED))
     for one in report["candidates"]:
