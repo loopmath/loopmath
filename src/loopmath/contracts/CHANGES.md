@@ -106,3 +106,9 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   an overview whose states come from it (`pipeline.look_at_all`): each state has its scored runs in `rows` and the
   warnings of a look. Before, those states were not scored. It scores every experiment at each call, and the
   answer is not kept. (`7aa3f95`)
+
+### Plugins
+
+- `PluginHost.added` is in the protocol: what was added, under `("command", group, name)`, `("generator", name)` or
+  `("adapter", name)`. Whoever uses a plugin's generator or adapter reads it there; there is no `generators()`.
+  (`8eedf48`)

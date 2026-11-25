@@ -202,10 +202,11 @@ from .experiment import PlainDesigner  # noqa: E402
 from .generate import Edits  # noqa: E402
 from .log import FolderLog  # noqa: E402
 from .logstore import LogStore  # noqa: E402
+from .plugin import load_plugins  # noqa: E402
 from .score import JudgeScorer  # noqa: E402
 
 REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber, scorer=JudgeScorer, log=FolderLog,
             store=LogStore, engine=FrontierEngine)
 # Stage 3 (plans/03-widen.md section 6.2). The generator of the application makes the base with one edit, for each
 # edit of a list; the commands `generate grid` and `generate screen` make their own.
-REAL.update(generator=Edits)
+REAL.update(generator=Edits, plugins=load_plugins)

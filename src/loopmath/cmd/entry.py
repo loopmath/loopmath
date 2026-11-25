@@ -98,7 +98,13 @@ def main(argv: Sequence[str] | None = None, app: Any = None) -> int:
     """Run one command. With no application given, the default one is built."""
     argv = list(sys.argv[1:] if argv is None else argv)
     JsonErrorParser.json_mode, JsonErrorParser.argv = wants_json(argv), argv
-    args = parser().parse_args(argv)
+    from .self.plugins import attach
+
+    made = parser()
+    for warning in attach(made, app):  # the commands of plugins, after the core's own. A plugin never stops a command
+        if sys.stderr is not None:  # else `print` takes standard output
+            print(f"warning: {warning['text']}", file=sys.stderr)
+    args = made.parse_args(argv)
     args.json = getattr(args, "json", False)
 
     def run(given: argparse.Namespace) -> int:
