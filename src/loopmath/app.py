@@ -197,10 +197,11 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
 # end of the module, so that a station may import this one. Each of them imports the contracts and little else.
 from .decide import ThinPolicy  # noqa: E402
 from .describe import ThinDescriber  # noqa: E402
+from .engines.frontier import FrontierEngine  # noqa: E402
 from .experiment import PlainDesigner  # noqa: E402
 from .log import FolderLog  # noqa: E402
 from .logstore import LogStore  # noqa: E402
 from .score import JudgeScorer  # noqa: E402
 
 REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber, scorer=JudgeScorer, log=FolderLog,
-            store=LogStore)
+            store=LogStore, engine=FrontierEngine)
