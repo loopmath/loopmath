@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -10,8 +11,10 @@ from logstore_helpers import ALL_FAKE, TABLE, filled, files_of, generation, held
 from loopmath import app as application
 from loopmath.cmd import main
 from loopmath.contracts import answers, builders, fakes
+from loopmath.contracts.canon import sha256
 from loopmath.contracts.testing import a_row, a_truth
 from loopmath.logstore import LogStore, kept, owned
+from loopmath.logstore import generation as generations
 
 OWN_FORM = "gen-" + "a" * 32  # a name as the store gives
 
@@ -106,6 +109,63 @@ def test_a_list_names_nothing_outside_its_generation(named, tmp_path):
     assert files_of(old) == was  # a list that the store did not write is the list of nothing
     assert [path.read_text() for path in theirs] == ["theirs"] * 4 and store.left == [old.name]
     assert generation(tmp_path) != old and filled(tmp_path, log, LogStore).folds == 0
+
+
+def unreadable(path):
+    path.chmod(0)
+
+
+def a_pipe(path):
+    path.unlink()
+    os.mkfifo(path)
+
+
+OTHER = {
+    "other bytes": lambda path: path.write_text("theirs"),
+    "more bytes": lambda path: path.write_bytes(path.read_bytes() + b" "),
+    "fewer bytes": lambda path: path.write_bytes(path.read_bytes()[:-1]),
+    "no bytes": lambda path: path.write_bytes(b""),
+    "one that cannot be read": unreadable,
+    "a pipe": a_pipe,
+}
+
+
+@pytest.mark.parametrize("door", ["refresh", "rebuild", "both"])
+@pytest.mark.parametrize("file", ["state.json", "runs"])
+@pytest.mark.parametrize("what", OTHER)
+def test_a_file_that_is_not_what_the_list_says_stays(what, file, door, tmp_path):
+    log, home = small_log(), tmp_path / "home"
+    store = filled(home, log, LogStore)
+    old = generation(home)
+    path = old / file if file != "runs" else sorted((old / "runs").iterdir())[2]
+    OTHER[what](path)
+    was = path.lstat()
+    if door != "rebuild":
+        log.append([a_row("another")])
+        store.refresh(log, TABLE)
+    if door != "refresh":
+        store.rebuild(log, TABLE)
+    now = path.lstat()
+    assert (now.st_ino, now.st_mode, now.st_size, now.st_mtime_ns) == \
+        (was.st_ino, was.st_mode, was.st_size, was.st_mtime_ns)
+    assert [p.name for p in old.rglob("*") if not p.is_dir()] == [path.name]  # what is the store's own went
+    assert store.left == [old.name] and generation(home) != old
+    assert generation(home).name == f"{old.name}-1" or door != "rebuild"
+    assert held(store) == held(filled(None, log, fakes.FakeStore))
+    assert filled(home, log, LogStore).folds == 0
+    path.chmod(0o644)
+
+
+def test_a_document_that_was_put_back_at_a_listed_path_stays(tmp_path):
+    """A list as the store writes it, of a document that is not the one at its path."""
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    folder = tmp_path / "store" / OWN_FORM
+    (folder / "runs").mkdir(parents=True)
+    (folder / "runs" / "r-1.ocp.json").write_text('{"restored": true}')
+    (folder / "made.json").write_bytes(generations.list_of(OWN_FORM, {"runs/r-1.ocp.json": b"another"}))
+    cleaned(tmp_path, log, store)
+    assert (folder / "runs" / "r-1.ocp.json").read_text() == '{"restored": true}' and store.left == [OWN_FORM]
 
 
 def linked(home, *names):
@@ -217,10 +277,44 @@ def test_a_folder_that_becomes_a_link_in_the_middle_of_a_delete_is_not_followed(
     assert files_of(tmp_path / "store" / "moved") == {}
 
 
+def test_a_file_is_at_its_name_only_when_it_is_whole(tmp_path, monkeypatch):
+    (tmp_path / "gen").mkdir()
+    owned.write_new(tmp_path, b"whole", "gen", "x")
+    assert files_of(tmp_path) == {"gen/x": b"whole"}
+    move = os.rename
+
+    def stopped(old, new):
+        assert Path(old).read_bytes() == b"more" and Path(old).parent == tmp_path and not Path(new).exists()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "rename", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            owned.write_new(tmp_path, b"more", "gen", "y")
+    assert os.rename is move and files_of(tmp_path) == {"gen/x": b"whole"}
+
+
+def test_a_file_is_deleted_only_when_it_holds_what_it_should(tmp_path):
+    (tmp_path / "gen").mkdir()
+    path = tmp_path / "gen" / "x"
+    path.write_bytes(b"mine")
+    for wrong in (sha256(b"theirs"), "", "0" * 64, 3):
+        owned.delete_file(tmp_path, "gen", "x", holding=wrong)
+        assert path.read_bytes() == b"mine"
+    owned.delete_file(tmp_path, "gen", "x", holding=sha256(b"mine"))
+    assert not path.exists()
+
+
 def test_every_folder_that_was_opened_is_closed(tmp_path):
     (tmp_path / "a" / "b").mkdir(parents=True)
     (tmp_path / "a" / "link").symlink_to(tmp_path / "a" / "b")
+    (tmp_path / "a" / "b" / "x").write_text("x")
+    (tmp_path / "a" / "b" / "closed").write_text("x")
+    (tmp_path / "a" / "b" / "closed").chmod(0)
     before = sorted(os.listdir("/dev/fd"))
+    for name in ("x", "closed", "none"):
+        owned.delete_file(tmp_path, "a", "b", name, holding="0" * 64)
+    assert sorted(os.listdir("/dev/fd")) == before
     for names in (("a", "b", "x"), ("a", "link", "x"), ("a", "none", "x"), ("a",), ("none", "x")):
         owned.delete_file(tmp_path, *names)
         owned.delete_folder(tmp_path, *names)

@@ -124,7 +124,7 @@ log = log_of(builders.build_log(a_truth(), builders.Plan(blocks=2), 1))
 store = LogStore({home!r})
 store.refresh(log, TABLE)
 log.append([a_row("another"), a_row("and-another")])
-write, left = Path.write_bytes, [{files}]
+write, open_fd, left = Path.write_bytes, os.fdopen, [{files}]
 
 def dies(self, data):
     if left[0] == 0:
@@ -133,11 +133,33 @@ def dies(self, data):
     left[0] -= 1
     return write(self, data)
 
+class Dies:  # a file that was opened by its descriptor, of which half is written
+    def __init__(self, held):
+        self.held = held
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *given):
+        self.held.close()
+
+    def __getattr__(self, name):
+        return getattr(self.held, name)
+
+    def write(self, data):
+        if left[0] == 0:
+            self.held.write(data[:len(data) // 2])
+            self.held.flush()
+            os._exit(7)
+        left[0] -= 1
+        return self.held.write(data)
+
 def dies_at_the_switch(*given, **more):
     os._exit(7)
 
 if {files} >= 0:
     Path.write_bytes = dies
+    os.fdopen = lambda fd, mode, *more: Dies(open_fd(fd, mode, *more)) if mode == "wb" else open_fd(fd, mode, *more)
 elif {files} == -1:
     module.replace = dies_at_the_switch
 elif {files} == -2:
@@ -156,20 +178,29 @@ def kill(home, files, door="refresh"):
     assert done.returncode == 7, done.stderr
 
 
-@pytest.mark.parametrize("files", [0, 1, 7, 14, -1, -3])  # so many files written, at the switch, or with no list
+# In the middle of the list, of a run, of the state or of the pointer, or at the switch.
+@pytest.mark.parametrize("files", [0, 1, 8, 14, 15, 16, -1])
 def test_a_process_killed_during_a_fold_leaves_the_old_generation_in_use(files, tmp_path):
     log = small_log()
     filled(tmp_path / "fine", log, LogStore)
     kill(tmp_path / "home", files)
+    new = [p for p in (tmp_path / "home" / "store").glob("gen-*") if p.name != generation(tmp_path / "home").name]
+    for folder in new:  # what is there is whole
+        there = files_of(folder)
+        made = json.loads(there.pop("made.json", b'{"files": {}}'))["files"]
+        assert {name: sha256(data) for name, data in there.items()}.items() <= made.items()
     cold = filled(tmp_path / "home", log, LogStore)
     assert cold.folds == 0 and generation(tmp_path / "home").name == generation(tmp_path / "fine").name
     assert held(cold) == held(filled(None, log, fakes.FakeStore))
     assert run_files(tmp_path / "home") == run_files(tmp_path / "fine")
     log.append([a_row("another"), a_row("and-another")])  # the same log that was being folded, over what is left of it
     after = filled(tmp_path / "home", log, LogStore)
-    assert after.folds == 1 and held(after) == held(filled(None, log, fakes.FakeStore))
+    assert after.folds == 1 and held(after) == held(filled(None, log, fakes.FakeStore)) and after.left == []
     assert generation_names(tmp_path / "home") == [generation(tmp_path / "home").name]
-    assert len(run_files(tmp_path / "home")) == 14
+    assert generation(tmp_path / "home").name.count("-") == 1 and len(run_files(tmp_path / "home")) == 14
+    rest = [p.name for p in (tmp_path / "home" / "store").iterdir() if not p.name.startswith("gen-")]
+    cut_short = [name for name in rest if name not in ("lock", "current")]  # what was being written stays, unused
+    assert len(cut_short) == (files >= 0) and all(name.startswith((".part-", ".current.")) for name in cut_short)
 
 
 def test_a_process_killed_after_the_switch_leaves_the_new_one_in_use(tmp_path):
@@ -213,13 +244,17 @@ def test_a_rebuild_deletes_the_generations_first(tmp_path, monkeypatch):
     assert seen == [([], False)] and generation_names(tmp_path) == [generation(tmp_path).name]
 
 
+def denied(*given, **more):
+    raise PermissionError
+
+
 def test_an_old_generation_that_cannot_be_deleted_is_no_reason_to_fail(tmp_path, monkeypatch):
     log = small_log()
     store = filled(tmp_path, log, LogStore)
     old = generation(tmp_path)
     log.append([a_row("another")])
     with monkeypatch.context() as patched:
-        patched.setattr("loopmath.logstore.store.delete_file", lambda *given: (_ for _ in ()).throw(PermissionError()))
+        patched.setattr("loopmath.logstore.store.delete_file", denied)
         store.refresh(log, TABLE)
     assert old.exists() and generation(tmp_path) != old and filled(tmp_path, log, LogStore).folds == 0
     log.append([a_row("a-third")])
@@ -257,8 +292,10 @@ DAMAGE = {
     "the pointer is of another list": lambda g: (g.parent / "current").write_text(f"{g.name} {'0' * 64}"),
     "the pointer leads outside": lambda g: (g.parent / "current").write_text(f"../../fine/store/{g.name} {'0' * 64}"),
 }
-IN_DOUBT = {"a file is too many", "a run is a link", "a run is a folder", "the list is cut", "the list is empty",
-            "the list is another", "the list is gone"}  # what is in the folder is not all the store's: it goes beside
+IN_DOUBT = {"a run is cut", "a run is another", "the state is cut", "the state is empty", "the state is a list",
+            "the state is a number", "the state is not text", "a file is too many", "a run is a link",
+            "a run is a folder", "the list is cut", "the list is empty", "the list is another", "the list is gone"}
+# In doubt: something in the folder is not what the store wrote there. It stays, and the next one goes beside it.
 
 
 def link(path):
@@ -389,18 +426,32 @@ def test_a_disk_that_is_full_leaves_the_old_generation(tmp_path, monkeypatch):
     filled(tmp_path, log, LogStore)
     old = generation(tmp_path).name
     log.append([a_row("another")])
-    write = Path.write_bytes
+    open_fd = os.fdopen
 
-    def full(self, data):
-        if self.name == "state.json":
-            raise OSError(28, "No space left on device")
-        return write(self, data)
+    class Full:
+        def __init__(self, held):
+            self.held = held
 
-    monkeypatch.setattr(Path, "write_bytes", full)
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *given):
+            self.held.close()
+
+        def write(self, data):
+            self.held.write(data[:10])
+            if b'"as_of"' in data:  # the state
+                raise OSError(28, "No space left on device")
+            return self.held.write(data[10:])
+
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode, *more: Full(open_fd(fd, mode)) if mode == "wb"
+                        else open_fd(fd, mode, *more))
     store = filled(tmp_path, log, LogStore)
     assert store.folds == 1 and len(store.runs(None)) == 13 and generation(tmp_path).name == old
+    assert not list((tmp_path / "store").glob(".*"))  # what could not be written whole is gone
     monkeypatch.undo()
-    assert len(filled(tmp_path, log, LogStore).runs(None)) == 13 and generation(tmp_path).name != old
+    after = filled(tmp_path, log, LogStore)
+    assert len(after.runs(None)) == 13 and generation(tmp_path).name != old and after.left == []
 
 
 def test_a_log_that_cannot_be_read_is_an_error(tmp_path):

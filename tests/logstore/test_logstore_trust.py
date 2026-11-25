@@ -1,6 +1,7 @@
 """What the store reads back is what it made from the log, or it is made again."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -61,9 +62,15 @@ def test_a_changed_state_is_made_again(listed, change, tmp_path):
         made = json.loads((place / "made.json").read_text())
         made["files"]["state.json"] = sha256((place / "state.json").read_bytes())
         (place / "made.json").write_text(json.dumps(made, separators=(",", ":")))
+    changed = (place / "state.json").read_bytes()
     cold = filled(tmp_path, log, LogStore)
     assert cold.folds == 1 and held(cold) == held(filled(None, log, fakes.FakeStore))
-    assert files_of(generation(tmp_path)) == whole and filled(tmp_path, log, LogStore).folds == 0
+    assert {**files_of(generation(tmp_path)), "made.json": b""} == {**whole, "made.json": b""}
+    assert filled(tmp_path, log, LogStore).folds == 0
+    if listed:
+        assert generation(tmp_path) == place and cold.left == []
+    else:  # it is not what the list says, so it is not the store's to delete
+        assert cold.left == [place.name] and files_of(place) == {"state.json": changed}
 
 
 def test_a_generation_of_another_state_under_the_name_of_this_one_is_made_again(tmp_path):
@@ -135,6 +142,59 @@ def test_a_key_record_of_another_key_is_no_answer(what, tmp_path):
     new_key.write_text(was if what == "the record" else edited)
     again = pipeline.next_answer(application_of(log, tmp_path), "exp-1")
     assert json.dumps(again) == json.dumps(new) and again["as_of"] != old["as_of"]
+
+
+@pytest.mark.parametrize("schema", ["loopmath.next/1", "loopmath.describe/1", "loopmath.pick/1", "loopmath.scores/1",
+                                    "loopmath.of-tomorrow/7", None])
+@pytest.mark.parametrize("on_disk", [True, False])
+def test_every_sealed_answer_is_kept_and_given_back(on_disk, schema, tmp_path):
+    one = answers.seal({"schema": schema, "experiment": "exp-1", "runs": [{"id": "r-1", "quality": None}]})
+    LogStore(tmp_path if on_disk else None).cache("key_0", one)
+    store = LogStore(tmp_path if on_disk else None)
+    store.cache("key_1", one)
+    for at in (store, LogStore(tmp_path)) if on_disk else (store,):
+        assert json.dumps(at.cached("key_1")) == json.dumps(at.answer(one["id"])) == json.dumps(one)
+
+
+@pytest.mark.parametrize("wrong", [
+    {"schema": "loopmath.scores/1", "id": "ans_" + "0" * 24}, {"schema": "loopmath.scores/1"}, {},
+    {"schema": "loopmath.scores/1", "id": None}, {"schema": "loopmath.scores/1", "id": 3}])
+def test_an_answer_that_is_not_sealed_is_not_kept(wrong, tmp_path):
+    for store in (LogStore(tmp_path), LogStore()):
+        store.cache("key_1", wrong)
+        assert store.cached("key_1") is None and store.answer(str(wrong.get("id"))) is None
+    assert not (tmp_path / "store").exists()
+
+
+def test_a_score_report_that_was_changed_on_disk_is_no_answer(tmp_path):
+    store = LogStore(tmp_path)
+    one = answers.seal({"schema": "loopmath.scores/1", "runs": [{"id": "r-1", "quality": 0.5}]})
+    store.cache("key_1", one)
+    path, = (tmp_path / "store" / "answers").glob("id-*.json")
+    path.write_text(path.read_text().replace("0.5", "0.9"))
+    assert store.cached("key_1") is None and store.answer(one["id"]) is None
+
+
+def test_what_is_given_is_what_was_checked(tmp_path, monkeypatch):
+    """Another call keeps the same answer, with its members in another order, while this one is looked up."""
+    store, other = LogStore(tmp_path), LogStore(tmp_path)
+    one = answers.seal({"schema": "loopmath.next/1", "spent": {"runs_usd": 1.0, "judging_usd": 0.5, "unknown": 2}})
+    turned = {**one, "spent": dict(reversed(one["spent"].items()))}
+    assert turned == one and json.dumps(turned) != json.dumps(one)
+    store.cache("key_1", one)
+    read, turns = Path.read_bytes, []
+
+    def meanwhile(self):
+        data = read(self)
+        if self.name.startswith("id-") and not turns:
+            turns.append(self.name)
+            other.cache("key_2", turned)
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", meanwhile)
+    got = store.cached("key_1")
+    assert turns and json.dumps(got) == json.dumps(one)
+    assert json.dumps(store.cached("key_2")) == json.dumps(turned)
 
 
 def test_an_answer_under_the_name_of_another_is_no_answer(tmp_path):

@@ -4,13 +4,15 @@
     <home>/store/current            the name of the generation in use
     <home>/store/gen-<digest>/      one generation: made.json, runs/ and state.json
     <home>/store/answers/           the answers that were given
+    <home>/store/.part-*            a file of a generation while it is written
 
 A generation is of one snapshot of the log and one price table. It is made in a folder of its own, and `current` is
 switched to it when it is complete, so one that was cut short is never used. A store holds in memory all of the
 generation it works on, so it finishes on it when another process makes the next.
 
-The store deletes what it made and nothing else, and nothing through a link (`owned`). A folder in which something else
-is stays with that in it, and `left` names it. The next generation goes beside it, as `gen-<digest>-<number>`.
+The store deletes what it made and nothing else, and nothing through a link (`owned`): of a generation, the files that
+still are what its list says. A folder in which something else is stays with that in it, and `left` names it. The next
+generation goes beside it, as `gen-<digest>-<number>`.
 """
 
 from __future__ import annotations
@@ -25,10 +27,10 @@ from ..contracts.canon import sha256
 from ..contracts.experiment import Experiment
 from ..contracts.fold import Folded
 from ..contracts.lines import Attached, Line, Snapshot
-from ..store.lock import StoreLocked, atomic_write_bytes, store_lock
+from ..store.lock import StoreLocked, store_lock
 from .generation import MADE, NAME, RUNS, captured, checked, list_of, listed, name_of, pack, unpack
 from .kept import Answers
-from .owned import check_file, delete_file, delete_folder, make_folder, replace
+from .owned import check_file, delete_file, delete_folder, make_folder, replace, write_new
 
 CURRENT, LOCK = "current", "lock"
 
@@ -183,10 +185,10 @@ class LogStore:
         place = self._free(name_of(*_state(snapshot, prices)))
         made = list_of(place, files)
         os.mkdir(self.folder / place)
-        atomic_write_bytes(self.folder / place / MADE, made)
+        write_new(self.folder, made, place, MADE)
         os.mkdir(self.folder / place / RUNS)
         for file, data in files.items():
-            (self.folder / place / file).write_bytes(data)
+            write_new(self.folder, data, place, *file.split("/"))
         replace(self.folder / CURRENT, f"{place} {sha256(made)}\n".encode("ascii"))
         for old in self._generations():
             if old != place:
@@ -211,8 +213,8 @@ class LogStore:
         except OSError:
             files = {}
         if files:
-            for file in files:
-                delete_file(self.folder, place, *file.split("/"))
+            for file, sha in files.items():
+                delete_file(self.folder, place, *file.split("/"), holding=sha)
             delete_folder(self.folder, place, RUNS)
             delete_file(self.folder, place, MADE)  # last, so that what is left when this is cut short can be deleted
         delete_folder(self.folder, place)

@@ -1,7 +1,8 @@
 """How the store writes and deletes: its own plain files, in folders that are folders and not links.
 
-A delete is made in a folder that was opened without following a link, and so was every folder on the way to it. What is
-in doubt stays where it is.
+A delete is made in a folder that was opened without following a link, and so was every folder on the way to it. A
+file of a generation is written beside the generations and then moved, so what is at its name is whole. What is in doubt
+stays where it is.
 """
 
 from __future__ import annotations
@@ -10,9 +11,11 @@ import contextlib
 import errno
 import os
 import stat
+import tempfile
 from pathlib import Path
 from typing import Callable, Iterator
 
+from ..contracts.canon import sha256
 from ..store.lock import atomic_write_bytes
 
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -57,13 +60,38 @@ def replace(path: Path, data: bytes) -> None:
     atomic_write_bytes(path, data)
 
 
-def delete_file(top: Path, *names: str) -> None:
-    """Delete a plain file below a folder, unless that folder or one on the way is a link."""
+def write_new(top: Path, data: bytes, *names: str) -> None:
+    """Write a file below a folder, where there is none. Until it is whole it has a name of its own in that folder. A
+    process that is killed leaves it there."""
+    fd, part = tempfile.mkstemp(prefix=".part-", dir=top)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        os.rename(part, top.joinpath(*names))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(part)
+        raise
+
+
+def delete_file(top: Path, *names: str, holding: str | None = None) -> None:
+    """Delete a plain file below a folder, unless that folder or one on the way is a link. With `holding`, only one
+    whose bytes have that sha256."""
     with _opened(top, names[:-1]) as folder:
         if folder is not None:
             with contextlib.suppress(FileNotFoundError):
-                if stat.S_ISREG(os.stat(names[-1], dir_fd=folder, follow_symlinks=False).st_mode):
+                plain = stat.S_ISREG(os.stat(names[-1], dir_fd=folder, follow_symlinks=False).st_mode)
+                if plain and (holding is None or _sha256(folder, names[-1]) == holding):
                     os.unlink(names[-1], dir_fd=folder)
+
+
+def _sha256(folder: int, name: str) -> str | None:
+    """The sha256 of a file in an opened folder. None for one that cannot be read, and for a link."""
+    try:
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder), "rb") as file:
+            return sha256(file.read())
+    except OSError:
+        return None
 
 
 def delete_folder(top: Path, *names: str) -> None:
