@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -37,6 +39,10 @@ DESIGN_VERSION = 4
 # 5: a fit with a model opt-in set, its options in the meta block `model_options` (config key to value). 0.3.1
 # refuses it, rather than predict without its nodes; this loopmath reads 4, and 5 with the options it knows.
 OPT_IN_DESIGN_VERSION = 5
+# 6: a fit with candidates among its nodes (`candidate_nodes`, `option_terms`), whatever its options. 0.4.6 and older
+# refuse it, rather than predict without them. A fit with none has the nodes of 4 or 5, and is written as such.
+CANDIDATE_DESIGN_VERSION = 6
+CANDIDATE_LEVELS = ("candidate", "cpart")
 # The model options this loopmath's `fit` writes, each with the values it writes there (unset or `eb` writes
 # version 4, with no options). A version 5 fit with any other key or value was made by a loopmath with an option
 # this one has no nodes for: it is refused, as 0.3.1 refuses version 5, rather than read without them.
@@ -79,8 +85,10 @@ def other_design(meta: dict) -> str | None:
     and `doctor` call it without the engine."""
     version = meta.get("design_version", 1)
     options = meta.get("model_options")
-    if version == OPT_IN_DESIGN_VERSION and isinstance(options, dict):
-        return _unknown_options(meta.get("fit"), options)
+    if version == CANDIDATE_DESIGN_VERSION and options is None:
+        return None
+    if version in (OPT_IN_DESIGN_VERSION, CANDIDATE_DESIGN_VERSION) and isinstance(options, dict):
+        return _unknown_options(meta.get("fit"), options, version)
     if version == DESIGN_VERSION:
         return None
     by = "an older" if isinstance(version, int) and version < DESIGN_VERSION else "another"
@@ -88,11 +96,11 @@ def other_design(meta: dict) -> str | None:
             f"loopmath reads version {DESIGN_VERSION}; run `loopmath fit` for a new fit")
 
 
-def _unknown_options(fit_id: Any, options: dict) -> str | None:
-    """Why a version 5 fit cannot be read (`other_design`): an empty `model_options` (`fit` writes version 5 only
+def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VERSION) -> str | None:
+    """Why a fit of version 5 or 6 cannot be read (`other_design`): an empty `model_options` (`fit` writes one only
     with an option set), the keys in it that are not in MODEL_OPTIONS, all by name, or else the first value not
     listed there. None when it has options and every one is known."""
-    head = f"fit {fit_id or '?'} is from design version {OPT_IN_DESIGN_VERSION} (made by another loopmath)"
+    head = f"fit {fit_id or '?'} is from design version {version} (made by another loopmath)"
     if not options:
         return f"{head} with no model options, which this loopmath does not write; run `loopmath fit` for a new fit"
     keys = sorted(str(k) for k in options if k not in MODEL_OPTIONS)
@@ -212,6 +220,46 @@ def factor_terms(harness: str, factors: tuple[str, ...], weight: float = 1.0) ->
     return tuple((factor_node(h, f), f"harness:{h}", weight) for f in factors)
 
 
+def _plain(value: Any) -> Any:
+    """A JSON value with one spelling per number: 1.0 is 1."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    return [_plain(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
+def part_node(part: str, value: Any) -> str:
+    """The node of a customer part at a value: `cpart:<part>=<value as JSON>`, with `%` and `=` in the part written
+    `%25` and `%3D`, so the first `=` ends the part and two (part, value) pairs never share a node."""
+    text = json.dumps(_plain(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return f"cpart:{str(part).replace('%', '%25').replace('=', '%3D')}={text}"
+
+
+def candidate_nodes(key: str, parts: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """The nodes of a candidate: one per customer part and none for its name, so that two names with the same parts are
+    one candidate. A candidate with no parts has one node, of its name: `candidate:<key>`."""
+    return tuple(sorted(part_node(p, v) for p, v in parts.items())) if parts else (f"candidate:{key}",)
+
+
+def is_candidate(node: str) -> bool:
+    """Whether a node is of a candidate, its name or a part, or of a setting's option."""
+    return node.split(":", 1)[0] in CANDIDATE_LEVELS
+
+
+def candidate_terms(nodes: tuple[str, ...], weight: float = 1.0) -> tuple[Term, ...]:
+    """A candidate's nodes in a row (`candidate_nodes`). Empty without any, so a run of no candidate keeps its rows."""
+    return tuple((n, None, weight) for n in nodes)
+
+
+def option_terms(setting: Setting, held: tuple[str, ...], weight: float = 1.0) -> tuple[Term, ...]:
+    """A setting's options as customer parts (`part_node`), beside the harness, model and effort that name it. A part that
+    the run's candidate holds (`held`) counts there and not here too. Empty without options."""
+    parts = {n.partition("=")[0] for n in held}
+    nodes = sorted({part_node(k, v) for k, v in (setting.options or {}).items()})
+    return candidate_terms(tuple(n for n in nodes if n.partition("=")[0] not in parts), weight)
+
+
 @lru_cache(maxsize=65536)
 def role_terms(role: str, model: str, weight: float = 1.0) -> tuple[Term, ...]:
     fam = model_path(model)[1]
@@ -272,6 +320,7 @@ class Structure:
     copies: dict[str, int] = field(default_factory=dict)  # piece -> copies in its group (`copy_groups`)
     factors: tuple[str, ...] = ()  # the run's harness factors, sorted (`spec/harness.md`); () without a record
     flow: str = ""  # the run's flow id (`run.flow.id`), for the step terms (SPEC 3.10); empty outside a flow
+    candidate: tuple[str, ...] = ()  # the nodes of the run's candidate (`candidate_nodes`); () outside an experiment
 
 
 def topological_pieces(workflow: Workflow) -> list[str]:
@@ -355,9 +404,11 @@ def default_gate_rule(role: str) -> str:
     return {"reviewer": "review_approve", "tester": "tests_pass", "referee": "referee_pick"}.get(role, "gate")
 
 
-def structure(config: Configuration, factors: Iterable[str] = (), flow: str | None = None) -> Structure:
-    """The configuration's structure; `factors` are the harness factors every piece runs with (sorted, unique), and
-    `flow` the run's flow id (`ParsedRun.flow`; None outside a flow)."""
+def structure(config: Configuration, factors: Iterable[str] = (), flow: str | None = None,
+              candidate: Iterable[str] = ()) -> Structure:
+    """The configuration's structure; `factors` are the harness factors every piece runs with (sorted, unique), `flow`
+    the run's flow id (`ParsedRun.flow`; None outside a flow), and `candidate` the nodes of the run's candidate
+    (`candidate_nodes`; none outside an experiment)."""
     wf = config.workflow
     order = topological_pieces(wf)
     roles = {p.id: canonical_role(p.role) for p in wf.pieces}
@@ -404,7 +455,7 @@ def structure(config: Configuration, factors: Iterable[str] = (), flow: str | No
             gate_loop[i] = len(loops) - 1
     return Structure(wf.id, order, roles, settings, widths, gates, loops, k_max, piece_loop, gate_loop,
                      shape_key(wf.id, roles.values()), copy_groups(order, roles, reach), tuple(sorted(set(factors))),
-                     flow or "")
+                     flow or "", tuple(sorted(set(candidate))))
 
 
 # ---------------------------------------------------------------- rows
@@ -429,7 +480,8 @@ def cost_rest(st: Structure, piece: str, k: int, setting: Setting | None = None,
     """Cost and tokens rows without the task part: setting, role (and in a flow run its step term, `step_terms`),
     topology, position, round, control, and with a `source` the position x source node
     `psrc:<shape>#<pos>|<source>` and the family x source node `fsrc:<family>|<source>` (spec 04 section 1); the
-    structure's harness factors under the piece's harness, at 1 (`factor_terms`). `effort` is the value of the
+    structure's harness factors under the piece's harness, at 1 (`factor_terms`); the run's candidate and the setting's
+    options, at 1 (`candidate_terms`, `option_terms`). `effort` is the value of the
     terms a timebox caps, the effort and shape (topology, position) terms (`effort_weight`: below 1 under a
     timebox); the role, step, psrc and fsrc terms stay at 1. `prices` is a fit's price offsets (`FitState.price_offsets`, spec 04 section 2): the
     model's `price:offset` term goes last. The cost head has that node and the tokens head does not, so a
@@ -446,6 +498,8 @@ def cost_rest(st: Structure, piece: str, k: int, setting: Setting | None = None,
     terms = st_terms + role_terms(role, m) + step_terms(st.flow, piece, role, m) + shape_terms
     if st.factors:
         terms += factor_terms(h, st.factors)
+    if st.candidate or s.options:
+        terms += candidate_terms(st.candidate) + option_terms(s, st.candidate)
     if source is not None:
         fam = model_path(m)[1]
         terms += ((f"psrc:{position}|{source}", f"position:{position}", 1.0),
@@ -505,17 +559,21 @@ def seat_weights(st: Structure, seats: str = SEAT_RULE) -> dict[str, float]:
 def run_rest(st: Structure, seats: str = SEAT_RULE) -> tuple[Term, ...]:
     """Success and score rows without the task part: topology, control, and per piece its model chain,
     effort and harness at its seat weight (`seat_weights` under the rule `seats`: by role from 0.4.2, 1/n
-    under `average`) with its harness factors at that weight, plus its role and role x family
-    (weight 1/g, g the copies in its group, so parallel copies carry the role effect once, as one wide piece
-    does), and in a flow run its step term at the role x family weight (`step_terms`)."""
+    under `average`) with its harness factors and its setting's options (`option_terms`) at that weight, plus its
+    role and role x family (weight 1/g, g the copies in its group, so parallel copies carry the role effect once, as
+    one wide piece does), and in a flow run its step term at the role x family weight (`step_terms`). The run's
+    candidate enters once, at 1 (`candidate_terms`)."""
     terms: list[Term] = [(f"topology:{st.shape or st.workflow_id}", None, 1.0)]
     terms += _control_terms(st.k_max, max(st.widths.values() or [1]))
+    terms += candidate_terms(st.candidate)
     weight = seat_weights(st, seats)
     for piece in st.pieces:
         h, m, e = _s(st.settings[piece])
         terms += setting_terms(h, m, e, weight[piece])
         if st.factors:
             terms += factor_terms(h, st.factors, weight[piece])
+        if st.settings[piece].options:
+            terms += option_terms(st.settings[piece], st.candidate, weight[piece])
         g = 1.0 / (st.copies.get(piece) or 1)
         terms += role_terms(st.roles[piece], m, g) + step_terms(st.flow, piece, st.roles[piece], m, g)
     return tuple(terms)
@@ -569,6 +627,43 @@ def rows_for_config(task: Task, config: Configuration, source: str = "user",
 
 # ---------------------------------------------------------------- reading run documents
 
+# The harness record of a run document (`spec/harness.md` sections 1 and 2). The reader is that of the package that
+# writes one, carried here so that the belief reads it from the document alone.
+HARNESS_EXT, HARNESS_BARE = "dev.loopmath.harness", "harness"  # the bare key is read too, and never written
+_FACTOR_KIND = re.compile(r"[A-Za-z0-9-]+")
+
+
+def _factor(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = unicodedata.normalize("NFC", value).strip()
+    if not text or "\n" in text or "\r" in text:
+        return None
+    kind, sep, name = text.partition(":")
+    name = name.strip()
+    if sep and name and _FACTOR_KIND.fullmatch(kind):
+        return f"{kind.lower()}:{name}"
+    return f"other:{text}"
+
+
+def harness_factors(record: Any) -> tuple[str, ...]:
+    """The record's factors: cleaned, sorted and unique. A string without a kind is `other:<string>`; a value that is
+    not a non-empty one-line string is dropped. Any kind and any schema version is read."""
+    if not isinstance(record, dict) or not isinstance(record.get("factors"), list):
+        return ()
+    return tuple(sorted({f for f in map(_factor, record["factors"]) if f is not None}))
+
+
+def harness_record(doc: Any) -> dict | None:
+    """The harness record on an OCP run document, with its factors cleaned; None when there is none."""
+    run = doc.get("run") if isinstance(doc, dict) else None
+    ext = run.get("ext") if isinstance(run, dict) else None
+    for key in (HARNESS_EXT, HARNESS_BARE) if isinstance(ext, dict) else ():
+        if isinstance(ext.get(key), dict):
+            return {**ext[key], "factors": list(harness_factors(ext[key]))}
+    return None
+
+
 @dataclass
 class AttemptObs:
     piece: str
@@ -594,14 +689,12 @@ class ParsedRun:
     rule: AcceptanceRule
     dropped: dict[str, int] = field(default_factory=dict)
     checks: dict[str, int] = field(default_factory=dict)  # check name -> attempts that ran no model
-    harness: dict | None = None  # the run's harness record (`harness.run_record`), None without one
+    harness: dict | None = None  # the run's harness record (`harness_record`), None without one
     flow: str | None = None  # the run's flow id (`run.flow.id`), None without `run.flow`
 
     @property
     def factors(self) -> tuple[str, ...]:
-        from ..harness import factors
-
-        return factors(self.harness)
+        return harness_factors(self.harness)
 
 
 class Unusable(ValueError):
@@ -682,7 +775,12 @@ def _setting_from(d: Any) -> Setting:
     d = d or {}
     return Setting(harness=str(d.get("harness") or "unknown"), model=canonical_model_id(_model_str(d.get("model"))),
                    effort=str(d.get("effort") or "default"), context_policy=str(d.get("context_policy") or "fresh"),
-                   options={str(k): str(v) for k, v in (d.get("options") or {}).items()})
+                   options=_options(d.get("options"), {}))
+
+
+def _options(given: Any, base: Mapping[str, str]) -> dict[str, str]:
+    """The options of a setting, or `base` where it states none."""
+    return {str(k): str(v) for k, v in given.items()} if given else dict(base)
 
 
 def _catalog_workflow(ref: str) -> Workflow | None:
@@ -932,9 +1030,7 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
     config = config_from_doc(cfg)
     task = task_from_doc(doc, origin)
     source = task.source
-    from ..harness import factors as harness_factors, run_record
-
-    harness = run_record(doc)
+    harness = harness_record(doc)
     st = structure(config, harness_factors(harness))
     dropped: dict[str, int] = {}
     checks: dict[str, int] = {}
@@ -973,6 +1069,7 @@ def parse_run(doc: dict, *, now: datetime | None = None, rule: AcceptanceRule | 
             harness=str(override.get("harness") or a.get("harness") or base.harness),
             model=canonical_model_id(_model_str(model)) if model else base.model,
             effort=str(override.get("effort") or a.get("effort") or base.effort),
+            options=_options(override.get("options"), base.options),
         )
         cost = a.get("cost") or {}
         weight = _cost_weight(cost) if cost else 0.0

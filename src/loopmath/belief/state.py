@@ -49,7 +49,7 @@ import math
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, NamedTuple, Sequence
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 from numpy.polynomial.hermite_e import hermegauss
@@ -426,13 +426,13 @@ class FitState:
     """The belief state of one fit (types.BeliefState)."""
 
     def __init__(self, path: Path, *, meta: dict | None = None, heads: dict[str, HeadState] | None = None,
-                 design: dict | None = None):
+                 design: dict | None = None, arrays: Mapping[str, np.ndarray] | None = None):
         self.path = Path(path)
         self.meta = meta if meta is not None else json.loads((self.path / "meta.json").read_text(encoding="utf-8"))
         self.fit_id: str = self.meta.get("fit") or self.path.name
         self.created_at: str = self.meta.get("created_at", "")
         self._design = design
-        self._npz = None
+        self._npz: Mapping[str, np.ndarray] | None = arrays  # None: `state.npz` in the folder, when it is asked for
         self._cache: dict = {}
         # spec 04 section 3: every draw is seeded from the fit's input hash, so identical fits give identical
         # output; fits before 0.2.1 have no `seed_key` and keep their fit id
@@ -476,7 +476,7 @@ class FitState:
         def load(part: str) -> np.ndarray | None:
             npz = self._file()
             name = f"{key}__{part}"
-            return npz[name] if name in npz.files else None
+            return npz[name] if name in npz else None
 
         return load
 

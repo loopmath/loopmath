@@ -28,7 +28,8 @@ CONSTANT = "fixed:cost_anchor"
 PREFIXES = ("clevel:", "ctransfer:", "csetting:", "cstep:")
 GROUPS = ("level", "transfer", "setting", "steps")
 EFFORT = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2}
-STRUCTURAL = {"model", "effort", "harness", "role", "step", "topology", "position", "round", "control", "hfactor"}
+STRUCTURAL = {"model", "effort", "harness", "role", "step", "topology", "position", "round", "control", "hfactor",
+              "candidate", "cpart"}  # with a candidate's nodes, so that each candidate has a cost cell of its own
 
 
 @lru_cache(maxsize=65536)
