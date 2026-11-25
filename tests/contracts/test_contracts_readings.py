@@ -106,7 +106,8 @@ def test_the_direction_comes_from_the_row_then_from_the_experiment():
 def test_a_reading_that_is_used():
     used, skipped = rd.select([reading(sd=0.4)], linear())
     assert not skipped and used == [{"run": "r-1", "judge": "j1", "by": "model", "name": "quality", "value": 0.5,
-                                     "sd": 0.1, "at": testing.AT, "ids": ["s-1"], "criteria": {}, "partial": False}]
+                                     "sd": 0.1, "at": testing.AT, "ids": ["s-1"], "criteria": {}, "partial": False,
+                                     "rubric": None, "call": None}]
 
 
 @pytest.mark.parametrize("more, says", [
@@ -138,14 +139,31 @@ def _app():
     return app
 
 
-def test_the_newest_of_a_judge_and_the_rest_listed():
-    given = [reading("s-1", at="2026-11-02T00:00:00+00:00", value=1), reading("s-2", call="2", value=2,
-             at="2026-11-02T03:00:00+02:00"), reading("s-3", call="3", value=5, at="2026-11-01T23:00:00+00:00")]
+@pytest.mark.parametrize("call", [None, "2"])
+def test_the_newest_of_a_call_and_the_rest_listed(call):
+    more = {"call": call} if call else {}
+    given = [reading("s-1", at="2026-11-02T00:00:00+00:00", value=1, **more), reading("s-2", value=2,
+             at="2026-11-02T03:00:00+02:00", **more), reading("s-3", value=5, at="2026-11-01T23:00:00+00:00", **more)]
     for _ in range(6):
         random.Random(_).shuffle(given)
         used, skipped = rd.select(given, linear())
-        assert [u["ids"] for u in used] == [["s-2"]]
+        assert [(u["ids"], u["call"]) for u in used] == [(["s-2"], call)]
         assert [(s["id"], s["why"]) for s in skipped] == [("s-1", rd.REPEAT), ("s-3", rd.REPEAT)]
+
+
+def test_each_call_and_each_version_of_the_rubric_is_an_item_of_its_own():
+    """Stage 3: what a judge said of a run in each call reaches the scorer, with the version of the rubric it read
+    under. The scorer averages the calls, and takes two versions for two judges."""
+    late = "2026-11-02T05:00:00+00:00"
+    given = [reading("s-1", value=1), reading("s-2", call="2", value=2), reading("s-3", call="2", value=5, at=late),
+             reading("s-4", call="2", rubric="r@2", value=3), reading("s-5", rubric="r@2", value=4),
+             reading("s-6", call="3", value=1, replaces="s-1", at=late)]
+    for _ in range(6):
+        random.Random(_).shuffle(given)
+        used, skipped = rd.select(given, linear())
+        assert [(u["ids"], u["rubric"], u["call"], u["value"]) for u in used] == [
+            (["s-3"], None, "2", 1.0), (["s-6"], None, "3", 0.0), (["s-5"], "r@2", None, 0.75), (["s-4"], "r@2", "2", 0.5)]
+        assert [(s["id"], s["why"]) for s in skipped] == [("s-1", rd.REPLACED), ("s-2", rd.REPEAT)]
 
 
 def test_a_correction_is_used_in_place_of_what_it_replaces():
