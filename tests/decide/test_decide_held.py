@@ -179,6 +179,24 @@ def test_with_no_base_the_verdict_is_read_where_both_have_a_score(scored):
                                 f"{max('c', other)} ran"
 
 
+def test_with_no_base_the_pair_is_the_one_that_was_taken_also_when_its_runs_are_here():
+    """A runner records a run with its id, and the marks that a person writes. The take still says which two ran."""
+    one = loop(four(base=False))
+    answer = to_the_last_runs(one)
+    assert len(answer["runs"]) == 48
+    line = answers.take_line(answer, by="ana", at=testing.AT, now=answer["as_of"], writer="w")
+    one.put(line)
+    one.make([{**run, "chosen": {"by": "plan", "p": None, "predicted": None}} for run in line["runs"]])
+    pair = {r["arm"] for r in line["runs"]}
+    stop, seen = one.ask()["stop"], one.look()
+    sure = goals.sure(seen.engine, seen.experiment, "c", tasks=list(HELD))
+    assert (stop["verdict"], stop["candidate"]) == ("best", "c") and stop["sure"] == sure >= stop["line"]
+    assert stop["claim"].endswith(f", where {min(pair)} and {max(pair)} ran") and len(pair) == 2
+    one.act("overrule", None, target=line["id"])  # then nothing says it
+    answer = one.ask()
+    assert answer["action"] == "run" or answer["stop"]["verdict"] != "best"
+
+
 def test_with_no_base_a_score_of_its_own_is_no_last_run():
     """Somebody ran c on the held back tasks before it was asked for. The one that it must run beside runs there first."""
     asked = to_the_last_runs(loop(four(base=False)))["runs"]

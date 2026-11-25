@@ -101,14 +101,15 @@ class Seen:
 
     @cached_property
     def handed(self) -> list[tuple[st.Key, Mapping[str, Any]]]:
-        """The keys that were handed out and how each was chosen, from the rows and from the takes in force."""
+        """The keys that were handed out and how each was chosen, from the rows and from the takes in force, also when
+        their runs are here: a row may not say all that the take does."""
         out = [(run.key, run.chosen) for ident, run in sorted(self.state.runs.items())
                if run.chosen and st.NOT_ASKED not in self.state.counted[ident].counts]
         gone, held = overruled(self.state.decisions), self.state.takes.runs
         for line in self.state.decisions:
             if line["did"] == "take" and line["id"] not in gone:
                 out += [((r["arm"], r["task_id"], r["pair"]), r["chosen"]) for r in line["runs"]
-                        if r["id"] in held and r["id"] not in self.state.runs and isinstance(r.get("chosen"), dict)]
+                        if r["id"] in held and isinstance(r.get("chosen"), dict)]
         return out
 
     @cached_property
