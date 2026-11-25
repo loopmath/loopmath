@@ -1,0 +1,245 @@
+"""From a row to an OCP document: one way, and the same bytes every time."""
+
+import builtins
+import copy
+import json
+import sys
+import time
+
+import pytest
+
+from loopmath.contracts import builders, cost, ext, fakes, fold, lines, prices, project, testing
+from loopmath.contracts import experiment as experiments
+from loopmath.contracts import readings as rd
+from loopmath.contracts.canon import canonical
+from loopmath.contracts.testing import a_row, a_score, an_experiment
+from loopmath.harness_runs import rows, to_ocp
+from loopmath.ocp import conformance
+
+TABLE = testing.table()
+EXP = an_experiment()
+
+
+def made(row, scores=(), experiment=EXP, table=TABLE, **more):
+    found = experiment if row.get("experiment") else None
+    return project.project_run(row, found, rd.of_run(row, found, scores), table, **more)
+
+
+def good(doc):
+    assert [f for f in conformance.validate_doc(doc) if f.level == "error"] == []
+    assert ext.check_ext(doc) == []
+    return doc
+
+
+def ours(**more):
+    return a_row(**{"experiment": "exp-1", "arm": "new", "pair": "t1#1", **more})
+
+
+def test_the_same_row_a_second_apart():
+    plain = {"schema": rows.SCHEMA, "task_id": "t1", "outcome": {"score": 0.5}}
+    given = (plain, {**plain, "experiment": "exp-1", "arm": "new"}, ours(), ours(ended_at=testing.AT))
+    before = [canonical(made(row)) for row in given]
+    time.sleep(1.05)
+    assert [canonical(made(row)) for row in given] == before
+
+
+def test_a_row_with_no_time_gets_the_time_of_its_experiment():
+    doc = made({"schema": rows.SCHEMA, "task_id": "t1", "experiment": "exp-1", "arm": "new", "outcome": {"score": 0.5}})
+    assert {s["observed_at"] for s in doc["run"]["signals"]} == {EXP.at}
+    doc = made({"schema": rows.SCHEMA, "task_id": "t1", "outcome": {"score": 0.5}})
+    assert {s["observed_at"] for s in doc["run"]["signals"]} == {"1970-01-01T00:00:00+00:00"}
+
+
+def test_a_row_of_an_experiment():
+    row = ours(outcome={"score": 0.4, "judge": "j1"}, ended_at=testing.AT,
+               chosen={"by": "plan", "p": None, "predicted": 0.6})
+    score = {k: v for k, v in a_score("s-1", "r-1", sd=0.1, judge="ana", by="person").items()}
+    doc = good(made(row, [score], asked={"used": True, "counts": ["own"]}))
+    run = doc["run"]
+    assert doc["ocp"] == "0.4" and run["flow"] == {"id": "exp-1", "version": 1, "digest": EXP.digest, "arm": "new"}
+    assert run["acceptance_rule"] == EXP.acceptance_rule and run["labels"]["arm"] == "new"
+    assert [s["id"] for s in run["signals"]] == ["r-1#outcome/j1/quality", "s-1"]
+    assert run["ext"]["dev.loopmath.log"] == {"run": "r-1", "lines": ["r-1", "s-1"], "at": testing.AT, "status": "done",
+                                              "experiment": "exp-1", "arm": "new", "task": "t1", "pair": "t1#1"}
+    assert run["ext"]["dev.loopmath.chosen"] == row["chosen"]
+    assert run["ext"]["dev.loopmath.asked"] == {"used": True, "counts": ["own"]}
+    assert run["id"] != "r-1" and row["outcome"], "the row is not changed, and the document has an id of its own"
+
+
+def test_its_flow_and_its_runs_agree():
+    doc = made(ours(outcome={"score": 0.4}))
+    flow = experiments.from_input(testing.an_input())
+    assert [f for of in conformance.validate_many([flow, doc]) for f in of if f.level == "error"] == []
+    assert doc["run"]["flow"]["digest"] == flow["flow"]["digest"]
+
+
+def test_a_row_of_no_experiment_is_what_it_was():
+    row = a_row("r-1", outcome={"accepted": True, "by": "tests"}, ended_at=testing.AT, model="gpt-5.4",
+                cost={"tokens": {"input": 1000, "output": 200}}, harness_config={"a": 1})
+    doc, old = good(made(row)), to_ocp(row, observed_default=testing.AT, prices=TABLE)
+    for member in ("ocp", "producer", "task", "attempts"):
+        assert doc.get(member) == old.get(member)
+    rest = {k: v for k, v in doc["run"].items() if k != "ext"}
+    assert rest == {k: v for k, v in old["run"].items() if k != "ext"}
+    for key, value in old["run"].get("ext", {}).items():
+        assert doc["run"]["ext"][key] == value
+
+
+def test_a_member_of_the_row_that_the_log_added_is_not_in_the_document():
+    doc = made(ours(chosen={"by": "plan"}, replaces="r-0"))
+    held = json.dumps({k: v for k, v in doc["run"].items() if k != "ext"})
+    assert "replaces" not in held and '"chosen"' not in held
+    assert doc["run"]["ext"]["dev.loopmath.log"]["replaces"] == "r-0"
+
+
+def test_a_harness_given_as_text():
+    row = ours(harness="/no/such/folder", outcome={"score": 0.4})
+    doc = good(made(row))
+    assert doc["run"]["ext"]["dev.loopmath.log"]["harness"] == "/no/such/folder"
+    assert canonical({**doc, "run": {**doc["run"], "ext": {}}}) == \
+        canonical({**(other := made({k: v for k, v in row.items() if k != "harness"})),
+                   "run": {**other["run"], "ext": {}}})
+
+
+@pytest.mark.parametrize("more", [{}, {"harness": "/no/such/folder"}, {"outcome": {"score": 0.4}},
+                                  {"experiment": None, "arm": None, "pair": None, "outcome": {"accepted": True}}])
+def test_a_row_projects_with_the_harness_package_blocked(more, monkeypatch):
+    for name in [n for n in sys.modules if n == "loopmath.harness" or n.startswith("loopmath.harness.")]:
+        monkeypatch.delitem(sys.modules, name)
+    real = builtins.__import__
+
+    def blocked(name, globals=None, locals=None, fromlist=(), level=0):
+        package = (globals or {}).get("__package__") or ""
+        whole = ".".join([*package.split(".")[:len(package.split(".")) - level + 1], *([name] if name else [])]) \
+            if level else name
+        parts = [whole, *(f"{whole}.{f}" for f in fromlist or ())]
+        if any(p == "loopmath.harness" or p.startswith("loopmath.harness.") for p in parts):
+            raise ImportError(f"blocked: {whole}")
+        return real(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    with pytest.raises(ImportError):
+        import loopmath.harness  # noqa: F401
+    made({k: v for k, v in ours(**more).items() if v is not None})
+
+
+# Dollars.
+
+
+@pytest.mark.parametrize("usd", [0.0000004, 0, 0.1 + 0.2, 12, 1e-12, 123456.789012345])
+def test_paid_dollars_are_read_back_exactly(usd):
+    assert cost.run_usd(made(ours(cost={"usd": usd}))) == (usd, "paid")
+
+
+@pytest.mark.parametrize("held", [None, {}, {"usd": None}, {"usd": None, "complete": False},
+                                  {"tokens": {"input": 10}, "complete": False}])
+def test_unknown_dollars_are_null(held):
+    doc = made(ours(cost=held) if held is not None else {k: v for k, v in ours().items() if k != "cost"})
+    assert cost.run_usd(doc) == (None, None)
+    assert doc["run"]["ext"]["dev.loopmath.cost"] == {"usd": None, "source": None, "prices": None}
+
+
+def test_a_run_with_no_tokens_and_no_dollars_is_free_only_when_it_says_so():
+    assert cost.run_usd(made(ours(cost={"usd": 0}))) == (0, "paid")
+
+
+def test_worked_out_dollars_name_their_table_and_change_with_it(tmp_path):
+    other = prices.load(testing.dearer(tmp_path))
+    row = ours(model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}})
+    (usd, source), (more, _) = cost.run_usd(made(row)), cost.run_usd(made(row, table=other))
+    assert source == "worked_out" and more == pytest.approx(3 * usd)
+    assert made(row)["run"]["ext"]["dev.loopmath.cost"]["prices"] == prices.digest(TABLE) != prices.digest(other)
+    paid = ours(model="gpt-5.4", cost={"usd": 0.25, "tokens": {"input": 1000, "output": 200}})
+    assert cost.run_usd(made(paid)) == cost.run_usd(made(paid, table=other)) == (0.25, "paid")
+
+
+def test_stages_are_summed_only_when_each_has_dollars():
+    stages = [{"role": "a", "cost": {"usd": 0.1}}, {"role": "b", "cost": {"usd": 0.2}}]
+    row = {k: v for k, v in ours(stages=stages).items() if k != "cost"}
+    assert cost.run_usd(made(row))[0] == pytest.approx(0.3)
+    stages[1] = {"role": "b", "cost": {"usd": None}}
+    assert cost.run_usd(made({**row, "stages": stages})) == (None, None)
+
+
+# An attached document.
+
+
+def attached(ident="run_a"):
+    doc = copy.deepcopy(made(ours(id=ident, outcome={"score": 0.4})))
+    doc["run"]["id"] = ident
+    return doc
+
+
+def test_a_line_with_a_document():
+    doc = attached()
+    row = ours(id="run_a", document={"sha256": "a" * 64}, cost={"usd": 0.0000004})
+    got = good(made(row, [a_score("s-1", "run_a")], document=doc))
+    assert got["run"]["id"] == "run_a" and cost.run_usd(got) == (0.0000004, "paid")
+    assert "s-1" in [s["id"] for s in got["run"]["signals"]] and doc == attached(), "what was given is not changed"
+
+
+@pytest.mark.parametrize("change, says", [
+    (lambda d: d["run"].update(id="run_b"), "another id"), (lambda d: d.pop("run"), "document|id"),
+    (lambda d: d.update(ocp="9.9"), "document"),
+])
+def test_a_document_that_does_not_fit(change, says):
+    doc = attached()
+    change(doc)
+    with pytest.raises(ValueError, match=says):
+        made(ours(id="run_a", document={"sha256": "a" * 64}), document=doc)
+    with pytest.raises(ValueError, match="is not there"):
+        made(ours(id="run_a", document={"sha256": "a" * 64}))
+
+
+def test_a_run_that_cannot_be_a_document_is_named_and_the_rest_goes_on(monkeypatch):
+    def refuses(row, **more):
+        if row.get("id") == "r-2":
+            raise ValueError("no such harness")
+        return to_ocp(row, **more)
+
+    monkeypatch.setattr(project, "to_ocp", refuses)
+    log = fakes.FakeLog()
+    assert log.append([a_row("r-1"), a_row("r-2"), a_row("r-3")]).ok
+    found = fold.fold(log.snapshot(), log.attached, TABLE)
+    assert list(found.documents) == ["r-1", "r-3"]
+    assert [(w["code"], w["run"]) for w in found.report] == [("not_projected", "r-2")]
+
+
+# Every document of a drawn log.
+
+
+def test_every_document_of_a_drawn_log_passes_both_checks():
+    for more in ({}, {"form": "outcome"}, {"form": "accepted", "goal": {"kind": "cost_per_accepted", "accept_at": 1}},
+                 {"range": (1, 5), "better": "lower"}):
+        truth = testing.a_truth(late=0.3, failed=0.1, no_usd=0.2)
+        docs = builders.to_documents(builders.build_log(truth, builders.Plan(blocks=2, **more), 3))
+        assert len(docs) > 8
+        for doc in docs:
+            good(doc)
+
+
+def test_a_misspelled_key_is_named():
+    doc = made(ours())
+    doc["run"]["ext"]["dev.loopmath.chosn"] = {}
+    found = ext.check_ext(doc)
+    assert [w["code"] for w in found] == ["unknown_ext_key"] and "dev.loopmath.chosen" in found[0]["text"]
+    doc = made(ours())
+    doc["run"]["ext"]["dev.loopmath.cost"] = {"usd": "1"}
+    assert {w["code"] for w in ext.check_ext(doc)} == {"bad_ext_value"}
+    doc["run"]["ext"] = {"com.example.x": 1, "dev.loopmath.adapter.x": 1}
+    assert ext.check_ext(doc) == []
+
+
+def test_a_key_in_the_wrong_place_is_named():
+    doc = made(ours())
+    doc["ext"] = {"dev.loopmath.chosen": {"by": "plan"}}
+    assert ext.check_ext(doc), "the key belongs on the run"
+
+
+def test_the_id_of_the_line_finds_the_run_though_the_document_has_another():
+    log, store = fakes.FakeLog(), fakes.FakeStore()
+    log.append([a_row("r-1"), a_score("s-1", "r-1")])
+    store.refresh(log, TABLE)
+    doc = store.run("r-1")
+    assert doc["run"]["id"] != "r-1" and doc["run"]["ext"]["dev.loopmath.log"]["lines"] == ["r-1", "s-1"]
+    assert lines.line_id(a_row("r-1")) == "r-1"
