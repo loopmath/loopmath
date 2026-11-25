@@ -13,12 +13,13 @@ from study_shell import SMALL, Shell, change_rows, quick_fit, rows_of, simulated
 
 from loopmath import cmd
 from loopmath.app import build
-from loopmath.contracts import builders, testing
+from loopmath.contracts import builders, pipeline, testing
 from loopmath.eval import contracts as C
 from loopmath.eval import engine_pymc
 from loopmath.eval import fit as eval_fit
 from loopmath.eval import labels, value
-from loopmath.score import NOISE_UNKNOWN, tools
+from loopmath.output import EXIT_LOCKED
+from loopmath.score import NOISE_UNKNOWN, sheet, tools
 
 WORDS = re.compile(r"\b(adopt\w*|reject\w*|verdict\w*|undecided\w*|approv\w*|promot\w*|ship|ships|shipped|winner\w*|"
                    r"recommend\w*|keep|keeps|kept)\b", re.I)
@@ -486,6 +487,54 @@ def test_an_answer_without_an_assignment_corrects_one_like_it(shell, blind, tmp_
     assert shell.json("sheet", "read", form)["new"]["scores"] == 1
     live, gone = C.live(shell.tables("s").scores)
     assert "p1" in {e["id"] for e in gone} and "p2" in {r["id"] for r in live}
+
+
+def test_a_form_that_another_one_overtook_is_not_read(shell, blind, tmp_path, monkeypatch):
+    """Two corrections of one answer on the same application: the second is read while the first is planned."""
+    plan, form, rows = read_once(shell, tmp_path)
+    first, = answer_to(shell, rows[0])
+    row = {**rows[0], "replaces": first["id"], "observed_at": "2026-12-30T09:00:00-08:00"}
+    other, real, overtaken = tmp_path / "other.csv", sheet.read, []
+    sheet_of(form, [{**row, "id": "one"}])
+    sheet_of(other, [{**row, "id": "two"}])
+
+    def read(*args):
+        made = real(*args)
+        if not overtaken:
+            overtaken.append(True)
+            shell.json("sheet", "read", other, "--plan", plan)
+            pipeline.refresh(shell.app)
+        return made
+
+    monkeypatch.setattr(sheet, "read", read)
+    shell("sheet", "read", form, "--plan", plan, code=EXIT_LOCKED)
+    assert [r["id"] for r in answer_to(shell, rows[0])] == ["two"]
+
+
+def test_a_comparison_is_corrected_and_one_that_names_another_is_refused(shell, tmp_path):
+    shell.json("study", "import", simulated("pairs", tmp_path / "study"), "--study", "s", "--allow-simulated")
+    quick_fit(shell, "s", truth_of(tmp_path / "study"), relative=("final/overall",))
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell("labels", "--n", "6", "--ask", "pairs", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    with open(form, newline="") as held:
+        rows = [{**row, "choice": "left"} for row in csv.DictReader(held)]
+    sheet_of(form, rows)
+    shell.json("sheet", "read", form, "--plan", plan)
+    held = {r["assignment"]: r["id"] for r in shell.tables("s").pairs if r.get("assignment")}
+    other = next(r["id"] for r in shell.tables("s").pairs if not r.get("assignment"))
+    at, stamp, a = "2026-12-30T09:00:00-08:00", shell.stamp(), rows[0]
+    sheet_of(form, [{**a, "id": "p1", "replaces": other, "choice": "right", "observed_at": at}])
+    shell("sheet", "read", form, "--plan", plan, code=1)
+    assert held[a["assignment"]] in shell.err and shell.stamp() == stamp
+    sheet_of(form, [{**a, "id": "p1", "replaces": other, "assignment": "", "observed_at": at}])
+    shell("sheet", "read", form, code=1)
+    assert "same question" in shell.err and shell.stamp() == stamp
+    sheet_of(form, [{**a, "id": "p1", "replaces": held[a["assignment"]], "choice": "left", "cost_usd": "2",
+                     "observed_at": at}])
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["pairs"] == 1
+    live, gone = C.live(shell.tables("s").pairs, C.PAIRS_FILE)
+    assert held[a["assignment"]] in {e["id"] for e in gone} and "p1" in {r["id"] for r in live}
 
 
 def test_two_answers_to_one_question_on_a_form_are_refused(shell, blind, tmp_path):

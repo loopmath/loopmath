@@ -436,6 +436,18 @@ def test_an_import_is_refused_when_a_plain_line_that_waits_takes_the_id_of_a_row
     assert '"s0001": it would not be read as it is given' in shell.err and shell.stamp() == stamp
 
 
+def test_an_import_is_refused_when_a_comparison_that_waits_has_the_id_of_one_of_its_rows(shell, tmp_path):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    folder = part(tmp_path, "one", runs)
+    pair = rows_of(folder, C.PAIRS_FILE)[0]
+    held = {**waiting(folder), "run": adapter.line_id("s", "run", pair["a"]), "judge": pair["judge"],
+            "name": pair["component"], "raw": {**pair, "verdict": "a" if pair["verdict"] != "a" else "b"}}
+    assert shell.app.log.append([held]).ok
+    stamp = shell.stamp()
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert adapter.TWICE in shell.err and shell.stamp() == stamp
+
+
 def test_an_import_brings_a_line_that_waits_for_its_run_with_it(shell, tmp_path):
     """One with a score, and one where the judge gave none, which is named as it would be in any order."""
     folder = one_run(tmp_path)
@@ -477,6 +489,28 @@ def test_a_log_that_was_joined_for_an_import_reads_as_before_without_the_other(t
     assert alone.json("study", "import", folders[0], "--study", "s")["log"]["written"] == 0 and alone.stamp() == stamp
     again = Shell(tmp_path / "home1", capsys)
     assert same_tables(again.tables("s"), parts[1])
+
+
+def test_the_items_of_a_joined_log_are_not_copied(tmp_path, capsys):
+    folder = simulated("case-items", tmp_path / "study")
+    inputs = sorted({r["input"] for r in rows_of(folder, C.RUNS_FILE)})[:3]
+    folders = []
+    for n, name in enumerate(inputs):
+        folders.append(tmp_path / f"part{n}")
+        shutil.copytree(folder, folders[n])
+        runs = {r["run"] for r in rows_of(folder, C.RUNS_FILE) if r["input"] == name}
+        for file in (C.RUNS_FILE, C.ITEMS_FILE):
+            change_rows(folders[n], file, lambda rows: [r for r in rows if r["input"] == name])
+        change_rows(folders[n], C.SCORES_FILE, lambda rows: [r for r in rows if r["run"] in runs])
+    homes = [Shell(tmp_path / f"home{n}", capsys) for n in (0, 1)]
+    for shell_, part_ in zip(homes, folders):
+        shell_.json("study", "import", part_, "--study", "s", "--allow-simulated")
+    both = Shell(tmp_path / "home0", capsys, build(home=tmp_path / "home0", logs=[h.app.log.folder for h in homes]))
+    both.json("study", "import", folders[2], "--study", "s", "--allow-simulated")
+    assert {r["input"] for r in both.tables("s").items} == set(inputs) and both.tables("s").not_used == []
+    alone, given = Shell(tmp_path / "home0", capsys), [study.read_folder(f) for f in folders]
+    assert {r["id"] for r in alone.tables("s").items} == {r["id"] for g in (given[0], given[2]) for r in g.items}
+    assert alone.json("study", "check", "s")["ok"] and alone.tables("s").not_used == []
 
 
 # The judges of several definitions.
@@ -550,6 +584,22 @@ def test_the_only_judge_of_two_logs_defined_differently_leaves_no_reading(tmp_pa
     back = tmp_path / "back"
     shell_.json("study", "export", "s", "--out", back)
     assert len(study.read_folder(back).runs) == 2
+
+
+def test_a_folder_that_does_not_define_the_judge_of_its_readings_is_refused(shell, tmp_path):
+    """Also where the log has a definition of the judge, and readings of it that are not in the folder."""
+    shell.json("study", "import", SMALL, "--study", "s")
+    folder = part(tmp_path, "one", ["baseline-01"])
+    judges = json.loads((folder / "judges.json").read_text())
+    judges["judges"] = [j for j in judges["judges"] if j["id"] != "judge-cheap"]
+    (folder / "judges.json").write_text(json.dumps(judges))
+    stamp = shell.stamp()
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert 'unknown judge "judge-cheap"' in shell.err and shell.stamp() == stamp
+    change_rows(folder, C.SCORES_FILE, lambda rows: [r for r in rows if r["judge"] != "judge-cheap"])
+    change_rows(folder, C.PAIRS_FILE, lambda rows: [r for r in rows if r["judge"] != "judge-cheap"])
+    shell.json("study", "import", folder, "--study", "s")
+    assert same_tables(shell.tables("s"), study.read_folder(SMALL)) and shell.json("study", "check", "s")["ok"]
 
 
 def test_the_judges_of_one_log_are_those_of_its_newest_definition(shell, tmp_path):

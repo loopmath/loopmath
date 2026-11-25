@@ -145,7 +145,8 @@ def plan(store: Any, log: Any, study: str, given: Tables, at: str, allow_simulat
         made.definition["after"] = list(held)
     data = canonical(made.definition).encode("utf-8")
     then = adapter.join({**held, sha256(data): made.definition})
-    after.judges = adapter.judges_of(then, [*after.scores, *after.pairs])
+    strange = {row["judge"] for row in (*given.scores, *given.pairs)} - {row["id"] for row in given.judges["judges"]}
+    after.judges = adapter.judges_of(then, [r for r in (*after.scores, *after.pairs) if r["judge"] not in strange])
     problems = problems or problems_of(after)
     if problems:
         raise Refused(problems)
