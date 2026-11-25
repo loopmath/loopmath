@@ -7,8 +7,8 @@ experiment, `CannotBe` says why, and its runs are imported on their own.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Mapping
 
 from .. import compare
 from ..contracts import experiment as experiments
@@ -28,7 +28,9 @@ ACCEPTED_SCORE = {"name": ACCEPTED, "scale": "fraction"}
 PLANNED = {"by": "plan", "p": None, "predicted": None}
 JUDGE_BY = {"model": "model", "person": "person", "command": "program"}
 AS_BASE = "as in the base"
-SAME = 1e-9  # two values that differ by less are one, read in two ways
+AS_READ = "as-read-by-loopmath-0.4"  # the judge of the one value that 0.4.6 made of what a run's judges gave
+OF_A_CHECK = ("budget_usd", "objective", "floor", "confidence", "horizon_runs", "value_usd", "min_pairs", "value_stop",
+              "pair_price")  # the settings of a check that its comparison took
 
 
 class CannotBe(ValueError):
@@ -37,14 +39,16 @@ class CannotBe(ValueError):
 
 @dataclass
 class OldExperiment:
-    """An experiment of 0.4.6. `runs` are the members of each run's line, by run id. `left` names runs that are not in
-    it, as `{id: why}`, and `missing` work that has no run, as `[(what, id, why)]`."""
+    """An experiment of 0.4.6. `runs` are the members of each run's line, by run id, and `was` what 0.4.6 read of each:
+    one value in the units of the score, or none. `left` names runs that are not in it, as `{id: why}`, and `missing`
+    work that has no run, as `[(what, id, why)]`."""
 
     of: str
     id: str
     input: dict[str, Any]
     at: str
     runs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    was: dict[str, list[Any]] = field(default_factory=dict)
     left: dict[str, str] = field(default_factory=dict)
     missing: list[tuple[str, str, str]] = field(default_factory=list)
 
@@ -74,46 +78,34 @@ def run_line(run: OldRun, members: Mapping[str, Any] | None = None, experiment: 
     return line
 
 
-def _reads(found: OldExperiment, runs: Mapping[str, OldRun]) -> dict[str, list[float]]:
-    """What the experiment reads of each of its runs, on 0 to 1."""
-    made = experiments.read(experiments.from_input(found.input))
-    out = {}
+def as_read(found: OldExperiment) -> OldExperiment:
+    """The same experiment with the value that 0.4.6 read of a run as the one score of it, by a judge that is named as
+    what it is. What the run's own judges gave is in its document alone, so that it does not count a second time."""
+    score = found.input["goal"]["score"]
+    given = {**found.input, "scoring": [one for one in found.input["scoring"] if one["name"] == score],
+             "judges": [{"id": AS_READ, "by": "program", "score": score}],
+             "note": f"{found.input['note']}; a run has one score, the value that loopmath 0.4 read of it, and what "
+                     "its judges gave is in its document"}
+    runs = {}
     for run, members in found.runs.items():
-        line = run_line(runs[run], members, found.id)
-        used, _ = readings.select([*readings.from_outcome(line, made),
-                                   *readings.from_document(line, runs[run].doc, made)], made)
-        out[run] = sorted(item["value"] for item in used)
-    return out
+        runs[run] = {name: value for name, value in members.items() if name != "outcome"}
+        for value in found.was[run]:
+            runs[run]["outcome"] = {"score": float(value), "judge": AS_READ}
+    return replace(found, input=given, runs=runs)
 
 
-def _differ(found: OldExperiment, reads: Mapping[str, list[float]], was: Mapping[str, Iterable[float]],
-            ) -> dict[str, list[float]]:
-    """The runs of which the experiment does not read what 0.4.6 read, with that on 0 to 1. `was` is in the score's
-    units."""
+def wanted(found: OldExperiment) -> dict[str, float | None]:
+    """The quality that each run had in 0.4.6, on 0 to 1, or None for one with no score."""
     scoring = experiments.read(experiments.from_input(found.input)).scoring_of(found.input["goal"]["score"])
-    out = {}
-    for run in found.runs:
-        wanted = sorted(readings.unit(float(v), scoring) for v in was[run])
-        if len(wanted) != len(reads[run]) or any(abs(a - b) > SAME for a, b in zip(wanted, reads[run])):
-            out[run] = wanted
-    return out
+    return {run: readings.unit(float(found.was[run][0]), scoring) if found.was[run] else None for run in found.runs}
 
 
-def _settle(found: OldExperiment, runs: Mapping[str, OldRun], was: Mapping[str, Iterable[float]]) -> OldExperiment:
-    """The experiment, with no run of which it would read another score than 0.4.6 read. A run whose attempts failed
-    and of which nothing is read failed: its key is to be had again (C21)."""
-    reads = _reads(found, runs)
-    for run, wanted in _differ(found, reads, was).items():
-        found.left[run] = (f"loopmath 0.4 read it as {_said(wanted)} on 0 to 1, and {found.of} {found.id} would read "
-                           f"it as {_said(reads[run])} here")
-        del found.runs[run]
+def _with_status(found: OldExperiment, runs: Mapping[str, OldRun]) -> OldExperiment:
+    """The experiment, with the status of each run. A run whose attempts failed and of which 0.4.6 read nothing failed:
+    its key is to be had again (C21)."""
     for run, members in found.runs.items():
-        members["status"] = "failed" if not reads[run] and compare._failed(runs[run].doc) else "done"
+        members["status"] = "failed" if not found.was[run] and compare._failed(runs[run].doc) else "done"
     return found
-
-
-def _said(values: Iterable[float]) -> str:
-    return ", ".join(f"{v:g}" for v in values) or "a run with no score"
 
 
 # A frontier.
@@ -143,7 +135,6 @@ def frontier(rec: Mapping[str, Any], runs: Mapping[str, OldRun]) -> OldExperimen
         given["seed"] = rec["seed"]
     out = check_input(OldExperiment("frontier", ident, given, _time(rec.get("created"))))
     nth: dict[tuple[str, str], int] = {}
-    was: dict[str, list[float]] = {}
     for trial in _objects(rec.get("trials") or [], "trials"):
         name = str(trial.get("trial"))
         where = _at(settings, trial.get("setting")), _at(tasks, trial.get("task"))
@@ -167,8 +158,8 @@ def frontier(rec: Mapping[str, Any], runs: Mapping[str, OldRun]) -> OldExperimen
                     "outcome": {"accepted": bool(trial["passed"])}}
             if is_amount(trial.get("usd")):
                 line["cost"] = {"usd": trial["usd"]}
-            out.runs[run], was[run] = line, [trial["passed"]]
-    return _settle(out, runs, was)
+            out.runs[run], out.was[run] = line, [trial["passed"]]
+    return _with_status(out, runs)
 
 
 def _drawn(trial: Mapping[str, Any]) -> dict[str, Any]:
@@ -233,17 +224,21 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
     settings = rec.get("settings") if isinstance(rec.get("settings"), Mapping) else {}
     tasks: list[str] = []
     placed: dict[str, dict[str, Any]] = {}
+    finished: dict[str, str] = {}  # the arm of each run that 0.4.6 read
     out = OldExperiment(of, ident, {}, _time(rec.get("created_at")))
     count: dict[str, int] = {}
     for pair, name in zip(pairs, names):
         task = pair["task"].get("id") if isinstance(pair.get("task"), Mapping) else None
-        if not is_name(task):  # a pair takes its task from its first run, so this one has none
-            continue
-        if task not in tasks:
-            tasks.append(task)
-        count[task] = count.get(task, 0) + 1
+        named_task = is_name(task)
+        if named_task:
+            tasks += [] if task in tasks else [task]
+            count[task] = count.get(task, 0) + 1
         for arm, run in (pair.get("runs") or {}).items():
             if arm not in name or not run:
+                continue
+            if run in runs:
+                finished[run] = arm
+            if not named_task:  # a pair takes its task from its first run, and that one has no task, or is not there
                 continue
             if run not in runs:
                 out.missing.append(("run", run, f"{of} {ident} names it, and it is not there as a finished run"))
@@ -254,7 +249,12 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
     goal = _goal(settings, named)
     if not tasks:
         raise CannotBe("none of its pairs has a task yet")
-    scoring, was = _scores(rule, named, {run: runs[run] for run in placed}, config, out)
+    scoring, out.was = _scores(rule, named, {run: runs[run] for run in placed}, config, out,
+                               [runs[run].doc for run in finished])
+    if of == "check" and named is None and not settings.get("objective"):
+        arms = {arm: [runs[run].doc for run, its in finished.items() if its == arm and
+                      (run in out.was or run not in placed)] for arm in ("base", "cand")}
+        goal = _goal({"objective": _objective(arms, rule, settings, len(pairs), config)}, named)
     floor = settings.get("floor")
     if is_number(floor):
         said = [*said, f"it looked for an improvement of more than {floor:g}"]
@@ -268,14 +268,10 @@ def _paired(of: str, ident: str, rec: Mapping[str, Any], candidates: list[dict[s
         given["sure"] = settings["confidence"]
     if isinstance(settings.get("seed"), int) and not isinstance(settings["seed"], bool):
         given["seed"] = settings["seed"]
-    held = {run: runs[run] for run in was}
-    for judges, inside in (_judged(held, was, named[0] if named else None), ([], set())):
-        out.input = {**given, "judges": judges} if judges else given
-        check_input(out)
-        out.runs = {run: {**placed[run], **({} if run in inside else _outcome(values))} for run, values in was.items()}
-        if not _differ(out, _reads(out, runs), was):  # else every run has what 0.4.6 read of it as its outcome
-            break
-    return _settle(out, runs, was)
+    judges, inside = _judged({run: runs[run] for run in out.was}, out.was, named[0] if named else None)
+    out.input = {**given, "judges": judges} if judges else given
+    out.runs = {run: {**placed[run], **({} if run in inside else _outcome(values))} for run, values in out.was.items()}
+    return _with_status(check_input(out), runs)
 
 
 def _named(rule: Any, config: Any) -> tuple[str, bool] | None:
@@ -298,11 +294,23 @@ def _goal(settings: Mapping[str, Any], named: tuple[str, bool] | None) -> dict[s
     raise CannotBe(f"its objective {objective!r} is none of the goals of an experiment")
 
 
+def _objective(arms: Mapping[str, list[Any]], rule: Any, settings: Mapping[str, Any], most: int, config: Any) -> str:
+    """The objective that a check of 0.4.6 took on its runs when none was named: the cost per accepted result, or the
+    gain where a run has no dollars."""
+    given = {name: settings[name] for name in OF_A_CHECK if settings.get(name) is not None}
+    try:
+        return compare.paired(arms["base"], arms["cand"], rule=rule, seed=int(settings.get("seed") or 0),
+                              config=config, max_pairs=most, lookahead=False, **given).objective
+    except ValueError as exc:
+        raise CannotBe(f"loopmath 0.4 gave no answer on its runs: {exc}") from None
+
+
 def _scores(rule: Any, named: tuple[str, bool] | None, runs: Mapping[str, OldRun], config: Any, out: OldExperiment,
-            ) -> tuple[dict[str, Any], dict[str, list[Any]]]:
+            finished: list[Any]) -> tuple[dict[str, Any], dict[str, list[Any]]]:
     """How the runs are scored, and what 0.4.6 reads of each: one value, or none. A run that it cannot read is left
-    out."""
-    quality = compare._flow_quality([run.doc for run in runs.values()])  # one fit of the judges of a flow's runs
+    out. The judges of a flow's runs are fitted once for both arms of a check, on all its finished runs, and for each
+    run alone in a screen."""
+    quality = compare._flow_quality(finished) if out.of == "check" else None
     held: dict[str, Any] = {}
     for run, old in runs.items():
         try:
@@ -358,16 +366,18 @@ def _outcome(values: list[Any]) -> dict[str, Any]:
 
 def flow(folder: Any, runs: Mapping[str, OldRun]) -> OldExperiment:
     """A flow folder: the base and the arms of its plan, and the runs recorded for the flow as it is now."""
+    from ..flows import plan as flow_plan
+
     flow, ident = folder.flow, folder.flow.id
     mine = {run: old for run, old in runs.items() if _flow_of(old).get("id") == ident}
-    current = {run: old for run, old in mine.items() if _flow_of(old).get("digest") == folder.digest}
+    current = flow_plan.flow_runs(folder, [old.doc for old in mine.values()])
     out = OldExperiment("flow", ident, {}, _first_time(mine.values()))
     out.left = {run: f"it was recorded for another version of flow {ident} than the one in the folder"
                 for run in mine if run not in current}
     plan = None if folder.plan_stale else folder.plan
     ids, held = list(flow.inputs.ids or ()), list(flow.inputs.holdout or ())
     if not ids and not held:
-        ids = sorted({t for t in (_task_of(old) for old in current.values()) if t})
+        ids = sorted({t for t in (_task_of(runs[run]) for run in current) if t})
     ids += [task for task in held if task not in ids]
     if not ids:
         raise CannotBe("it lists no inputs, and none of its runs names one")
@@ -385,23 +395,47 @@ def flow(folder: Any, runs: Mapping[str, OldRun]) -> OldExperiment:
     out.input = given
     check_input(out)
     names = {c["name"] for c in given["candidates"]}
-    for run, old in current.items():
-        arm, task = _flow_of(old).get("arm") or "base", _task_of(old)
+    asked = _asked(folder, plan, current)
+    for run, doc in current.items():
+        arm, task = _flow_of(runs[run]).get("arm") or "base", _task_of(runs[run])
         if arm not in names:
             out.left[run] = f"its arm {arm!r} is none of the arms of flow {ident} in the folder"
         elif task not in ids:
             out.left[run] = f"its input {task!r} is none of those flow {ident} lists"
         else:
-            slate = old.doc["run"].get("slate")
+            slate = doc["run"].get("slate")
             pair = slate.get("id") if isinstance(slate, Mapping) else None
-            asked = is_name(pair) or is_name(_flow_of(old).get("plan"))  # D15: else nobody is known to have asked for it
-            out.runs[run] = {"arm": arm, "task_id": task, **({"chosen": dict(PLANNED)} if asked else {}),
+            out.runs[run] = {"arm": arm, "task_id": task, **({"chosen": dict(PLANNED)} if run in asked else {}),
                              **({"pair": pair} if is_name(pair) else {})}
-    was = _flow_reads(flow, {run: old.doc for run, old in current.items()}, goal)
+    was = _flow_reads(flow, current, goal, scoring)
+    out.was = {run: was[run] for run in out.runs}
     if not judges:
         for run, line in out.runs.items():
-            line.update(_outcome(was[run]))
-    return _settle(out, runs, was)
+            line.update(_outcome(out.was[run]))
+    return _with_status(out, runs)
+
+
+def _asked(folder: Any, plan: Any, docs: Mapping[str, Any]) -> set[str]:
+    """The runs that the plan asked for (D15): it names the run, and the run is what it planned under that name. Of any
+    other nobody is known to have asked for it."""
+    from ..flows import check as flow_check
+    from ..flows import next as flow_next
+    from ..flows import plan as flow_plan
+
+    out: set[str] = set()
+    made = {arm.id: (arm.configuration or {}).get("id") for arm in plan.arms} if plan is not None else {}
+    for experiment in plan.experiments if plan is not None else ():
+        split = experiment.split or "train"
+        pool = flow_next.input_pool(folder.flow, split)
+        for i, (key, *arms) in enumerate(flow_plan.pairs(plan, experiment)):
+            members = flow_plan.run_ids(key)
+            for run, arm in zip(members, arms):
+                planned = {"arm": arm, "split": split, "input": pool[i % len(pool)] if pool else None,
+                           "slate": f"slt_{key}", "members": members, "configuration": made.get(arm)}
+                if run in docs and docs[run]["run"]["flow"].get("plan") == plan.id and \
+                        flow_check._not_planned(docs[run], planned) is None:
+                    out.add(run)
+    return out
 
 
 def _judging(flow: Any, plan: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
@@ -438,21 +472,21 @@ def _judging(flow: Any, plan: Any) -> tuple[list[dict[str, Any]], list[dict[str,
     return judges, list(scoring.values()), goal
 
 
-def _flow_reads(flow: Any, docs: Mapping[str, dict[str, Any]], goal: Mapping[str, Any]) -> dict[str, list[Any]]:
-    """What 0.4.6 reads of each run of a flow: what each judge of its objective gave, or whether it was accepted."""
+def _flow_reads(flow: Any, docs: Mapping[str, dict[str, Any]], goal: Mapping[str, Any],
+                scoring: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    """What 0.4.6 reads of each run of a flow: the quality that one fit of all its judges gives, or whether the run was
+    accepted."""
     from ..flows import check as flow_check
-    from ..flows import judges as flow_judges
     from ..flows import plan as flow_plan
 
-    if goal["kind"] != "cost_per_accepted":
-        mine = [judge for judge in flow_judges._flow_judges(flow) if judge.name == goal["score"]]
-        span = {judge.id: judge.range or (0.0, 1.0) for judge in mine}
-        return {run: [low + value * (high - low) for judge, value in flow_judges._readings(doc, mine).items()
-                      for low, high in (span[judge],)] for run, doc in docs.items()}
     quality, _ = flow_plan.quality_and_fit(flow, docs, None, None)
-    accepted = flow_check._acceptance(flow)
-    return {run: _accepted(accepted(doc, quality), doc, lambda one: accepted(one, quality))
-            for run, doc in docs.items()}
+    if goal["kind"] == "cost_per_accepted":
+        accepted = flow_check._acceptance(flow)
+        return {run: _accepted(accepted(doc, quality), doc, lambda one: accepted(one, quality))
+                for run, doc in docs.items()}
+    low, high = next(one for one in scoring if one["name"] == goal["score"]).get("range") or (0.0, 1.0)
+    found = {run: flow_check._quality(quality, run) for run in docs}
+    return {run: [] if value is None else [low + value * (high - low)] for run, value in found.items()}
 
 
 def _arms(flow: Any, arms: list[Any]) -> list[dict[str, Any]]:

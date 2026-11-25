@@ -36,6 +36,6 @@ def run(args: Any, app: Any) -> int:
         if old_home.holds(path, folder):
             raise Stop(f"the log folder {folder} lies in {path}, where nothing is changed; use {path / 'log'}, or a "
                        "folder outside it, with --log", EXIT_USER)
-    done = importer.write(app.log, old, flows, prices.load(app.prices))
+    done = importer.write(app.log, old, flows, prices.load(app.prices), app.scorer)
     emit(args, done, importer.text(done))
     return EXIT_OK

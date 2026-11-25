@@ -124,7 +124,7 @@ def test_describe_shows_the_same_scores_and_dollars(old, new):
         for run, line in mine.items():
             was = compare.observe(docs[run][0], compare.ACCEPT)
             assert [(x["name"], x["value"]) for x in shown[run]["readings"]] == [("accepted", float(was.outcome))]
-            assert shown[run]["quality"] == pytest.approx(float(was.outcome), abs=0.01)
+            assert shown[run]["quality"] == pytest.approx(float(was.outcome), abs=1e-9)
             seen += 1
         told = new.json("describe", "--experiment", ident)
         for candidate in told["candidates"]:
@@ -134,6 +134,7 @@ def test_describe_shows_the_same_scores_and_dollars(old, new):
     shown = {r["id"]: r for r in new.json("score", "show", "--experiment", "lit-brief")["runs"]}
     assert {run: sorted((x["judge"], x["value"]) for x in r["readings"]) for run, r in shown.items()} == {
         run: [("j-astra", 0.7), ("j-claude", 0.8)] for run in ("run_q0", "run_q1")}
+    same_scores({run: r["quality"] for run, r in shown.items()}, flow_reads(old))
 
 
 def test_the_scores_of_a_run_of_no_experiment_are_in_its_document(old, new):
@@ -534,16 +535,22 @@ def test_one_run_is_read_by_its_judge_and_another_by_a_later_score(kept, new):
     assert len(used(new, check)) == 6 and all(values == [0.9] for values in used(new, check).values())
 
 
-def test_a_score_that_cannot_be_read_as_0_4_6_read_it_leaves_the_run_on_its_own(kept, new):
+def test_scores_that_would_be_read_in_another_way_come_as_one_value_for_each_run(kept, new):
     def signals(arm, run):  # `outcome` is the judge of a row's outcome too
         late = [signal("a", "quality", 0.1, LATE, "outcome"), signal("b", "quality", 0.9, "2026-10-31T09:00:00-07:00")]
         return late if run == "run_k_cand_0" else [signal("b", "quality", 0.9, LATE)]
 
     check = by_score(kept, signals)
     done = new.json("self", "import", "--from", kept.path)
-    assert "read it as 0.9" in alone(done, "run_k_cand_0")[0] and "experiment" not in run_lines(new)["run_k_cand_0"]
-    assert used(new, check) == {run: [0.9] for run in run_lines(new) if run.startswith("run_k_") and run != "run_k_cand_0"}
-    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [5]
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [6]
+    found = new.store.experiment(check)
+    assert [(j.id, j.by) for j in found.judges] == [("as-read-by-loopmath-0.4", "program")]
+    [define] = [x for x in new.app.log.snapshot().lines if x.get("kind") == "experiment" and x["experiment"] == check]
+    assert b"the value that loopmath 0.4 read of it" in new.app.log.attached(*lines.named_files(define))
+    for run in new.json("score", "show", "--experiment", check)["runs"]:
+        assert run["quality"] == pytest.approx(0.9, abs=1e-9)
+        assert [(x["judge"], x["value"]) for x in run["readings"] if x["used"]] == [("as-read-by-loopmath-0.4", 0.9)]
+        assert len(new.store.run(run["id"])["run"]["signals"]) > 1  # what the judges gave is there, and not counted
 
 
 @pytest.mark.parametrize("rule", ["accept", "score:quality"])
@@ -590,18 +597,6 @@ def test_a_run_of_a_flow_that_nobody_asked_for_is_not_said_to_be_asked_for(kept,
     assert all(run_lines(new)[run].get("chosen") is None for run in ("run_q0", "run_q1"))
     [base] = new.json("describe", "--experiment", "lit-brief")["candidates"]
     assert base["not_asked_runs"] == 2
-
-
-def test_a_run_of_a_flow_that_its_plan_or_a_slate_asked_for_is_planned(kept, new):
-    slate = {"id": "slt_1", "members": ["run_q0", "run_other"]}
-    kept.change("run_q0", lambda doc: (doc["run"].update(slate=slate),
-                                       doc["producer"]["capabilities"].update(slate=True)))
-    plan = json.loads((kept.flow / "plan.json").read_text())["id"]
-    kept.change("run_q1", lambda doc: doc["run"]["flow"].update(plan=plan))
-    new("self", "import", "--from", kept.path, "--flow", kept.flow)
-    assert {run_lines(new)[run]["chosen"]["by"] for run in ("run_q0", "run_q1")} == {"plan"}
-    told = {c["name"]: c["not_asked_runs"] for c in new.json("describe", "--experiment", "lit-brief")["candidates"]}
-    assert told["base"] == 0
 
 
 @pytest.mark.parametrize("rule, objective", [("accept", "cost"), ("score:quality", "cost"), ("accept", "other")])
@@ -669,18 +664,6 @@ def test_a_flow_has_the_margin_of_its_plan(kept, new):
     (kept.flow / "plan.json").write_text(json.dumps({**plan, "margin": 0.05}))
     new("self", "import", "--from", kept.path, "--flow", kept.flow)
     assert new.store.experiment("lit-brief").goal.margin == pytest.approx(0.05)
-
-
-def test_a_score_of_a_flow_that_would_be_read_in_another_way_leaves_the_run_on_its_own(kept, new):
-    def change(doc):
-        for s in doc["run"]["signals"]:
-            s.update(scale="linear", value=s["value"] * 10, ext={"dev.loopmath.judge": {"range": [0, 10]}})
-
-    kept.change("run_q0", change)
-    done = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
-    assert ("loopmath 0.4 read it as 0.7, 0.8 on 0 to 1, and flow lit-brief would read it as a run with no score"
-            in alone(done, "run_q0")[0])
-    assert used(new, "lit-brief") == {"run_q1": [0.8, 0.7]}
 
 
 # Nothing is left behind, and nothing is written over.
@@ -852,3 +835,474 @@ def test_the_log_folder_of_the_old_home_may_be_named(own, new):
     before = files(own.path)
     new("self", "import", "--from", own.path, "--log", own.path / "log")
     assert added(before, own.path) == {"log"}
+
+
+# The score of a run, after the judge fit, is the one that 0.4.6 read (the review's second round).
+
+
+def qualities(shell, experiment):
+    """The quality of each run of an experiment, as `score show` gives it."""
+    return {r["id"]: r["quality"] for r in shell.json("score", "show", "--experiment", experiment)["runs"]}
+
+
+def outcomes(kept, runs, rule):
+    """What the reader of a check gives of each run: one fit of the judges for both arms."""
+    seen = compare._observations([kept.docs()[run][0] for run in runs], rule, None, None)
+    return {o.run: o.outcome for o in seen}
+
+
+def same_scores(told, was):
+    assert told == {run: None if value is None else pytest.approx(value, abs=1e-9) for run, value in was.items()}
+
+
+def as_flow_runs(kept, runs, scores):
+    """Runs of a flow that judges the score `quality`, with the scores that each judge gave."""
+    like = kept.docs()["run_q0"][0]
+    for run in runs:
+        kept.change(run, lambda doc: (
+            doc["producer"]["capabilities"].update(flow=True), doc.update(ocp="0.4"), doc["run"].update(
+                {name: like["run"][name] for name in ("flow", "configuration", "acceptance_rule")},
+                signals=[signal(f"sig_{judge}", "quality", value, LATE, judge)
+                         for judge, value in scores(run).items()])))
+
+
+def a_judge_for_each_arm(arm, run):
+    value, judge = (0.1, "judge-a") if arm == "base" else (0.9, "judge-b")
+    return [signal("a", "quality", value, LATE, judge)]
+
+
+def test_a_check_with_a_judge_for_each_arm_keeps_its_gain(kept, new):
+    check = by_score(kept, a_judge_for_each_arm)
+    was = outcomes(kept, [f"run_k_{arm}_{i}" for arm in ("base", "cand") for i in range(3)], "score:quality")
+    assert was == {run: 0.1 if "base" in run else 0.9 for run in was} and len(was) == 6
+    done = new.json("self", "import", "--from", kept.path)
+    same_scores(qualities(new, check), was)
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [6]
+
+
+def test_a_check_of_flow_runs_keeps_what_one_fit_for_both_arms_gave(kept, new):
+    runs = [f"run_k_{arm}_{i}" for arm in ("base", "cand") for i in range(3)]
+    check = by_score(kept, lambda arm, run: [])
+    as_flow_runs(kept, runs, lambda run: {"j-claude": 0.3 + 0.1 * int(run[-1]),
+                                          **({"j-astra": 0.8} if "cand" in run else {})})
+    was = outcomes(kept, runs, "score:quality")
+    new("self", "import", "--from", kept.path)
+    same_scores(qualities(new, check), was)
+
+
+def test_the_fit_of_a_check_is_on_all_the_runs_that_it_read(kept, new):
+    runs = [f"run_k_{arm}_{i}" for arm in ("base", "cand") for i in range(3)]
+    check = by_score(kept, lambda arm, run: [])
+    as_flow_runs(kept, runs, lambda run: {"j-claude": 0.3 + 0.2 * int(run[-1]),
+                                          **({"j-astra": 0.9} if "cand" in run else {})})
+    rec = kept.record("checks")
+    rec["pairs"][2]["task"] = None  # so its runs are in no pair of the experiment
+    (kept.path / "checks" / f"{check}.json").write_text(json.dumps(rec))
+    rest = [run for run in runs if run not in rec["pairs"][2]["runs"].values()]
+    all_of_them, alone_fit = outcomes(kept, runs, "score:quality"), outcomes(kept, rest, "score:quality")
+    assert len(rest) == 4 and any(abs(all_of_them[run] - alone_fit[run]) > 1e-3 for run in rest)
+    new("self", "import", "--from", kept.path)
+    same_scores(qualities(new, check), {run: all_of_them[run] for run in rest})
+
+
+def away(kept, run):
+    """The file of a run, moved away and back, as if the run had finished later."""
+    file = kept.docs()[run][1]
+    file.rename(kept.path.parent / file.name)
+    return lambda: (kept.path.parent / file.name).rename(file)
+
+
+@pytest.mark.parametrize("way", ["accepted", "one value"])
+def test_a_run_that_finished_later_joins_its_experiment(kept, new, way):
+    check = kept.record("checks")["check"]
+    if way == "one value":
+        by_score(kept, a_judge_for_each_arm)
+    back = away(kept, "run_k_cand_2")
+    first = new.json("self", "import", "--from", kept.path)
+    assert [e["runs"] for e in first["experiments"] if e["experiment"] == check] == [5]
+    back()
+    again = new.json("self", "import", "--from", kept.path)
+    assert again["runs"]["written"] == 1 and alone(again, "run_k_cand_2") == []
+    assert [(e["runs"], e["status"]) for e in again["experiments"] if e["experiment"] == check] == [(6, "unchanged")]
+    was = outcomes(kept, [f"run_k_{arm}_{i}" for arm in ("base", "cand") for i in range(3)],
+                   "accept" if way == "accepted" else "score:quality")
+    same_scores(qualities(new, check), {run: float(value) for run, value in was.items()})
+
+
+def test_a_run_that_finished_later_and_would_move_the_scores_is_on_its_own(kept, new):
+    back = away(kept, "run_q1")
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert sorted(j.id for j in new.store.experiment("lit-brief").judges) == ["j-astra", "j-claude", "person"]
+    was = qualities(new, "lit-brief")
+    assert list(was) == ["run_q0"]
+    back()
+    doc, file = kept.docs()["run_q0"]  # one more, of an arm that the folder does not have, and 0.4.6 fits it too
+    doc["run"].update(id="run_q2", signals=[signal("sig_x", "quality", 0.1, LATE, "j-claude"),
+                                            signal("sig_y", "quality", 0.9, LATE, "j-astra")])
+    doc["run"]["flow"].update(arm="another")
+    (file.parent / "run_q2.ocp.json").write_text(json.dumps(doc), "utf-8")
+    assert flow_reads(kept)["run_q0"] != pytest.approx(was["run_q0"], abs=1e-6)
+    for wrote, said in ((2, "with it in flow lit-brief, run run_q0 would have the score"),
+                        (0, "an earlier import wrote it on its own")):
+        again = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+        assert again["runs"]["written"] == wrote and qualities(new, "lit-brief") == was
+        assert "experiment" not in run_lines(new)["run_q1"]
+        assert said in alone(again, "run_q1")[0]
+        assert "another" in alone(again, "run_q2")[0]
+        assert [(e["runs"], e["status"]) for e in again["experiments"] if e["experiment"] == "lit-brief"] == [
+            (1, "unchanged")]
+
+
+@pytest.mark.parametrize("which", ["check", "screen", "flow"])
+def test_one_value_for_each_run_is_imported_once(kept, new, which):
+    if which == "check":
+        of = by_score(kept, a_judge_for_each_arm)
+    elif which == "screen":
+        rec = kept.record("screens")
+        of, rec["rule"], rec["settings"]["objective"] = rec["screen"], "score:quality", "gain"
+        (kept.path / "screens" / f"{of}.json").write_text(json.dumps(rec))
+        runs = [pair["runs"][arm] for pair in rec["pairs"] for arm in ("A", "B")]
+        as_flow_runs(kept, runs, lambda run: {"j-claude": 0.15} if runs.index(run) % 2 else {"j-astra": 0.85})
+    else:
+        of = "lit-brief"
+        flow_of(kept, lambda f: f["judges"][1].update(score="style"))
+        for run in ("run_q0", "run_q1"):
+            kept.change(run, lambda doc: doc["run"].update(signals=[
+                signal("sig_a", "quality", 0.9, LATE, "j-claude"), signal("sig_b", "style", 0.1, LATE, "j-astra")]))
+    given = ("self", "import", "--from", kept.path, "--flow", kept.flow)
+    first = new.json(*given)
+    assert [j.id for j in new.store.experiment(of).judges] == ["as-read-by-loopmath-0.4"]
+    log = [(new.home / "log", files(new.home / "log"))]
+    again = new.json(*given)
+    assert again["runs"]["written"] == 0 and {e["status"] for e in again["experiments"]} == {"unchanged"}
+    assert [e["runs"] for e in again["experiments"]] == [e["runs"] for e in first["experiments"]]
+    assert again["not_imported"] == first["not_imported"] and again["on_their_own"] == first["on_their_own"]
+    assert all(files(folder) == held for folder, held in log)
+
+
+@pytest.mark.parametrize("rule", ["score:quality", "quality>=0.5"])
+def test_a_screen_keeps_what_each_run_gave_alone(kept, new, rule):
+    rec = kept.record("screens")
+    rec["rule"], rec["settings"]["objective"] = rule, "gain"
+    (kept.path / "screens" / f"{rec['screen']}.json").write_text(json.dumps(rec))
+    runs = [pair["runs"][arm] for pair in rec["pairs"] for arm in ("A", "B")]
+    assert len(runs) == 8
+
+    def scores(run):
+        if runs.index(run) < 4:
+            return {"j-claude": 0.15, "j-astra": 0.85}
+        return {"j-claude": 0.15} if "_A_" in run else {"j-astra": 0.85}
+
+    as_flow_runs(kept, runs, scores)
+    was = {run: compare.observe(kept.docs()[run][0], rule).outcome for run in runs}
+    if rule == "score:quality":
+        assert sorted(was.values()) == pytest.approx([0.15] * 2 + [0.5] * 4 + [0.85] * 2, abs=1e-3)
+    else:
+        assert [was[run] for run in runs[4:]] == [False, True, False, True]
+    new("self", "import", "--from", kept.path)
+    same_scores(qualities(new, rec["screen"]), {run: float(value) for run, value in was.items()})
+
+
+def flow_reads(kept):
+    """What 0.4.6 gives as the quality of each run of the flow in the folder."""
+    from loopmath import flows
+    from loopmath.flows import plan as flow_plan
+
+    folder = flows.load(kept.flow)
+    found = flow_plan.flow_runs(folder, [doc for doc, _ in kept.docs().values()])
+    return {run: value for run, (value, _) in flow_plan.quality_and_fit(folder.flow, found, None, None)[0].items()}
+
+
+def test_a_flow_keeps_what_a_judge_of_another_score_added(kept, new):
+    flow_of(kept, lambda f: f["judges"][1].update(score="style"))
+    for run in ("run_q0", "run_q1"):
+        kept.change(run, lambda doc: doc["run"].update(signals=[
+            signal("sig_a", "quality", 0.9, LATE, "j-claude"), signal("sig_b", "style", 0.1, LATE, "j-astra")]))
+    was = flow_reads(kept)
+    assert was == {run: pytest.approx(0.5, abs=1e-3) for run in ("run_q0", "run_q1")}
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    same_scores(qualities(new, "lit-brief"), was)
+
+
+def test_a_flow_with_a_score_on_a_scale_of_its_own_is_kept(kept, new):
+    def change(doc):
+        for s in doc["run"]["signals"]:
+            s.update(scale="linear", value=s["value"] * 10, ext={"dev.loopmath.judge": {"range": [0, 10]}})
+
+    kept.change("run_q0", change)
+    was = flow_reads(kept)
+    assert was == {run: pytest.approx(0.75, abs=1e-3) for run in ("run_q0", "run_q1")}
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    same_scores(qualities(new, "lit-brief"), was)
+
+
+def test_a_flow_on_a_range_keeps_its_quality_on_that_range(kept, new):
+    def change(f):
+        f["judges"] = f["judges"][:2]
+        for judge in f["judges"]:
+            judge.update(scale="linear", range=[0, 10])
+        f["judges"][1].update(score="style")
+
+    flow_of(kept, change)
+    for run, value in (("run_q0", 9.0), ("run_q1", 4.0)):
+        kept.change(run, lambda doc: doc["run"].update(signals=[
+            signal("sig_a", "quality", value, LATE, "j-claude", scale="linear"),
+            signal("sig_b", "style", 1.0, LATE, "j-astra", scale="linear")]))
+    was = flow_reads(kept)
+    assert all(value is not None and 0.1 < value < 0.9 for value in was.values()) and len(set(was.values())) == 2
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    same_scores(qualities(new, "lit-brief"), was)
+
+
+def test_a_flow_whose_score_is_outside_its_range_has_its_runs_on_their_own(kept, new):
+    given = {"run_q0": {"j-claude": 1.0, "j-astra": 0.2}, "run_q1": {"j-astra": 1.0}}
+    for run, scores in given.items():
+        kept.change(run, lambda doc: doc["run"].update(signals=[
+            signal(f"sig_{judge}", "quality", value, LATE, judge) for judge, value in scores.items()]))
+    was = flow_reads(kept)
+    assert was["run_q1"] > 1.01
+    for wrote in (29, 0):
+        done = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+        assert done["runs"]["written"] == wrote
+        assert why(done, "flow", "lit-brief") == [
+            "it cannot be an experiment, and its runs are imported on their own: run run_q1 would have the score 1, "
+            f"and loopmath 0.4 read the score {was['run_q1']:.10g} on 0 to 1"]
+        assert all("experiment" not in run_lines(new)[run] for run in given)
+        assert new.app.log.snapshot().of(["experiment"]) and "lit-brief" not in {
+            line["experiment"] for line in new.app.log.snapshot().of(["experiment"])}
+
+
+def test_the_judges_of_a_flow_are_kept_where_they_give_its_scores(kept, new):
+    was = flow_reads(kept)
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    same_scores(qualities(new, "lit-brief"), was)
+    assert {j.id for j in new.store.experiment("lit-brief").judges} == {"j-claude", "j-astra", "person"}
+
+
+class Other:
+    """A scorer of another kind: `change` is what it makes of the mean of a run's readings."""
+
+    def __init__(self, change):
+        self.change = change
+
+    def score(self, given):
+        from loopmath.contracts.interfaces import ScoreResult
+
+        by_run = {}
+        for reading in given.readings:
+            by_run.setdefault(reading["run"], []).append(reading)
+        return ScoreResult({run: (self.change(sum(r["value"] for r in found) / len(found), found), 0.1)
+                            for run, found in by_run.items()}, judges={})
+
+
+def test_the_scorer_of_the_application_is_the_one_that_is_asked(kept, tmp_path, capsys):
+    mean = Shell(tmp_path / "mean", capsys, scorer=lambda: Other(lambda value, found: value))
+    check = by_score(kept, a_judge_for_each_arm)
+    mean("self", "import", "--from", kept.path)  # with the means, each judge's own readings give what 0.4.6 read
+    assert {j.id for j in mean.store.experiment(check).judges} == {"judge-a", "judge-b"}
+    same_scores(qualities(mean, check), {f"run_k_{arm}_{i}": value for arm, value in (("base", 0.1), ("cand", 0.9))
+                                         for i in range(3)})
+
+
+def test_no_experiment_is_imported_when_a_scorer_would_give_its_runs_another_score(kept, tmp_path, capsys):
+    half = Shell(tmp_path / "half", capsys, scorer=lambda: Other(lambda value, found: value / 2))
+    for wrote in (29, 0):
+        done = half.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+        assert done["runs"]["written"] == wrote and done["experiments"] == []
+        assert half.app.log.snapshot().of(["experiment"]) == [] and all(
+            "experiment" not in line for line in run_lines(half).values())
+        check = kept.record("checks")["check"]
+        assert "would have the score 0.5, and loopmath 0.4 read the score 1 on 0 to 1, and 3 more differ" in why(
+            done, "check", check)[0]
+
+
+def test_what_it_compares_is_what_score_show_gives(old, tmp_path, capsys):
+    from loopmath.contracts import pipeline
+    from loopmath.score import JudgeScorer
+    from loopmath.selfcmd import scores
+
+    class Heard(JudgeScorer):
+        def score(self, given):
+            heard.append(given)
+            return super().score(given)
+
+    heard = []
+    shell = Shell(tmp_path / "heard", capsys, scorer=Heard)
+    done = shell.json("self", "import", "--from", old.path, "--flow", old.flow)
+    log, table = shell.app.log, prices.load(shell.app.prices)
+    assert len(done["experiments"]) == 5
+    for one in done["experiments"]:
+        heard.clear()
+        told = scores.qualities(log.snapshot().lines, log.attached, table, one["experiment"], shell.app.scorer)
+        look = pipeline.look(shell.app, one["experiment"])
+        assert told == {run: value for run, (value, _) in look.scores.quality.items()}
+        assert heard[0] == heard[1] and len(heard) == 2
+
+
+def no_dollars(kept, rec):
+    """The runs of a check, with no dollars; gives those of each arm."""
+    arms = {"base": [], "cand": []}
+    for pair in rec["pairs"]:
+        for arm, run in pair["runs"].items():
+            kept.change(run, lambda doc: [attempt.pop("cost", None) for attempt in doc["attempts"]])
+            arms[arm].append(kept.docs()[run][0])
+    return arms
+
+
+def settings_of(kept, **settings):
+    """The check of a kept home, with some of its settings changed, or taken out with None."""
+    rec = kept.record("checks")
+    rec["settings"] = {k: v for k, v in {**rec["settings"], **settings}.items() if v is not None}
+    (kept.path / "checks" / f"{rec['check']}.json").write_text(json.dumps(rec))
+    return rec
+
+
+@pytest.mark.parametrize("objective, dollars, goal", [
+    (None, True, "cost_per_accepted"), (None, False, "best_under_cost"), ("gain", False, "best_under_cost"),
+    ("cpar", True, "cost_per_accepted"), ("cpar", False, "cost_per_accepted")])
+def test_a_check_has_the_goal_that_0_4_6_took_on_its_runs(kept, new, objective, dollars, goal):
+    rec = settings_of(kept, objective=objective)
+    arms = no_dollars(kept, rec) if not dollars else {arm: [kept.docs()[pair["runs"][arm]][0] for pair in rec["pairs"]]
+                                                      for arm in ("base", "cand")}
+    if (objective, dollars) != ("cpar", False):  # 0.4.6 gave no answer then, since that was asked for by name
+        took = compare.paired(arms["base"], arms["cand"], rule=rec["rule"], objective=objective, lookahead=False)
+        assert {"gain": "best_under_cost", "cpar": "cost_per_accepted"}[took.objective] == goal
+    new("self", "import", "--from", kept.path)
+    found = new.store.experiment(rec["check"]).goal
+    assert (found.kind, found.score) == (goal, "accepted")
+
+
+def test_a_check_of_which_0_4_6_gave_no_answer_has_its_runs_on_their_own(kept, new):
+    rec = settings_of(kept, objective=None, budget_usd=5.0)
+    no_dollars(kept, rec)
+    done = new.json("self", "import", "--from", kept.path)
+    assert "loopmath 0.4 gave no answer on its runs: budget_usd needs every run's dollar cost" in why(
+        done, "check", rec["check"])[0]
+    assert "experiment" not in run_lines(new)["run_k_base_0"] and done["runs"]["written"] == 29
+
+
+PLAN = "pln_lit-brief_0001"
+PAIR = f"{PLAN}.single-extract-sonnet.001"
+MEMBERS = (f"run_{PAIR}.a", f"run_{PAIR}.b")
+
+
+def as_planned(kept, run, at, **changes):
+    """A run of the flow that becomes a member of the first pair of its plan, with some of it changed."""
+    doc, file = kept.docs()[run]
+    held = json.loads((kept.flow / "flow.ocp.json").read_text())["flow"]["inputs"]["holdout"]
+    said = {"id": MEMBERS[at], "plan": PLAN, "arm": ("extract-sonnet", "base")[at], "split": "holdout", "task": held[0],
+            "slate": f"slt_{PAIR}", "members": list(MEMBERS), **changes}
+    doc["run"]["id"] = said["id"]
+    flow = {**doc["run"]["flow"], "plan": said["plan"], "arm": said["arm"], "split": said["split"]}
+    doc["run"]["flow"] = {name: value for name, value in flow.items() if value is not None}
+    doc["run"]["task"]["id"] = said["task"]
+    doc["run"]["slate"] = {"id": said["slate"], "members": said["members"]}
+    doc["run"]["configuration"].pop("id")
+    doc["producer"]["capabilities"].update(slate=True)
+    file.write_text(json.dumps(doc), "utf-8")
+    return said["id"]
+
+
+def asked_for(shell, run):
+    return run_lines(shell)[run].get("chosen")
+
+
+def test_a_run_that_the_plan_names_was_asked_for(kept, new):
+    runs = [as_planned(kept, f"run_q{i}", i) for i in (0, 1)]
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert runs == list(MEMBERS)
+    assert [asked_for(new, run) for run in runs] == [{"by": "plan", "p": None, "predicted": None}] * 2
+    assert [run_lines(new)[run]["pair"] for run in runs] == [f"slt_{PAIR}"] * 2
+    told = {c["name"]: (c["own_runs"], c["not_asked_runs"])
+            for c in new.json("describe", "--experiment", "lit-brief")["candidates"]}
+    assert told == {"base": (1, 0), "extract-sonnet": (1, 0)}
+
+
+def test_one_run_of_a_pair_of_the_plan_was_asked_for_before_the_other_is_there(kept, new):
+    run = as_planned(kept, "run_q0", 1)
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert asked_for(new, run)["by"] == "plan" and asked_for(new, "run_q1") is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"id": "run_other", "members": [MEMBERS[0], "run_other"]}, {"id": MEMBERS[0]}, {"plan": "pln_lit-brief_0002"},
+    {"plan": None}, {"split": "train"},
+    {"arm": "extract-sonnet"}, {"slate": "slt_other"}, {"members": [MEMBERS[1], "run_other"]}, {"task": "q01"}])
+def test_a_run_that_is_not_what_the_plan_asked_for_was_not_asked_for(kept, new, changes):
+    run = as_planned(kept, "run_q0", 1, **changes)
+    done = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert run_lines(new)[run]["experiment"] == "lit-brief", alone(done, run)
+    assert asked_for(new, run) is None
+
+
+def test_a_slate_that_no_plan_made_is_no_request(kept, new):
+    run = as_planned(kept, "run_q0", 1, plan=None, id="run_q0", slate="slt_mine", members=["run_q0", "run_q1"])
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert asked_for(new, run) is None and run_lines(new)[run]["pair"] == "slt_mine"
+
+
+def test_a_plan_asked_only_for_the_runs_it_names(kept, new):
+    plan = json.loads((kept.flow / "plan.json").read_text())["id"]
+    for run in ("run_q0", "run_q1"):
+        kept.change(run, lambda doc: doc["run"]["flow"].update(plan=plan))
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert all("chosen" not in run_lines(new)[run] for run in ("run_q0", "run_q1"))
+    told = {c["name"]: (c["own_runs"], c["not_asked_runs"])
+            for c in new.json("describe", "--experiment", "lit-brief")["candidates"]}
+    assert told["base"] == (2, 2)
+
+
+def with_one_run(kept, new, first, change):
+    """A log that has a check and one of its runs already, with the line of that run changed. Gives the import into it
+    and the check."""
+    first("self", "import", "--from", kept.path)
+    check = kept.record("checks")["check"]
+    [define] = [x for x in first.app.log.snapshot().lines if x.get("kind") == "experiment" and x["experiment"] == check]
+    line = json.loads(json.dumps(run_lines(first)["run_k_base_0"]))
+    change(line)
+    for sha in [line["document"]["sha256"], *lines.named_files(define)]:
+        new.app.log.attach(first.app.log.attached(sha))
+    assert new.app.log.append([define, line]).ok
+    return new.json("self", "import", "--from", kept.path), check
+
+
+@pytest.mark.parametrize("change", [
+    lambda line: line.update(ext={"org.example.note": {"seen": True}}),
+    lambda line: line.update(tool={"name": "another"}),
+    lambda line: line.update(harness="h", agent="a"),
+    lambda line: line["outcome"].update(observed_at="2026-10-08T10:00:00-07:00"),
+    lambda line: line["chosen"].pop("p"),
+    lambda line: line.pop("status")])
+def test_a_run_the_log_has_with_more_said_of_it_is_the_same_run(kept, new, tmp_path, capsys, change):
+    done, check = with_one_run(kept, new, Shell(tmp_path / "first", capsys), change)
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [6]
+    assert why(done, "run", "run_k_base_0") == [] and done["runs"] == {"written": 28, "unchanged": 1, "not_imported": 1}
+    shown = {r["id"]: r["used"] for r in new.json("score", "show", "--experiment", check)["runs"]}
+    assert len(shown) == 6 and shown["run_k_base_0"] is True
+
+
+@pytest.mark.parametrize("change, differs", [
+    (lambda line: line["outcome"].update(accepted=False), "outcome.accepted"),
+    (lambda line: line["outcome"].update(by="another"), "outcome.by"),
+    (lambda line: line.update(status="failed"), "status"),
+    (lambda line: line.update(cost={"usd": 2.0}), "cost.usd"),
+    (lambda line: line.update(cost={"tokens": {"input": 10, "output": 5}}), "cost.tokens"),
+    (lambda line: line.pop("chosen"), "chosen.by"),
+    (lambda line: line["chosen"].update(predicted=0.5), "chosen.predicted")])
+def test_a_run_the_log_has_with_something_else_said_of_it_is_listed(kept, new, tmp_path, capsys, change, differs):
+    done, check = with_one_run(kept, new, Shell(tmp_path / "first", capsys), change)
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [5]
+    assert why(done, "run", "run_k_base_0") == [
+        f"the log has it with another {differs}, so it cannot be in check {check} as it was: a run has one line"]
+    assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 2}
+
+
+def test_tokens_beside_the_dollars_of_a_run_are_no_other_cost():
+    from loopmath.selfcmd import importer
+
+    line = {"schema": "loopmath.harness-run/1", "id": "r", "experiment": "e", "arm": "a", "task_id": "t"}
+    paid = {**line, "cost": {"usd": 2.0}}
+    assert importer._other({**line, "cost": {"usd": 2.0, "tokens": {"input": 1, "output": 1}}}, paid) is None
+    assert importer._other({**line, "cost": {"tokens": {"input": 1, "output": 1}}}, paid) == (
+        "with another cost.usd, cost.tokens")
+    assert importer._other({**line, "cost": {"usd": 2.0, "complete": False}}, paid) == "with another cost.complete"
