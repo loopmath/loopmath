@@ -183,15 +183,20 @@ class FrontierCost:
     benchmark level, transfer errors and effort-step spreads. Their positive SD
     multipliers are fitted together by Gaussian evidence. A full ``covariance``
     can be supplied instead and is fitted as one component. Defaults share a
-    benchmark level (SD .5) and independent transfer errors (SD .8).
+    benchmark level (SD .5) and independent transfer errors (SD .8). ``fixed``
+    is a covariance that no width scales, for costs whose spread was stated.
 
     Run variance is shrunk to sigma0 using the study's sufficient statistics.
     Width refits rebuild the mean-preserving centre before fitting the posterior.
+    A stated cost is centred with the run variance its dollars are read with, so that
+    the stated mean is the one that is given back, whatever that variance is.
     """
+
+    fixed = None
 
     def __init__(self, anchor: np.ndarray, covariance: np.ndarray | None = None, *,
                  sigma0: float = .6, nu0: float = 5.0,
-                 components: dict[str, np.ndarray] | None = None) -> None:
+                 components: dict[str, np.ndarray] | None = None, fixed: np.ndarray | None = None) -> None:
         self.anchor = np.asarray(anchor, float).copy()
         if self.anchor.ndim != 1 or not len(self.anchor) or not np.all(np.isfinite(self.anchor)) \
                 or np.any(self.anchor <= 0):
@@ -207,7 +212,9 @@ class FrontierCost:
         if not components:
             raise ValueError("at least one covariance component is required")
         self.components = {str(k): np.asarray(v, float).copy() for k, v in components.items()}
-        for v in self.components.values():
+        if fixed is not None:
+            self.fixed = np.asarray(fixed, float).copy()
+        for v in (*self.components.values(), *([] if fixed is None else [self.fixed])):
             if v.shape != (self.S, self.S) or not np.all(np.isfinite(v)) or not np.allclose(v, v.T):
                 raise ValueError("covariance components must be finite symmetric S x S matrices")
             if np.linalg.eigvalsh(v).min() < -1e-9:
@@ -218,12 +225,17 @@ class FrontierCost:
         self.sx = np.zeros(self.S)
         self.sxx = np.zeros(self.S)
         self.csum = np.zeros(self.S)
+        self.sig2 = np.full(self.S, self.sigma0 ** 2)
         self._set_widths(self.widths)
         self.fit()
 
     def _prior(self, widths: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         K = sum(w * w * c for w, c in zip(widths, self.components.values())) + np.eye(self.S) * 1e-9
-        return np.log(self.anchor) - (np.diag(K) + self.sigma0 ** 2) / 2, K
+        run = self.sigma0 ** 2
+        if self.fixed is not None:
+            K = K + self.fixed
+            run = np.where(np.diag(self.fixed) > 0, self.sig2, run)
+        return np.log(self.anchor) - (np.diag(K) + run) / 2, K
 
     def _set_widths(self, widths: np.ndarray) -> None:
         self.widths = np.asarray(widths, float).copy()
@@ -253,6 +265,8 @@ class FrontierCost:
     def fit(self) -> None:
         xbar, ss = self._statistics()
         self.sig2 = (self.nu0 * self.sigma0 ** 2 + ss) / (self.nu0 + np.maximum(self.nc - 1, 0))
+        if self.fixed is not None:
+            self._set_widths(self.widths)
         O = np.flatnonzero(self.nc > 0)
         if not len(O):
             self.mc, self.Sc = self.mc0.copy(), self.Sc0.copy()
