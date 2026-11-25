@@ -146,7 +146,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -820,8 +820,8 @@ def stale_warnings(fit: F.Fit, study: Path, strict: bool) -> list[str]:
     return changes
 
 
-def identifying(fit: F.Fit, offers: Sequence[Offer]) -> int:
-    """How many offers have a run id or a ref that spells out an arm, a model id or a model family.
+def naming(fit: F.Fit) -> Callable[[str], bool]:
+    """Whether a text spells out an arm, a model id or a model family of a fit.
 
     A name of three or more characters counts wherever it appears in the text. A shorter name counts
     when it is a whole word of the text (split at anything that is not a letter or a digit)."""
@@ -830,17 +830,25 @@ def identifying(fit: F.Fit, offers: Sequence[Offer]) -> int:
         words |= {str(step["model"]["id"]).lower() for step in arm.get("steps", [])}
     long, short = {word for word in words if len(word) >= 3}, {word for word in words if 0 < len(word) < 3}
 
+    def names(text: str) -> bool:
+        text = text.lower()
+        return any(word in text for word in long) or bool(short & set(re.split(r"[^0-9a-z]+", text)))
+
+    return names
+
+
+def identifying(fit: F.Fit, offers: Sequence[Offer]) -> int:
+    """How many offers have a run id or a ref that spells out an arm, a model id or a model family."""
+    names = naming(fit)
+
     def texts(value: Any):
         if isinstance(value, dict):
             for one in value.values():
                 yield from texts(one)
         elif isinstance(value, str):
-            yield value.lower()
+            yield value
 
-    def names(text: str) -> bool:
-        return any(word in text for word in long) or bool(short & set(re.split(r"[^0-9a-z]+", text)))
-
-    return sum(any(names(text) for text in [str(fit.index["runs"][r]).lower() for r in offer.runs]
+    return sum(any(names(text) for text in [str(fit.index["runs"][r]) for r in offer.runs]
                    + list(texts(offer.refs))) for offer in offers)
 
 

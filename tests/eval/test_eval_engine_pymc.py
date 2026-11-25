@@ -20,7 +20,6 @@ from loopmath.eval import fit as FT
 from loopmath.eval import fitfile as F
 from loopmath.eval import model as M
 
-STUDY = Path(__file__).parent / "data" / "study-small"
 needs_engine = pytest.mark.skipif(not engine.available(), reason="needs the [bayes] extra")
 
 
@@ -136,9 +135,9 @@ def test_one_small_run_of_a_panel_judge_items_and_a_pairs_only_dimension(monkeyp
 
 
 @needs_engine
-def test_the_same_seed_gives_the_same_draws():
-    design = M.build(C.read_study(STUDY), C.read_document(STUDY / "rubric.json", C.SCHEMA_RUBRIC),
-                     C.read_document(STUDY / "judges.json", C.SCHEMA_JUDGES), components=["depth"])
+def test_the_same_seed_gives_the_same_draws(small):
+    design = M.build(C.read_study(small), C.read_document(small / "rubric.json", C.SCHEMA_RUBRIC),
+                     C.read_document(small / "judges.json", C.SCHEMA_JUDGES), components=["depth"])
     one = engine.sample(design.data, seed=11, draws=30, tune=30, chains=1)
     two = engine.sample(design.data, seed=11, draws=30, tune=30, chains=1)
     other = engine.sample(design.data, seed=12, draws=30, tune=30, chains=1)

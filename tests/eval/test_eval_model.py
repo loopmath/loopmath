@@ -1,6 +1,6 @@
 """The design of a fit: options, the row layout, the identification report. Pure, no engine.
 
-All data here is synthetic: the small study of the test data folder and edits of it.
+All data here is synthetic: the small study of the test data folder, as a log holds it, and edits of it.
 """
 
 from __future__ import annotations
@@ -16,13 +16,11 @@ from loopmath.eval import fitfile as F
 from loopmath.eval import model as M
 from loopmath.eval import quality as Q
 
-STUDY = Path(__file__).parent / "data" / "study-small"
-
 
 @pytest.fixture(scope="module")
-def loaded():
-    return (C.read_study(STUDY), C.read_document(STUDY / "rubric.json", C.SCHEMA_RUBRIC),
-            C.read_document(STUDY / "judges.json", C.SCHEMA_JUDGES))
+def loaded(small):
+    return (C.read_study(small), C.read_document(small / "rubric.json", C.SCHEMA_RUBRIC),
+            C.read_document(small / "judges.json", C.SCHEMA_JUDGES))
 
 
 @pytest.fixture(scope="module")
