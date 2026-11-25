@@ -1,5 +1,6 @@
 """The answers: one object, the text printed from it, and what is recorded when somebody acts on one."""
 
+import dataclasses
 import json
 import math
 import random
@@ -230,6 +231,122 @@ def test_the_text_of_an_answer_names_its_fit_and_the_runs_of_a_candidate_that_is
     assert not [x for x in listed if x.startswith("  runs")]
     everything = pipeline.describe_answer(app, None)
     assert everything["fit"] is None and not [x for x in printing.render(everything).splitlines() if x[:3] == "fit"]
+
+
+class Moving(fakes_.FakeStore):
+    """A store that another call on the same application moves at one chosen moment, as a second thread would."""
+
+    arm = None
+
+    def _now(self, window):
+        arm = type(self).arm
+        if arm and arm["window"] == window:
+            type(self).arm = None
+            return arm
+
+    def cached(self, key):
+        out = super().cached(key)
+        arm = self._now("an older refresh lands after the lookup")
+        if arm:
+            self._folded = arm["old"]
+        return out
+
+    def decisions(self, experiment):
+        out = super().decisions(experiment)
+        arm = self._now("a newer refresh lands between the runs and the stamp")
+        if arm:
+            arm["correct"]()
+            self.refresh(arm["app"].log, arm["table"])
+        return out
+
+    def runs(self, experiment):
+        arm = self._now("an older state for the runs alone")
+        if not arm:
+            return super().runs(experiment)
+        now, self._folded = self._folded, arm["old"]
+        out = super().runs(experiment)
+        self._folded = now
+        return out
+
+
+ASKED = {"next": pipeline.next_answer, "describe": pipeline.describe_answer}
+
+
+def moving(tmp_path):
+    """An application with a few scored runs, the state its store is at, and a correction of one score."""
+    app = build({"store": Moving, "log": "fake"}, home=tmp_path / "home")
+    testing.define(app, testing.a_truth(criteria={"accuracy": 0.0}), builders.Plan())
+    assert app.log.append([*a_run("g-1", "new", 0.2), *a_run("o-1", "old", 0.5)]).ok
+    table = pipeline.refresh(app)
+
+    def correct():
+        late = {**a_score("s-late", "g-1", criterion="accuracy", value=0.9, replaces="s-g-1"),
+                "at": "2026-12-01T00:00:00+00:00"}
+        assert app.log.append([late]).ok
+
+    return app, {"old": app.store._folded, "app": app, "table": table, "correct": correct}
+
+
+def fresh(app, what):
+    """The same question to an application of its own on the same log."""
+    return ASKED[what](build({"log": lambda folders: app.log}), "exp-1")
+
+
+@pytest.mark.parametrize("what", ["next", "describe"])
+@pytest.mark.parametrize("window, corrected", [
+    ("an older refresh lands after the lookup", True), ("a newer refresh lands between the runs and the stamp", False),
+    ("an older state for the runs alone", True)])
+def test_an_answer_is_of_the_state_of_its_key_though_the_store_moves_meanwhile(tmp_path, what, window, corrected):
+    """Found by the review of lane score: an answer of an older state was kept under the newer stamp, and served."""
+    app, arm = moving(tmp_path)
+    if corrected:
+        arm["correct"]()
+    Moving.arm = {**arm, "window": window}
+    try:
+        second = ASKED[what](app, "exp-1")
+        assert Moving.arm is None, "the window was not reached"
+    finally:
+        Moving.arm = None
+    third, new = ASKED[what](app, "exp-1"), fresh(app, what)
+    assert second["as_of"]["log"] == third["as_of"]["log"] == new["as_of"]["log"]
+    assert canonical(second) == canonical(third) == canonical(new)
+
+
+@pytest.mark.parametrize("what", ["next", "describe"])
+def test_a_kept_answer_of_another_state_is_not_served(tmp_path, what):
+    app, arm = moving(tmp_path)
+    old = ASKED[what](app, "exp-1")
+    arm["correct"]()
+    pipeline.refresh(app)
+    app.store.cache(pipeline.key_of(app, what, "exp-1"), old)
+    got = ASKED[what](app, "exp-1")
+    assert got["as_of"]["log"] != old["as_of"]["log"] and canonical(got) == canonical(fresh(app, what))
+
+
+@pytest.mark.parametrize("ask", [("next", "--experiment", "exp-1"), ("describe", "--experiment", "exp-1"),
+                                 ("describe",)])
+def test_a_store_that_never_stands_still_gives_no_answer_and_says_so(tmp_path, capsys, ask):
+    from loopmath import cmd
+
+    class Restless(fakes_.FakeStore):
+        moves = 0
+
+        def runs(self, experiment):
+            out = super().runs(experiment)
+            type(self).moves += 1
+            stamp = {**self._folded.as_of, "log": f"sha256:{type(self).moves:064d}"}
+            self._folded = dataclasses.replace(self._folded, as_of=stamp)
+            return out
+
+    app = build({"store": Restless, "log": "fake", "policy": "fake", "describer": "fake"}, home=tmp_path / "home")
+    testing.define(app, testing.a_truth(), builders.Plan())
+    with pytest.raises(pipeline.Moved):
+        (pipeline.next_answer if ask[0] == "next" else pipeline.describe_answer)(app, ask[-1] if ask[1:] else None)
+    assert cmd.main([*ask, "--json"], app=app) == 4
+    said = json.loads(capsys.readouterr().out)
+    assert said["schema"] == "loopmath.error/1" and "the log moved 3 times" in said["error"]
+    assert said["hint"] == "try again"
+    assert not [k for k in app.store._answers], "nothing is kept of a state that did not stand still"
 
 
 def test_the_pipeline_says_under_which_key_it_keeps_an_answer(tmp_path):

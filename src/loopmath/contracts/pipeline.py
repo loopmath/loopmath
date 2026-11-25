@@ -78,37 +78,73 @@ def _fit(app: Any, *also: str) -> dict[str, Any]:
     return {"kind": "quick", **{name: app.name_of(name) for name in (*_FIT, *also)}}
 
 
-def key_of(app: Any, what: str, experiment: str, options: Mapping[str, Any] | None = None) -> str:
-    """The key under which the answer of `next` or of `describe` is cached, on a store that was refreshed."""
+def key_of(app: Any, what: str, experiment: str, options: Mapping[str, Any] | None = None,
+           as_of: Mapping[str, Any] | None = None) -> str:
+    """The key under which the answer of `next` or of `describe` is cached, on a store that was refreshed. `as_of` is
+    the state the answer is of, when the caller has read it; else the store is asked."""
     made_by = {"next": "policy", "describe": "describer"}[what]
-    return answers.key(what, experiment, options or {}, _fit(app, made_by), app.store.as_of)
+    return answers.key(what, experiment, options or {}, _fit(app, made_by), app.store.as_of if as_of is None else as_of)
+
+
+TRIES = 3  # how often an answer is made again when the store moved while it was made
+
+
+class Moved(RuntimeError):
+    """The store moved every time an answer was made, so there is none that is of one state. Try again."""
+
+    def __init__(self) -> None:
+        super().__init__(f"the log moved {TRIES} times while the answer was made, so there is none")
+
+
+def is_of(seen: Look, store: Any, as_of: Mapping[str, Any]) -> bool:
+    """Whether a look rests on the state that a stamp names. A look reads the store more than once, and another call on
+    the same application may refresh the store in between, to a newer state or back to an older one. So the stamp of the
+    look alone does not tell: what it read must still be what the store holds, and the store must still be at the
+    stamp."""
+    ident = seen.experiment.id
+    try:
+        return (seen.state.as_of == as_of and seen.experiment == store.experiment(ident)
+                and list(seen.state.documents.values()) == list(store.runs(ident))
+                and list(seen.state.decisions) == list(store.decisions(ident)) and store.as_of == as_of)
+    except KeyError:  # the store is at a state that does not know the experiment
+        return False
+
+
+def _kept_or_made(app: Any, what: str, experiment: str, options: Mapping[str, Any] | None, make: Any) -> dict[str, Any]:
+    """An answer and its key from one state (D9). The stamp is read once, the key is made of it, and the answer is kept
+    under the key only when everything it was made from is of that stamp. A kept answer of another stamp is not served.
+    KeyError for an experiment that is not there."""
+    for _ in range(TRIES):
+        table = refresh(app)
+        as_of = dict(app.store.as_of)
+        found = app.store.experiment(experiment)
+        key = key_of(app, what, experiment, options, as_of)
+        held = app.store.cached(key)
+        if held is not None and answers.plain_as_of(held["as_of"]) == answers.plain_as_of(as_of):
+            return held
+        seen = look_at(app, found, table)
+        if is_of(seen, app.store, as_of):
+            answer = make(seen)
+            app.store.cache(key, answer)
+            return answer
+    raise Moved
 
 
 def next_answer(app: Any, experiment: str, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The answer of `next`, from the cache when the question and the state are the same."""
-    table = refresh(app)
-    found = app.store.experiment(experiment)
-    key = key_of(app, "next", experiment, options)
-    held = app.store.cached(key)
-    if held is not None:
-        return held
-    seen = look_at(app, found, table)
-    answer = app.policy.next(found, seen.engine, seen.state)
-    app.store.cache(key, answer)
-    return answer
+    """The answer of `next`, from the cache when the question and the state are the same. Raises Moved."""
+    return _kept_or_made(app, "next", experiment, options,
+                         lambda seen: app.policy.next(seen.experiment, seen.engine, seen.state))
 
 
 def describe_answer(app: Any, experiment: str | None, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The answer of `describe`, for one experiment or for everything."""
-    table = refresh(app)
-    if experiment is None:
-        return app.describer.describe(None, None, overview(app.store))
-    found = app.store.experiment(experiment)
-    key = key_of(app, "describe", experiment, options)
-    held = app.store.cached(key)
-    if held is not None:
-        return held
-    seen = look_at(app, found, table)
-    answer = app.describer.describe(found, seen.engine, seen.state)
-    app.store.cache(key, answer)
-    return answer
+    """The answer of `describe`, for one experiment or for everything. Raises Moved."""
+    if experiment is not None:
+        return _kept_or_made(app, "describe", experiment, options,
+                             lambda seen: app.describer.describe(seen.experiment, seen.engine, seen.state))
+    for _ in range(TRIES):
+        refresh(app)
+        as_of = dict(app.store.as_of)
+        seen = overview(app.store)
+        if seen.as_of == as_of == app.store.as_of:
+            return app.describer.describe(None, None, seen)
+    raise Moved

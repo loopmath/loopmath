@@ -380,6 +380,23 @@ def test_a_log_that_cannot_be_written_ends_the_command_with_words(capsys):
     assert stopped.value.code == 1 and "again" in stopped.value.hint and not capsys.readouterr().out
 
 
+@pytest.mark.parametrize("json_mode", [False, True])
+def test_a_folder_that_cannot_be_read_ends_any_command_with_words(tmp_path, capsys, json_mode):
+    """A command of a lane may meet the error where no helper of `common` stands in between."""
+    from loopmath.contracts import fakes
+
+    class Shut(fakes.FakeLog):
+        def snapshot(self):
+            raise PermissionError(13, "Permission denied", "/somewhere/log/a.jsonl")
+
+    app = build({"log": Shut, "store": "fake"}, home=tmp_path / "home")
+    assert cmd.main(["describe", *(["--json"] if json_mode else [])], app=app) == 1
+    out, err = capsys.readouterr()
+    said = json.loads(out)["error"] if json_mode else err
+    assert "/somewhere/log/a.jsonl: Permission denied" in said and "Traceback" not in out + err
+    assert json_mode or (err.startswith("error: ") and "hint: " in err)
+
+
 def test_the_application(monkeypatch):
     from loopmath import app as application
     from loopmath.contracts import fakes
