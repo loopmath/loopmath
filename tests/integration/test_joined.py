@@ -261,3 +261,31 @@ def test_10_three_laps_of_a_screen_keep_the_edits_that_help(shop):
         assert (effects[edit]["lo"] > 0) == (edit in HELPS), effects[edit]
     assert all(kept[edit] == "on" for edit in HELPS), kept
 
+
+def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(shop):
+    plain, c = (shop.customer(change=named(name)) for name in ("plain", "broken"))
+    plain.lap(), c.lap()
+    names = c.seam.break_plugins()
+    if not names:  # a fake host loads no plugin, so there is none to break
+        assert "plugins" in c.seam.fake
+        return
+    shown = c.seam.cmd("self", "plugins", "list")
+    assert shown.code == 0, shown.said
+    assert all(name in json.dumps(shown.data["warnings"]) for name in names)
+    held = {plugin["name"]: plugin for plugin in shown.data["plugins"]}
+    assert set(names) <= set(held)
+    assert not any(held[name][kind] for name in names for kind in ("commands", "generators", "adapters"))
+    helped = c.seam.cmd("--help", as_json=False)
+    assert helped.code == 0 and all(group in helped.out for group in ("experiment", "record", "score", "next"))
+    began = len(c.seam.steps)
+    ends = [stop_of(one.play()) for one in (plain, c)]
+    assert ends[0] == ends[1]
+    for name in c.frame.names:
+        assert belief(describe(c), name) == pytest.approx(belief(describe(plain), name), abs=1e-9)
+    after = c.seam.steps[began:]
+    assert {step.group for step in after} >= {"record", "score", "next", "describe"}
+    assert all(step.code == 0 for step in after), [(step.argv, step.said) for step in after if step.code]
+    for step in after:  # each command says which plugins are no good, for a person, and prints its answer as before
+        said = [line for line in step.err.splitlines() if line.startswith("warning:")]
+        assert all(any(name in line for line in said) for name in names), step.err
+
