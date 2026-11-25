@@ -26,15 +26,16 @@ def price_table(folder, rates=None, times=1.0):
 def with_columns(design, base, parts):
     """A design with a column for each value that differs from the base's, and one for each pair of them that more than
     one key has, as the designer of `experiment` makes them. `parts`, by key, name every part."""
-    marks = {}
+    marks, terms = {}, {}
     for name in parts[base]:
         for value in dict.fromkeys(p[name] for p in parts.values()):
             if value != parts[base][name]:
                 marks[f"{name}={value}"] = frozenset(k for k, p in parts.items() if p[name] == value)
+                terms[f"{name}={value}"] = ({name: value},)
     for (one, a), (two, b) in combinations(list(marks.items()), 2):
         if len(a & b) > 1 and len(a & b) < min(len(a), len(b)):
-            marks[f"{one} & {two}"] = a & b
-    return replace(design, parts=parts, columns=tuple(marks), known_spread=tuple(
+            marks[f"{one} & {two}"], terms[f"{one} & {two}"] = a & b, terms[one] + terms[two]
+    return replace(design, parts=parts, columns=tuple(marks), terms=tuple(terms.values()), known_spread=tuple(
         p for p in ("model", "effort") if p in parts[base]),
         rows={k: tuple(float(k in held) for held in marks.values()) for k in dict.fromkeys(design.keys.values())})
 

@@ -68,32 +68,36 @@ def test_an_effort_the_prior_does_not_know_is_a_column():
     assert terms.columns.T.tolist() == [[0.0, 1.0]] and terms.effort.tolist() == [0, 2]
 
 
+def two(a, b, *terms):
+    """The terms of two candidates, the base and one that has every column."""
+    experiment, design, _ = planted({"a": Arm(0.5, 1.0, a, base=True), "b": Arm(0.5, 1.0, b)}, {"t1": 0.0}, blocks=1)
+    design = replace(design, terms=terms, columns=tuple(f"column {j}" for j in range(len(terms))),
+                     rows={"a": (0.0,) * len(terms), "b": (1.0,) * len(terms)})
+    return parts.read(design, experiment, ["a", "b"])
+
+
 @pytest.mark.parametrize("values", [(False, True), (1, 2), ("slow", "fast"), (None, 0.5), (["a"], ["b"])])
 def test_an_effort_that_is_no_word_the_prior_knows_keeps_its_column_beside_a_model(values):
     """Both parts change together here, so the column of the effort marks what the one of the model does."""
-    terms = read({"a": Arm(0.5, 1.0, {"model": "m1", "effort": values[0]}),
-                  "b": Arm(0.5, 1.0, {"model": "m2", "effort": values[1]})}, columns=False)
-    assert terms.columns.shape == (2, 0)
-    experiment, design, _ = planted({"a": Arm(0.5, 1.0, {"model": "m1", "effort": values[0]}, base=True),
-                                     "b": Arm(0.5, 1.0, {"model": "m2", "effort": values[1]})}, {"t1": 0.0}, blocks=1)
-    for columns in (("model=m2", "effort=x"), ("model=m2",), ("model=m2 + effort=x",)):
-        rows = {"a": (0.0,) * len(columns), "b": (1.0,) * len(columns)}
-        terms = parts.read(replace(design, columns=columns, rows=rows), experiment, ["a", "b"])
-        assert terms.columns.T.tolist() == [[0.0, 1.0]]  # one term, whatever the designer put it in
-    plain = replace(design, columns=("effort=high",), rows={"a": (0.0,), "b": (1.0,)},
-                    parts={"a": {"model": "m1", "effort": "low"}, "b": {"model": "m1", "effort": "high"}})
-    assert parts.read(plain, experiment, ["a", "b"]).columns.shape == (2, 0)  # and a known word keeps to the tuned term
+    held = [{"model": m, "effort": e} for m, e in zip(("m1", "m2"), values)]
+    terms = two(*held, ({"model": "m2"},), ({"effort": values[1]},))
+    assert terms.columns.T.tolist() == [[0.0, 1.0]] and terms.effort.tolist() == [2, 2]
+    terms = two(*[{"effort": e} for e in values], ({"effort": values[1]},))  # and no effort is named here at all
+    assert terms.columns.T.tolist() == [[0.0, 1.0]] and terms.effort.tolist() == [N_EFFORT - 1] * 2
 
 
-@pytest.mark.parametrize("columns", [("model=m2", "prompt=v2"), ("model=m2 + prompt=v2",)])
-def test_a_part_that_moves_with_the_model_keeps_its_column(columns):
-    arms = {"a": Arm(0.5, 1.0, {"model": "m1", "prompt": "v1"}, base=True), "b": Arm(0.5, 1.0, {"model": "m2", "prompt": "v2"})}
-    experiment, design, _ = planted(arms, {"t1": 0.0}, blocks=1)
-    design = replace(design, columns=columns, rows={"a": (0.0,) * len(columns), "b": (1.0,) * len(columns)})
-    terms = parts.read(design, experiment, ["a", "b"])
-    assert terms.columns.T.tolist() == [[0.0, 1.0]]
-    alone = parts.read(replace(design, parts={"a": {"model": "m1"}, "b": {"model": "m2"}}), experiment, ["a", "b"])
-    assert alone.columns.shape == (2, 0)  # with the model alone, the tuned term is the whole of it
+def test_a_column_of_a_model_or_of_a_known_effort_has_no_term_of_its_own():
+    held = {"model": "m1", "effort": "low", "prompt": "v1"}, {"model": "m2", "effort": "high", "prompt": "v2"}
+    assert two(*held, ({"model": "m2"},), ({"effort": "high"},)).columns.shape == (2, 0)
+    for other in (({"prompt": "v2"},), ({"model": "m2", "prompt": "v2"},), ({"model": "m2"}, {"effort": "high"}), ()):
+        terms = two(*held, ({"model": "m2"},), other, ({"effort": "high"},))
+        assert terms.columns.T.tolist() == [[0.0, 1.0]]  # another part, parts together, an interaction, none said
+
+
+def test_a_column_is_known_by_its_part_and_not_by_its_rows():
+    """A prompt that moves with the model marks what the model does, and two ordinary columns may be equal."""
+    held = {"model": "m1", "prompt": "v1", "tools": "x"}, {"model": "m2", "prompt": "v2", "tools": "y"}
+    assert two(*held, ({"model": "m2"},), ({"prompt": "v2"},), ({"tools": "y"},)).columns.shape == (2, 2)
 
 
 def test_keys_whose_parts_name_no_model_have_one_together():
@@ -139,7 +143,7 @@ def test_the_step_refit_keeps_the_columns():
             for m, e, p in product(("gpt-6-sol", "b"), ("low", "high"), ("v1", "v2"))}
     experiment, design, rows = designed(arms, 12, blocks=2, form="accepted")
     engine = filled(experiment, design, rows)
-    plain = filled(experiment, replace(design, columns=(), rows={}), rows)
+    plain = filled(experiment, replace(design, columns=(), rows={}, terms=()), rows)
     post, kernel = engine._belief().post, 0.3 ** 2 * engine._terms.columns @ engine._terms.columns.T
     steps = post.prior["steps"]["q"]
     assert np.allclose(steps["base"] - plain._belief().post.prior["steps"]["q"]["base"], kernel)
