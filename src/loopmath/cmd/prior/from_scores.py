@@ -72,15 +72,15 @@ def run(args: Any, app: Any) -> int:
                        "most_runs": held["most"], "left_out": held["empty"], "statements": out}, "\n".join(text))
 
 
-def _rows(data: bytes) -> list[Any]:
-    """The JSON values of the lines. One that is not JSON is given as its text, so it is named by its number."""
+def _rows(data: bytes) -> list[tuple[int, Any]]:
+    """The numbered JSON values of the lines. One that is not JSON is given as its text, so it is named by its number."""
     from ...contracts.lines import split
     from ...contracts.values import loads
 
-    out: list[Any] = []
-    for _, text in split(data + b"\n")[0]:
+    out: list[tuple[int, Any]] = []
+    for n, text in split(data + b"\n")[0]:
         try:
-            out.append(loads(text))
-        except ValueError:
-            out.append(text)
+            out.append((n, loads(text)))
+        except (ValueError, RecursionError):
+            out.append((n, text))
     return out

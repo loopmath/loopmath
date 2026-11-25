@@ -150,6 +150,19 @@ def test_a_file_with_a_problem_writes_nothing(defined, held, why):
     assert why in give(defined, [*held], code=1)["error"] and defined.lines == []
 
 
+def test_a_line_is_named_by_its_number_in_the_file(defined):
+    held = ["", {"candidate": "new", "value": 1}, "   ", {"candidate": "new", "value": 2}, "[" * 100_000]
+    said = give(defined, held, code=1)["error"]
+    assert "line 4: value: " in said and "line 5: a JSON object" in said and "line 2" not in said
+
+
+@pytest.mark.parametrize("data", [b"", b"\n\n", b"\xff\xfe", b"\xef\xbb\xbf{}", b"\x00" * 40, b"[" * 100_000])
+def test_any_bytes_are_refused_in_words(defined, data):
+    path = defined.folder / "odd"
+    path.write_bytes(data)
+    assert "odd: " in defined.json("prior", "from-scores", "--file", path, code=1)["error"] and defined.lines == []
+
+
 def test_ten_problems_are_named(defined):
     said = give(defined, rows(nwe=[0.5] * 14), code=1)["error"]
     assert "line 10:" in said and "line 11:" not in said and said.endswith("and 4 more")

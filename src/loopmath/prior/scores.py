@@ -26,14 +26,15 @@ class BadScores(ValueError):
         self.problems = problems
 
 
-def read(found: Experiment, rows: Iterable[Any]) -> tuple[dict[str, list[float]], int]:
-    """The earlier scores of each candidate, as they were written, and how many lines gave no value. Each line holds a
-    `candidate` and a `value`, and may hold the `name` of the score; its other members are not read. Raises BadScores."""
+def read(found: Experiment, rows: Iterable[tuple[int, Any]]) -> tuple[dict[str, list[float]], int]:
+    """The earlier scores of each candidate, as they were written, and how many lines gave no value. The lines are
+    numbered. Each holds a `candidate` and a `value`, and may hold the `name` of the score; its other members are not
+    read. Raises BadScores."""
     out: dict[str, list[float]] = {}
     problems: list[str] = []
     empty = 0
     lo, hi = found.scoring_of(found.goal.score).bounds
-    for n, row in enumerate(rows, 1):
+    for n, row in rows:
         if not isinstance(row, dict) or not {"candidate", "value"} <= row.keys():
             problems.append(f"line {n}: a JSON object with candidate and value is required")
             continue
