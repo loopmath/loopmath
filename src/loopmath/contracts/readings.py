@@ -143,9 +143,10 @@ def reading_order(reading: Reading) -> tuple[Any, ...]:
 def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The readings that feed an experiment, and the rest with the reason.
 
-    Each used item is one judge's word on one run: `{run, judge, by, name, value, sd, at, ids, criteria, partial}`.
-    `value` and `sd` are on 0 to 1, higher is better. `criteria` holds the judge's criteria on 0 to 1; `partial` is
-    true when it gave only some of them. Each skipped item is `{id, run, judge, name, why}`.
+    Each used item is what one judge said of one run in one call: `{run, judge, rubric, call, by, name, value, sd, at,
+    ids, criteria, partial}`. `value` and `sd` are on 0 to 1, higher is better. `criteria` holds the judge's criteria on
+    0 to 1; `partial` is true when it gave only some of them. `rubric` and `call` are as the readings gave them, or
+    None. Of two readings of one call the newer is used. Each skipped item is `{id, run, judge, name, why}`.
     """
     ordered = sorted(readings, key=reading_order)
     replaced = {(r["run"], r["replaces"]) for r in ordered if r.get("replaces") and not r.get("study")}
@@ -156,26 +157,26 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
         skipped.append({"id": reading["id"], "run": reading["run"], "judge": reading["judge"],
                         "name": reading["name"], "why": why})
 
-    groups: dict[tuple[str, str], dict[str | None, Reading]] = {}
+    groups: dict[tuple[str, str, str | None, str | None], dict[str | None, Reading]] = {}
     for reading in ordered:
         why = _why_not(reading, experiment, judges, replaced)
         if why is not None:
             skip(reading, why)
             continue
-        of = groups.setdefault((reading["run"], reading["judge"]), {})
+        of = groups.setdefault((reading["run"], reading["judge"], reading.get("rubric"), reading.get("call")), {})
         criterion = reading.get("criterion")
         if criterion in of:
             skip(of[criterion], REPEAT)
         of[criterion] = reading
     used = []
-    for (run, judge), of in sorted(groups.items()):
+    for (run, judge, rubric, call), of in sorted(groups.items(), key=lambda g: [(v is not None, v or "") for v in g[0]]):
         total = of.pop(None, None)
         if total is not None:
             for reading in of.values():
                 skip(reading, TOTAL)
         item = _total(run, judge, judges[judge].by, total, of, experiment)
         if item is not None:
-            used.append(item)
+            used.append({**item, "rubric": rubric, "call": call})
         else:
             for reading in of.values():
                 skip(reading, WEIGHT)
