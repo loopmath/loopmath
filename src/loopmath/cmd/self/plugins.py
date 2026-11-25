@@ -64,10 +64,9 @@ def run_add(args: Any, app: Any) -> int:
 def attach(parser: argparse.ArgumentParser, app: Any = None) -> list[dict[str, Any]]:
     """Put the commands that plugins add into the whole parser, after the core's own. A group that is not there is made.
     No command of the core is replaced, and one that cannot be made says so when it is run. With no application the
-    installed plugins are loaded, and no station beside them. Gives the warnings; it never raises for a plugin."""
-    from ...contracts import warnings
+    installed plugins are loaded, and no station beside them; the contracts are loaded when there is something to warn
+    of. Gives the warnings, and never raises for a plugin."""
     from ...plugin import load_plugins
-    from ...plugin.host import COMMAND
     from ...plugin.load import FAULTS, why
 
     host = app.plugins if app is not None else load_plugins()
@@ -79,7 +78,9 @@ def attach(parser: argparse.ArgumentParser, app: Any = None) -> list[dict[str, A
         except FAULTS as exc:
             reason = why(exc)
         if reason:
-            found.append(warnings.make(COMMAND, command=" ".join(key[1:]), plugin=owner, why=reason))
+            from ...plugin import said
+
+            found.append(said.make(said.COMMAND, command=" ".join(key[1:]), plugin=owner, why=reason))
     return found
 
 

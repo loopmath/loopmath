@@ -7,8 +7,7 @@ from contextlib import redirect_stdout
 from importlib import metadata
 from typing import Any, Iterable
 
-from ..contracts import warnings
-from .host import BROKEN, UNREADABLE, Host, Plugin
+from .host import Host, Plugin
 
 GROUP = "loopmath.plugins"  # the entry point group
 FAULTS = (Exception, SystemExit)  # what a plugin may end with. An interrupt by the user is no fault of it
@@ -17,11 +16,11 @@ FAULTS = (Exception, SystemExit)  # what a plugin may end with. An interrupt by 
 def why(exc: BaseException, most: int = 300) -> str:
     """What went wrong, on one line that can be printed anywhere."""
     try:
-        said = " ".join(str(exc).split())
+        text = " ".join(str(exc).split())
     except Exception:  # noqa: BLE001 - the text of somebody else's exception
-        said = ""
-    said = f"{type(exc).__name__}: {said}" if said else type(exc).__name__
-    return said[:most].encode("utf-8", "backslashreplace").decode("utf-8")
+        text = ""
+    text = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+    return text[:most].encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def find() -> tuple[list[Any], list[dict[str, Any]]]:
@@ -40,9 +39,9 @@ def find() -> tuple[list[Any], list[dict[str, Any]]]:
             try:
                 points += [p for p in dist.entry_points if p.group == GROUP]
             except Exception as exc:  # noqa: BLE001
-                found.append(warnings.make(UNREADABLE, where=f"package {_of(dist, 'name')}", why=why(exc)))
+                found.append(_unreadable(f"package {_of(dist, 'name')}", exc))
     except Exception as exc:  # noqa: BLE001
-        found.append(warnings.make(UNREADABLE, where="the installed packages", why=why(exc)))
+        found.append(_unreadable("the installed packages", exc))
     return points, found
 
 
@@ -77,14 +76,22 @@ def load_plugins(points: Iterable[Any] | None = None) -> Host:
 
 
 def _refuse(host: Host, plugin: Plugin, reason: str) -> None:
+    from . import said
+
     host.plugins.append(Plugin(plugin.name, plugin.package, plugin.version, why=reason))
-    host.warnings.append(warnings.make(BROKEN, plugin=plugin.name, package=plugin.package, why=reason))
+    host.warnings.append(said.make(said.BROKEN, plugin=plugin.name, package=plugin.package, why=reason))
+
+
+def _unreadable(where: str, exc: BaseException) -> dict[str, Any]:
+    from . import said
+
+    return said.make(said.UNREADABLE, where=where, why=why(exc))
 
 
 def _of(dist: Any, what: str) -> str | None:
     """A package's name or version, or None when it does not say."""
     try:
-        said = getattr(dist, what, None)
+        held = getattr(dist, what, None)
     except Exception:  # noqa: BLE001 - its metadata is not there
         return None
-    return said if isinstance(said, str) else None
+    return held if isinstance(held, str) else None
