@@ -498,6 +498,56 @@ def test_a_block_with_a_key_that_failed_for_good_is_complete(monkeypatch):
     assert sizes == [8, 2] and got == [goals.Looks(1, 3), goals.Looks(2, 3), goals.Looks(3, 3)]
 
 
+def test_a_retry_does_not_take_the_budget_of_runs_that_were_handed_out_before():
+    """The budget holds the last batch and no more. A loop that is stopped in the middle of it, after a run of it
+    failed, is asked for the rest of the batch and not for the retry, and ends where the loop that was not stopped
+    ends."""
+    plan = builders.Plan(budget={"runs": 8}, more=NEVER)
+    straight, stopped = Loop(TIE, plan), Loop(TIE, plan)
+    batch = straight.ask()["runs"]
+    assert len(batch) == 8 and stopped.ask()["runs"] == batch
+    straight.fail(batch[0])
+    straight.make(batch[1:])
+    end = straight.ask()
+    assert end["action"] == "stop" and straight.look().state.made() == 8  # nothing is left for the retry
+    stopped.fail(batch[0])
+    stopped.make(batch[1:4])
+    again = stopped.ask()
+    assert again["action"] == "run" and again["runs"] == batch[4:]
+    stopped.make(again["runs"])
+    assert canonical(stopped.ask()) == canonical(end)
+
+
+def test_the_keys_of_a_block_that_had_no_run_come_without_the_retry_of_that_block():
+    """One block of three: the first run failed, and the loop is stopped before the other two are written. Two runs
+    are left of the budget. The three open keys do not fit together; the two that were handed out before do."""
+    truth = builders.with_arm(TIE, "alt", quality=0.5)
+    plan = builders.Plan(budget={"runs": 12}, more=NEVER)
+    straight, stopped = Loop(truth, plan), Loop(truth, plan)
+    batch = straight.ask()["runs"]
+    assert len(batch) == 12 and len({run["pair"] for run in batch[9:]}) == 1 and stopped.ask()["runs"] == batch
+    for found in (straight, stopped):
+        found.make(batch[:9])
+        found.fail(batch[9])
+    straight.make(batch[10:])
+    end = straight.ask()
+    assert end["action"] == "stop" and straight.look().state.made() == 12
+    again = stopped.ask()
+    assert again["action"] == "run" and again["runs"] == batch[10:]
+    stopped.make(again["runs"])
+    assert canonical(stopped.ask()) == canonical(end)
+
+
+def test_a_retry_comes_with_the_rest_of_its_batch_when_both_fit():
+    """With room for both, the runs that were handed out before come first and the retry after them, in one answer."""
+    found = Loop(plan=LONG)
+    batch = found.ask()["runs"]
+    found.fail(batch[0])
+    found.make(batch[1:4])
+    again = found.ask()["runs"]
+    assert again[:-1] == batch[4:] and again[-1]["replaces"] == batch[0]["id"] and keys(again[-1:]) == keys(batch[:1])
+
+
 # Held back tasks: what this policy does not do yet, said out loud.
 
 

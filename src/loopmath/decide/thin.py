@@ -83,12 +83,22 @@ def _place(experiment: Experiment, engine: Any, state: st.LoopState) -> _Place:
         batch = _batch(experiment, tasks, n)
         words = {key: state.status(key) for block in batch for key in block}
         done += sum(all(words[key] in ("filled", "failed") for key in block) for block in batch)
-        missing = [keys for keys in ([key for key in block if words[key] == "open"] for block in batch) if keys]
+        missing = _missing(state, batch, words)
         fit = _fitting(experiment, engine, state, missing)
         if fit or "taken" in words.values():
             return _Place(nth, done, n in begun, fit, fit[0] if fit else [])
         short = short or (missing[0] if missing else [])
     return _Place(nth, done, False, [], short)
+
+
+def _missing(state: st.LoopState, batch: list[Block], words: dict[st.Key, str]) -> list[Block]:
+    """The open keys of a batch, block by block: first the keys that had no run yet, then those with one run that
+    failed, and so on. A batch that fits is handed out whole, so its keys with no run were handed out before any retry.
+    In this order a retry never takes the budget of a run that was handed out before it. So a loop that is stopped in
+    the middle of a batch and started again is asked for the rest of that batch, as if it had not been stopped."""
+    tried = {key: len(state.keys.get(key, ())) for block in batch for key in block if words[key] == "open"}
+    return [keys for tries in sorted(set(tried.values()))
+            for keys in ([key for key in block if tried.get(key) == tries] for block in batch) if keys]
 
 
 def _fitting(experiment: Experiment, engine: Any, state: st.LoopState, missing: list[Block]) -> list[Block]:
