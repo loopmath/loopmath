@@ -74,9 +74,10 @@ def attach(parser: argparse.ArgumentParser, app: Any = None) -> list[dict[str, A
     found = [dict(w) for w in getattr(host, "warnings", ())]
     added = getattr(host, "added", {})  # the contract asks for no more than the three calls
     for key in sorted(k for k in added if k[0] == "command"):
-        owner = host.owner(key) if hasattr(host, "owner") else "?"
+        plugin = next((p for p in getattr(host, "plugins", ()) if key in p.added), None)
+        owner, ready = (plugin.name, plugin.ready) if plugin else ("?", {})
         try:
-            reason = _put(parser, key, added[key], owner)
+            reason = _put(parser, key, added[key], owner, ready)
         except FAULTS as exc:
             reason = why(exc)
         if reason:
@@ -99,9 +100,10 @@ def _attached(args: Any, app: Any) -> Any:
     return held
 
 
-def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner: str) -> str | None:
-    """Put one command into the parser. Gives why it does not work, or None."""
-    from ...plugin.load import FAULTS, quiet, why
+def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner: str, ready: dict) -> str | None:
+    """Put one command into the parser. Gives why it does not work, or None. A plugin sets a command up once in a
+    process; the parsers of other calls get the one that is `ready`."""
+    from ...plugin.load import LOCK
     from ..entry import common
 
     _, group, name = key
@@ -120,8 +122,20 @@ def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner:
         return "loopmath has a command of that name"
     says = _first_line(add) or f"a command of plugin {owner}"
     child = commands.add_parser(name, help=_plain(says), description=_plain(says))
+    with LOCK:
+        if key not in ready:
+            ready[key] = child, _set_up(child, f"{group} {name}", add)
+    commands.choices[name], reason = ready[key]
+    return reason
+
+
+def _set_up(child: argparse.ArgumentParser, called: str, add: Any) -> str | None:
+    """Let a plugin add the options of a command. Gives why it does not work, or None."""
+    from ...plugin.load import FAULTS, quiet, why
+    from ..entry import common
+
     common(child)
-    child.set_defaults(_run=_broken, _name=f"{group} {name}")
+    child.set_defaults(_run=_broken, _name=called)
     try:
         with quiet():
             run = add(child)
@@ -129,9 +143,9 @@ def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner:
             raise TypeError("it gives no function to run")
     except FAULTS as exc:
         reason = why(exc)
-        child.set_defaults(_run=_broken, _name=f"{group} {name}", _why=reason)
+        child.set_defaults(_run=_broken, _name=called, _why=reason)
         return reason
-    child.set_defaults(_run=run, _name=f"{group} {name}")  # after `add`, which may set defaults of its own
+    child.set_defaults(_run=run, _name=called)  # after `add`, which may set defaults of its own
     return None
 
 

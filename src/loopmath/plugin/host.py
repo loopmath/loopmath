@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
@@ -12,13 +12,14 @@ NAME = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 @dataclass(frozen=True)
 class Plugin:
     """A plugin that is installed: its name, the package it is in, and what it added, as keys of `Host.added`. `why` says
-    why it is not used, and is None when it is."""
+    why it is not used, and is None when it is. `ready` holds its commands that are set up."""
 
     name: str
     package: str | None = None
     version: str | None = None
     added: tuple[tuple[str, ...], ...] = ()
     why: str | None = None
+    ready: dict[tuple[str, ...], Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 class Host:
