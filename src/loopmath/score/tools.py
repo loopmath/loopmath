@@ -30,7 +30,7 @@ NAMES = {"scores import": "score study import", "scores check": "score study che
          "fit": "score fit", "judges": "score judges", "value": "score trust", "steps": "score steps",
          "simulate": "score simulate"}
 KEYS = {"rare_verdict": "rare_answer", "undecided": "untested", "undecided_when": "untested_when"}
-TOLD = ("by", "fix", "message", "notes", "problem", "reason", "warnings")  # members whose text a tool wrote
+TOLD = ("by", "fix", "holds_when", "message", "notes", "problem", "reason", "warnings")  # members that a tool wrote
 _EVAL = re.compile(rf"\b(?:loopmath )?eval ({'|'.join(NAMES)})\b")
 _HEAD = re.compile(rf"^({'|'.join(n for n in NAMES if ' ' in n)})(?=:)")  # of a refusal
 
