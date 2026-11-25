@@ -20,12 +20,16 @@ class Stop(Exception):
         self.code, self.hint = code, hint
 
 
-def open_app(args: argparse.Namespace, app: Any = None) -> Any:
-    """The application of a command: the one given, or the default one, at the folders the options name."""
+def open_app(args: argparse.Namespace, app: Any = None, checked: bool = True) -> Any:
+    """The application of a command: the one given, or the default one, at the folders the options name. A config
+    file in the root folder that cannot be used stops the command here, unless `checked` is false: a command that
+    says what is wrong with that file, or mends it, goes on."""
     from ..app import BadConfig, build, writer_in_config
 
     root, logs = getattr(args, "home", None), getattr(args, "log", None) or ()
     made = app.at(root, logs) if app is not None else build(home=home(root), logs=logs)
+    if not checked:
+        return made
     try:
         made.folders()
         if made.home is not None:

@@ -110,20 +110,39 @@ def main(argv: Sequence[str] | None = None, app: Any = None) -> int:
     def run(given: argparse.Namespace) -> int:
         return _guard(given, app)
 
-    return run_guarded(run, args, args._name) if args.json else run(args)
+    from ..ingest.base import use_home
+
+    try:
+        code = run_guarded(run, args, args._name) if args.json else run(args)
+        if app is None:  # the command line's own daily look for a newer loopmath; who brings an application has none
+            from ..update import after_command
+
+            after_command(argv, then="loopmath self skill install")  # silent on any error; it changes no exit code
+        return code
+    finally:
+        use_home(None)  # a process that runs more commands starts each with no root folder of the one before
+
+
+MENDS = ("self config", "self doctor")  # the commands that say what is wrong with a config file, or mend it
 
 
 def _guard(args: argparse.Namespace, app: Any) -> int:
+    from ..app import BadConfig
     from ..contracts.pipeline import Moved
+    from ..ingest.base import use_home
     from ..output import EXIT_LOCKED
     from .common import Stop, open_app
 
     try:
-        return args._run(args, open_app(args, app))
+        made = open_app(args, app, checked=not args._name.startswith(MENDS))
+        use_home(made.home)  # the caches follow the root folder, as the store does
+        return args._run(args, made)
     except Moved as moved:  # another call kept changing the store; nothing is wrong with the log
         stop = Stop(str(moved), EXIT_LOCKED, "try again")
     except Stop as given:
         stop = given
+    except BadConfig as exc:  # met by a command that went on with a config file that cannot be used
+        stop = Stop(str(exc))
     except BrokenPipeError:  # nobody reads what is printed
         raise
     except OSError as exc:  # a folder or a file that cannot be read or written, wherever a command met it

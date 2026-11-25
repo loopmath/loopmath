@@ -126,3 +126,15 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   salt of what was exported is kept under the root folder, and the log may be elsewhere. (`6b9c61b`, and the
   line in `app.py` at lane `prior`'s merge)
 
+
+### Self
+
+- The entry point tells the caches the root folder of each command (`ingest.base.use_home`), and takes it back when
+  the command has ended, so that a process that runs more commands starts each one clean. A command no longer has
+  to do it. (`tests/contracts/test_contracts_cmd.py`, at lane `self`'s merge)
+- After a command the command line asks `update.after_command` whether a newer loopmath is out, as today's does. A
+  caller that brings its own application, as every test and the kit do, never asks. `update` is the one module of
+  today that the skeleton of `cmd` may import. (`tests/contracts/test_contracts_imports.py`)
+- `open_app(args, app, checked=True)`: with `checked` false a config file that cannot be used does not stop the
+  command at the door. The entry point passes false for `self config` and `self doctor`, which say what is wrong
+  with that file or mend it. A `BadConfig` that such a command meets later ends it with the same words.

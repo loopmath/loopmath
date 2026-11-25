@@ -323,6 +323,49 @@ def test_the_writer_in_the_config_holds_wherever_the_folders_are(tmp_path, shell
         assert "[log] writer must be a name" in shell.json("next", "--home", home, code=1)["error"]
 
 
+def test_a_config_file_that_cannot_be_used_stops_every_command_but_those_that_mend_it(tmp_path, shell):
+    """`[log] writer` must be a name. With a number there, a command stops and names the file; `self config` goes
+    on, puts a name there, and the next command runs."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.toml").write_text("[log]\nwriter = 7\n")
+    shell("next", "--experiment", "tone-1", code=1)
+    assert "config.toml" in shell.err and "writer" in shell.err
+    assert "w1" in shell("self", "config", "set", "log.writer", "w1")
+    shell("next", "--experiment", "tone-1", code=2)
+    assert "there is no experiment" in shell.err
+    (home / "config.toml").write_text("[log\n")  # no command can mend what is not TOML; each one says where it ends
+    for argv in (("self", "config", "set", "log.writer", "w1"), ("next", "--experiment", "tone-1")):
+        shell(*argv, code=1)
+        assert "config.toml" in shell.err and "Traceback" not in shell.err
+
+
+def test_the_caches_follow_the_root_folder_while_a_command_runs_and_no_longer(tmp_path, shell, monkeypatch):
+    from loopmath.ingest import base
+
+    told = []
+    monkeypatch.setattr(base, "use_home", told.append)
+    shell("self", "plugins", "list")
+    assert told == [tmp_path / "home", None]
+    told.clear()
+    shell("next", "--experiment", "none", "--home", tmp_path / "other", code=2)  # a command that ends with an error
+    assert told == [tmp_path / "other", None]
+
+
+def test_only_the_command_line_itself_looks_for_a_newer_loopmath(tmp_path, shell, monkeypatch, capsys):
+    """After a command the command line asks, at most once a day, whether a newer loopmath is out. A caller that
+    brings its own application, as every test and the kit do, never asks."""
+    from loopmath import update
+
+    asked = []
+    monkeypatch.setattr(update, "after_command", lambda argv, **more: asked.append((list(argv), more)))
+    shell("self", "plugins", "list")
+    assert asked == []
+    argv = ["self", "plugins", "list", "--home", str(tmp_path / "own")]
+    assert cmd.main(argv) == 0
+    assert asked == [(argv, {"then": "loopmath self skill install"})]
+
+
 def test_a_command_is_added_by_adding_a_file(tmp_path, capsys, monkeypatch):
     import loopmath.cmd.ui
 

@@ -223,9 +223,11 @@ def test_status_shows_a_newer_loopmath(filled, monkeypatch):
 def test_home_reaches_the_caches(tmp_path, capsys, monkeypatch, command):
     monkeypatch.setattr(update, "fetch", lambda timeout=0: "0.0.1")
     shell = Shell(tmp_path / "home", capsys)
-    other = tmp_path / "other"
+    other, seen, real = tmp_path / "other", [], base.use_home
+    monkeypatch.setattr(base, "use_home", lambda path: (real(path), seen.append(base.cache_dir()))[1])
     shell(*command, "--home", other, "--json")
-    assert base.cache_dir() == other / "cache"
+    assert other / "cache" in seen  # while the command ran. The entry point takes the folder back when it has ended
+    assert base.cache_dir() != other / "cache"
 
 
 # Settings.

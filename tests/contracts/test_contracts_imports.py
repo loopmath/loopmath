@@ -10,7 +10,7 @@ import loopmath
 ROOT = Path(loopmath.__file__).parent
 STATIONS = ("log", "logstore", "experiment", "score", "engines", "decide", "describe", "prior", "generate", "route",
             "ui", "selfcmd", "plugin", "errors")
-OLD = ("cli", "cli_graph", "cli_registry", "cli_support", "update")  # today's command line, which goes away
+OLD = ("cli", "cli_graph", "cli_registry", "cli_support", "update")  # today's command line
 
 
 def imports(path):
@@ -65,9 +65,12 @@ def test_the_contracts_import_no_station():
 
 
 def test_the_kit_and_the_command_line_import_no_station():
-    for name, more in (("kit", ()), ("cmd", ("kit",))):
+    """One module of today is carried by the command line itself: after a command its entry point asks `update`
+    whether a newer loopmath is out."""
+    for name, more, carried in (("kit", (), ()), ("cmd", ("kit",), ("update",))):
         skeleton = [p for p in folder(name) if name == "kit" or p.parent == ROOT / name or p.name == "__init__.py"]
-        bad = bad_imports(skeleton, lambda _, used: within(used, (*STATIONS, *more, *OLD)))
+        refused = (*STATIONS, *more, *(old for old in OLD if old not in carried))
+        bad = bad_imports(skeleton, lambda _, used: within(used, refused))
         assert not bad, "\n".join(bad)
 
 
