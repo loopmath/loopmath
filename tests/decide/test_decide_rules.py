@@ -5,7 +5,7 @@ import math
 import pytest
 from decide_ways import Loop, blocks, keys
 
-from loopmath.contracts import answers, builders, goals, testing
+from loopmath.contracts import answers, builders, fakes, goals, testing
 from loopmath.contracts import state as st
 from loopmath.contracts.canon import canonical
 
@@ -283,6 +283,26 @@ def test_a_price_that_cannot_be_planned_does_not_end_it():
     sizes, answer = found.finish()
     assert sizes == [8, 8] and answer["stop"]["verdict"] == "undecided"
     assert answer["spent"] == {"runs_usd": 0.0, "judging_usd": 0.0, "unknown": 16}
+
+
+class NoPriceForNew(fakes.FakeEngine):
+    """An engine that can plan no price for the new candidate."""
+
+    def plan_price(self, keys):
+        new = self.design.key_of("new")
+        return [None if key == new else price for key, price in zip(keys, super().plan_price(keys))]
+
+
+def test_an_open_batch_whose_missing_runs_do_not_fit_ends():
+    """What is missing is a run of the base, which is too dear. A whole block has no planned price, and so would fit."""
+    truth = testing.a_truth(cost_sd=0.0)
+    found = Loop(truth, builders.Plan(budget={"runs": 200, "usd": 2.0}, more=NEVER), engine=NoPriceForNew)
+    runs = found.ask()["runs"]
+    assert len(runs) == 8
+    found.make([run for run in runs if run is not runs[0]])
+    assert runs[0]["arm"] == "old"
+    answer = found.ask()
+    assert answer["action"] == "stop" and answer["stop"]["verdict"] == "undecided"
 
 
 def test_with_no_budget_the_experiment_ends_at_the_planned_size():
