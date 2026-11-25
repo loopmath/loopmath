@@ -1,18 +1,16 @@
-"""No real date or clock time ships, from any source (lanes, sweep, e0 and rq1).
+"""No real date or clock time is in what a converter gives, from any source (lanes, sweep, e0 and rq1).
 
-Every converter's output, after the share reduction, and every shipped file (the
-runs and the manifest) are walked key by key and value by value, as the lanes
-tests do: no source date (either `YYYY-MM-DD` or `YYYYMMDD`), no UTC offset,
-every time-shaped string on the synthetic clock (`1970-...Z`), and no number
-within a year of a source time read as Unix seconds, milliseconds or
-microseconds. The price table's as-of date (`cost.tariff.date`, public, one per
-table) is the only date a run keeps; the manifest also has `built_at`, the build's
-UTC date.
+Every converter's output, after the share reduction, is walked key by key and
+value by value, as the lanes tests do: no source date (either `YYYY-MM-DD` or
+`YYYYMMDD`), no UTC offset, every time-shaped string on the synthetic clock
+(`1970-...Z`), and no number within a year of a source time read as Unix seconds,
+milliseconds or microseconds. The price table's as-of date (`cost.tariff.date`,
+public, one per table) is the only date a run keeps. The same for the shipped
+files is in `tests/prior`.
 """
 
 from __future__ import annotations
 
-import gzip
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -20,15 +18,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from loopmath.belief.design import parse_run
-from loopmath.priors import manifest, ocpdoc
+from loopmath.priors import ocpdoc
 from loopmath.priors.e0 import iter_e0
 from loopmath.priors.lanes import convert_lane
 from loopmath.priors.reduce import reduce_for_bundle
 from loopmath.priors.rq1 import normalize
 from loopmath.priors.sweep import convert_sweep_run
 
-from test_priors_bundle import SHIPPED  # noqa: E402  (same folder)
-from test_priors_lanes import _row
+from test_priors_lanes import _row  # noqa: E402  (same folder)
 from test_priors_sources import _session, rq1_doc
 from test_priors_sweep import accepted_run, rows_for
 
@@ -171,51 +168,3 @@ def test_rq1_ids_lose_the_start_stamp():
     assert (run["started_at"], run["ended_at"], run["signals"][0]["observed_at"]) == (
         "1970-01-01T00:00:00Z", "1970-01-01T02:00:00Z", "1970-01-01T02:01:00Z")
     assert doc["attempts"][0]["started_at"] == "1970-01-01T00:00:05Z"
-
-
-# ---------------------------------------------------------------- the shipped files
-def _shipped():
-    m = manifest(SHIPPED)
-    if not m.get("sources"):
-        pytest.skip("no bundle built in this checkout")
-    docs = {}
-    for name, entry in m["sources"].items():
-        with gzip.open(SHIPPED / entry["file"], "rt", encoding="utf-8") as fh:
-            docs[name] = [json.loads(line) for line in fh if line.strip()]
-    return m, docs
-
-
-# Our runs' real times fall in 2026; a Unix-seconds number within a year of that range is a leak.
-_LO = datetime(2025, 8, 1, tzinfo=timezone.utc).timestamp()
-_HI = datetime(2027, 10, 1, tzinfo=timezone.utc).timestamp()
-
-
-def _assert_clean(obj, *, allow=()):
-    for path, leaf in _walk(obj):
-        if isinstance(leaf, str):
-            if path in allow:
-                continue
-            assert not COMPACT.search(leaf), (path, leaf)
-            assert all(m.group().startswith("1970-") for m in DATE.finditer(leaf)), (path, leaf)  # notes name the epoch
-            if path[-1:] and path[-1] in TIME_KEYS:
-                assert SYNTHETIC.match(leaf), (path, leaf)
-            assert not (TIME.search(leaf) and OFFSET.search(leaf)), (path, leaf)
-        elif isinstance(leaf, (int, float)) and not isinstance(leaf, bool) and not str(path[-1]).endswith("tokens"):
-            for scale in (1, 1e3, 1e6):
-                assert not _LO <= leaf / scale <= _HI, (path, leaf)
-
-
-def test_the_shipped_runs_carry_no_real_time():
-    _, docs = _shipped()
-    assert set(docs) >= {"sweep", "e0", "rq1", "lanes"}
-    for name, runs in docs.items():
-        _assert_clean(runs)
-        for d in runs:
-            assert d["run"]["started_at"] == ocpdoc.EPOCH_TEXT, (name, d["run"]["id"])
-            assert d["run"]["ext"]["dev.loopmath.prior"]["clock"] == ocpdoc.CLOCK, (name, d["run"]["id"])
-
-
-def test_the_shipped_manifest_carries_the_build_date_only():
-    m, _ = _shipped()
-    assert re.fullmatch(r"\d{4}-\d\d-\d\d", m["built_at"])
-    _assert_clean(m, allow={("built_at",)})

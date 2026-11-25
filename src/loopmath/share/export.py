@@ -30,7 +30,6 @@ from .. import __version__
 from ..ingest.base import canonical_model
 from ..ocp.canonical import config_id
 from ..ocp.conformance import catalog_resolver
-from ..store.home import Store
 from ..taskmodel import normalize_features
 from ..types import TIERS, AcceptanceRule, Evidence
 
@@ -534,6 +533,8 @@ def write_share(obj: dict, path: Path) -> Path:
 # ---------------------------------------------------------------- store access
 def store_docs(home: Path) -> Iterator[dict]:
     """Finished run documents from the store (spec 03 section 4), through the store's index."""
+    from ..store.home import Store
+
     return Store(home).finished_docs()
 
 

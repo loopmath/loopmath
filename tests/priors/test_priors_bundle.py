@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import gzip
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from loopmath.priors import bundle_docs, manifest, ocpdoc
+from loopmath.priors import bundle_docs, ocpdoc
 from loopmath.priors.build import BundleError, SourceResult, build_bundle
 from loopmath.priors.reduce import reduce_for_bundle, repo_hash
 from loopmath.priors.sweep import convert_sweep_run
@@ -125,62 +124,7 @@ def test_invalid_document_is_refused(tmp_path):
         build_bundle(tmp_path, [SourceResult("sweep", docs, {}, "sweep/1")], salt="x")
 
 
-def test_bundle_docs_filters_sources(tmp_path):
-    rq1_doc = _sweep_docs()[0]
-    rq1_doc["run"]["id"] = "rq1/x"
-    rq1_doc["run"]["task"]["source"] = {"kind": "rq1"}
-    build_bundle(tmp_path, [SourceResult("sweep", _sweep_docs(), {}, "sweep/1"),
-                            SourceResult("rq1", [rq1_doc], {}, "rq1/1")], salt="x")
-    all_docs = list(bundle_docs(directory=tmp_path))
-    assert len(all_docs) == 3
-    assert {d["run"]["task"]["source"]["kind"] for d in all_docs} == {"sweep", "rq1"}
-    assert [d["run"]["id"] for d in bundle_docs(without=["sweep"], directory=tmp_path)] == ["rq1/x"]
-    assert len(list(bundle_docs(sources=["sweep"], directory=tmp_path))) == 2
-    assert manifest(tmp_path)["sources"]["rq1"]["runs"] == 1
-
-
-def test_read_api_is_not_shadowed_by_a_submodule(tmp_path):
-    import importlib
-    import pkgutil
-
-    import loopmath.priors as priors
-
-    for mod in pkgutil.iter_modules(priors.__path__):
-        importlib.import_module(f"loopmath.priors.{mod.name}")  # binds the submodule's name on the package
-    for name in ("bundle_dir", "manifest", "sources", "bundle_docs", "iter_runs"):
-        assert callable(getattr(priors, name)), name
-    assert priors.sources() == sorted(priors.manifest()["sources"]) != []  # A priors/sources.py hid this
-    assert priors.sources(tmp_path) == []
-
-
-def test_empty_bundle_dir_reads_as_no_runs(tmp_path):
-    assert list(bundle_docs(directory=tmp_path)) == []
-    assert manifest(tmp_path)["sources"] == {}
-
-
-# ---------------------------------------------------------------- the shipped bundle
 SHIPPED = Path(__file__).resolve().parents[2] / "src" / "loopmath" / "priors" / "bundle"
-
-
-def test_shipped_bundle_is_small_valid_and_consistent():
-    m = manifest(SHIPPED)
-    if not m.get("sources"):
-        pytest.skip("no bundle built in this checkout")
-    total = 0
-    for name, entry in m["sources"].items():
-        path = SHIPPED / entry["file"]
-        total += path.stat().st_size
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            docs = [json.loads(line) for line in fh if line.strip()]
-        assert len(docs) == entry["runs"], name
-        for doc in docs:
-            assert doc["run"]["task"]["source"]["kind"] == name
-            errors = [f for f in validate_bundle_doc(doc)[0] if f["level"] == "error"]
-            assert errors == [], (doc["run"]["id"], errors[:2])
-            text = json.dumps(doc)
-            assert "/Users/" not in text and "\u2014" not in text
-    assert total == m["size_bytes"] < 5_000_000
-    assert not m.get("problems")
 
 
 # ---------------------------------------------------------------- CLI

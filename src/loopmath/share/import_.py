@@ -38,7 +38,7 @@ ORG_PREFIX = "shared:"
 MAX_BYTES = 256 * 1024 * 1024  # decompressed size cap for one shared file
 MAX_PROBLEMS = 50
 HEX16_RE = re.compile(r"[0-9a-f]{16}\Z")
-TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})\Z")
+TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:[0-5]\d)\Z")
 
 Check = Callable[[Any, str, list], None]
 
@@ -55,8 +55,13 @@ def read_share(path: Path) -> dict:
         raise ValueError(too_big)
     with path.open("rb") as f:
         raw = f.read(MAX_BYTES + 1)
+    return parse_share(raw)
+
+
+def parse_share(raw: bytes) -> dict:
+    """The bytes of a shared file as a dict, as `read_share` reads a file. Raises ValueError when unreadable."""
     if len(raw) > MAX_BYTES:
-        raise ValueError(too_big)
+        raise ValueError(f"larger than {MAX_BYTES} bytes")
     try:
         if raw[:2] == b"\x1f\x8b":
             with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
@@ -316,7 +321,22 @@ def check_share(obj: Any) -> list[str]:
         ids = [d["run"]["id"] for d in obj["runs"]]
         if len(ids) != len(set(ids)):
             errs.append("share.runs: the same run id appears twice")
+        _check_times(obj, errs)
     return errs[:MAX_PROBLEMS]
+
+
+def _check_times(obj: dict, errs: list) -> None:
+    """The times that order the runs, read by what orders them: the form of a time does not make it one."""
+    times = [("share.created_at", obj["created_at"])]
+    for i, doc in enumerate(obj["runs"]):
+        when = doc["run"]["ext"][EXT_KEY].get("shared_at")
+        if when is not None:
+            times.append((f"share.runs[{i}].run.ext.{EXT_KEY}.shared_at", when))
+    for where, text in times:
+        try:
+            _time(text)
+        except ValueError:
+            _fail(errs, where, "not a time")
 
 
 def ocp_problems(obj: dict) -> list[str]:
@@ -427,6 +447,12 @@ def shared_runs(home: Path) -> Iterator[dict]:
             print(f"warning: skipping {path}: {problems[0]}", file=sys.stderr)
             continue
         files.append(obj)
+    yield from runs_of(files)
+
+
+def runs_of(files: list[dict]) -> Iterator[dict]:
+    """The runs of checked shares, in the order given, each under its organization node. A run id that several of them
+    hold is read once, by the rule of `shared_runs`."""
     best: dict[str, tuple] = {}
     for i, obj in enumerate(files):
         for doc in obj["runs"]:
