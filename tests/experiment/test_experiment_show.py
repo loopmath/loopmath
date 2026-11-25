@@ -136,6 +136,35 @@ def test_the_warnings_are_those_of_next_and_not_another_experiments(shell):
         assert set(said[ident]) == answered - {"prior_only"}, "that one is the engine's"
 
 
+def test_other_prices_than_those_of_the_define_line_are_told(shell, tmp_path):
+    """Dollars worked out from tokens are in the prices of now, so what is spent moves with them."""
+    shell.define(testing.an_input(budget={"usd": 60}))
+    row = testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1", model="gpt-5.6-sol",
+                        cost={"tokens": {"input": 1_000_000}})
+    assert shell.app.log.append([row]).ok
+    before = shell.json("experiment", "show", "exp-1")
+    shell.app.prices = testing.dearer(tmp_path)
+    after = shell.json("experiment", "show", "exp-1")
+    answer = shell.json("next", "--experiment", "exp-1")
+    assert not [w for w in before["warnings"] if w["code"] == "prices_changed"]
+    assert [w for w in after["warnings"] if w["code"] == "prices_changed"] == \
+        [w for w in answer["warnings"] if w["code"] == "prices_changed"] != []
+    assert after["spent"]["runs_usd"] == pytest.approx(3 * before["spent"]["runs_usd"]) and before["spent"]["runs_usd"] > 0
+    assert after["left"]["usd_left"] < before["left"]["usd_left"]
+    assert "the price table is not the one this experiment was defined with" in shell("experiment", "show", "exp-1")
+
+
+@pytest.mark.parametrize("candidates, said", [
+    (BASE, "verdict     needs to be 0.95 sure, and 6 runs of its own for the candidate it names and for the base"),
+    (NO_BASE, "verdict     needs to be 0.95 sure, and 6 runs of its own for the candidate it names"),
+])
+def test_the_runs_a_verdict_needs_are_not_those_of_every_candidate(shell, candidates, said):
+    shell.define(testing.an_input(candidates=[*candidates, {"name": "third"}], sure=0.95, min_runs=6))
+    out = shell("experiment", "show", "exp-1")
+    assert said in out.splitlines()
+    assert "each candidate" not in [x for x in out.splitlines() if x.startswith("verdict")][0]
+
+
 def test_what_was_defined_is_shown(shell):
     plan = played(shell, laps=0, budget={"runs": 61, "usd": 40})
     held = shell.json("experiment", "show", "tone-1")

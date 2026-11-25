@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+import shlex
 
 import pytest
 
@@ -101,6 +102,14 @@ def test_text_and_standard_input(shell, monkeypatch):
         "exp-1 is defined; ask what to run with: next --experiment exp-1\n"
     assert shell("experiment", "define", "--file", shell.file(given())) == \
         "exp-1 is defined already; ask what to run with: next --experiment exp-1\n"
+
+
+@pytest.mark.parametrize("ident", ["exp-1", "quality trial", "it's", "$HOME; ls", 'a "b"', "caf\u00e9", "-x"])
+def test_the_command_it_prints_can_be_run(shell, ident):
+    said = shell("experiment", "define", "--file", shell.file(given(id=ident)))
+    argv = shlex.split(said.partition("what to run with: ")[2])
+    assert shell.json(*argv)["experiment"] == ident
+    assert argv[0] == "next" and (argv[1:] == ["--experiment", ident] or argv[1:] == [f"--experiment={ident}"])
 
 
 def test_a_stored_experiment_gives_a_new_one(shell):
@@ -323,6 +332,37 @@ def test_a_define_line_that_waited_for_its_document_holds_when_it_comes(shell):
     said = shell.define(given())
     assert said["line"] == line["id"] and not said["written"]
     assert shell.app.log.read(["experiment"]) == [line]
+
+
+def test_an_id_is_refused_while_an_earlier_define_line_of_it_waits_for_its_document(shell):
+    """Defined here, it would change its tasks and its goal on the day that document arrives."""
+    theirs = given(tasks={"ids": ["remote-task"]}, goal={"kind": "cost_per_accepted", "accept_at": 4})
+    line, data = other_define(theirs)
+    late, _ = other_define(given(note="a clock that is ahead"), "2999-01-01T00:00:00+00:00")
+    shell.app.log.files["server.jsonl"] = lines.to_bytes(late)  # a later line never holds, so it keeps nothing out
+    shell.app.log.files["laptop.jsonl"] = lines.to_bytes(line)
+    before, sha = shell.in_the_log, line["document"]["sha256"]
+    said = shell.define(given(), code=1)
+    assert said["error"] == ("experiment 'exp-1' is in the log already, and what it says is not here: its define line of "
+                             f"2026-01-01T00:00:00+00:00 waits for document {sha}")
+    assert said["hint"] == (f"copy docs/{sha}.json from the log it was defined in, then define it again; or give the new "
+                            "input an id of its own")
+    assert shell.in_the_log == before, "nothing is written, and nothing is attached"
+    assert shell.define(given(id="exp-2"))["written"], "another id is free"
+    shell.app.log.attach(data)
+    assert "is defined already, with another input" in shell.define(given(), code=1)["error"]
+    assert shell.define(theirs)["line"] == line["id"]
+    assert shell.json("experiment", "show", "exp-1")["tasks"]["search"] == ["remote-task"]
+
+
+@pytest.mark.xfail(strict=True, reason="contracts: a member given twice")
+def test_a_member_given_twice_is_refused(shell):
+    """The reader of `cmd/common.py` is where it belongs, for every command."""
+    text = json.dumps(given(budget={"usd": 10})).replace('"usd": 10', '"usd": 10, "usd": 100')
+    before = shell.in_the_log
+    assert json.loads(text)["budget"] == {"usd": 100}
+    shell.define(text, code=1)
+    assert shell.in_the_log == before
 
 
 @pytest.mark.parametrize("same", [True, False])

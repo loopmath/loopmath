@@ -9,7 +9,7 @@ from typing import Any, Iterator, Mapping
 
 from ..contracts import experiment as experiments
 from ..contracts.experiment import EXPERIMENT_KEY, INPUT, BadInput, Experiment
-from ..contracts.lines import Line, resolve
+from ..contracts.lines import Line, kind_of, line_order, resolve
 from ..contracts.values import is_number, same_json
 from ..ocp import finite
 from ..output import counted
@@ -20,6 +20,14 @@ CUT = 60  # how much of a value a message shows
 
 class Taken(ValueError):
     """The id is that of an experiment with another input."""
+
+
+class Pending(ValueError):
+    """Earlier define lines of the id are in the log, and what they say is not here. `waits`: their documents."""
+
+    def __init__(self, message: str, waits: list[str]) -> None:
+        super().__init__(message)
+        self.waits = waits
 
 
 class NotWritten(ValueError):
@@ -151,9 +159,11 @@ def _margin(given: Mapping[str, Any]) -> str:
 
 def put(log: Any, line: Line, data: bytes) -> tuple[Line, bool]:
     """Write a define line and the document it names, unless the experiment is there. Gives the line that holds, and
-    whether it was written now. Raises Taken when the id has another input, and NotWritten."""
+    whether it was written now. Raises Taken when the id has another input, Pending when that cannot be known yet, and
+    NotWritten."""
     held = holding(log, line["experiment"])
     if held is None:
+        _none_pending(log, line)
         log.attach(data)
         report = log.append([line])
         if report.ok:
@@ -175,6 +185,20 @@ def holding(log: Any, ident: str) -> tuple[Line, Experiment | None] | None:
     linked = resolve(log.snapshot().lines, log.attached)
     line = linked.defines.get(ident)
     return None if line is None else (line, linked.experiments.get(ident))
+
+
+def _none_pending(log: Any, line: Line) -> None:
+    """Raises Pending when an earlier define line of the id waits for a document other than this one. The earliest line
+    of an id holds, so when that document comes it is what the experiment says, whatever was run under this one."""
+    waiting = [held for held in log.snapshot().held
+               if kind_of(held) == "experiment" and held.get("event") == "define"
+               and held["experiment"] == line["experiment"] and line_order(held) < line_order(line)
+               and held["document"]["sha256"] != line["document"]["sha256"]]
+    if waiting:
+        waits = [held["document"]["sha256"] for held in waiting]
+        raise Pending(f"experiment {line['experiment']!r} is in the log already, and what it says is not here: "
+                      + "; ".join(f"its define line of {held['at']} waits for document {sha}"
+                                  for held, sha in zip(waiting, waits)), waits)
 
 
 def differences(before: Any, now: Any, where: str = "") -> list[str]:

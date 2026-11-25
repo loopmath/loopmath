@@ -85,9 +85,16 @@ def shown(found: Experiment, state: LoopState, report: Iterable[Mapping[str, Any
         "budget": dict(said.get("budget") or {}),
         "planned": {"runs": found.budget["runs"], "for_each": each, "over": over},
         "left": goals.left(found, state), "spent": answers.spent_of(state), "runs": _counts(found, state),
-        "warnings": warnings.unique([*state.warnings, *(dict(w) for w in report  # what `next` takes of it
-                                                        if w.get("experiment") in (None, found.id))]),
+        "warnings": warnings.unique([*state.warnings, *_prices_changed(found, state),
+                                     *(dict(w) for w in report  # what `next` takes of it
+                                       if w.get("experiment") in (None, found.id))]),
         "input": said}
+
+
+def _prices_changed(found: Experiment, state: LoopState) -> list[dict[str, Any]]:
+    """What `next` says when dollars worked out from tokens are in other prices than those of the define line."""
+    changed = found.prices is not None and found.prices != state.as_of["prices"]
+    return [warnings.make("prices_changed")] if changed else []
 
 
 def _counts(found: Experiment, state: LoopState) -> dict[str, int]:
@@ -102,7 +109,7 @@ def text(held: Mapping[str, Any]) -> str:
     tasks, planned = held["tasks"], held["planned"]
     out = [f"experiment  {held['experiment']}, defined {held['at']}", f"goal        {held['goal']}",
            f"verdict     needs to be {_value(held['sure'])} sure, and {counted(held['min_runs'], 'run')} of its own for "
-           "each candidate"]
+           "the candidate it names" + (" and for the base" if any(c["base"] for c in held["candidates"]) else "")]
     for s in held["scoring"]:
         out.append(f"score       {s['name']}: {s['scale']}, {_value(s['range'][0])} to {_value(s['range'][1])}, "
                    f"{s['better']} is better")
