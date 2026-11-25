@@ -43,7 +43,8 @@ def test_a_candidate_that_joins_is_listed():
     assert design.parts["late"] == {"prompt": "v3"} and design.cost_hints == {"late": 0.5}
 
 
-def test_an_arm_that_is_not_listed_gets_a_key_that_is_not_eligible(shell):
+def test_an_arm_that_is_not_listed_gets_a_key_that_is_not_eligible(make_shell):
+    shell = make_shell(designer=PlainDesigner)
     shell.define(testing.an_input())
     arms = ("old", "new", "box")
     rows = [testing.a_row(f"r-{arm}", experiment="exp-1", arm=arm, pair="t1#1") for arm in arms]

@@ -1,4 +1,4 @@
-"""Commands run in this process, on an application with the plain designer and fakes of the rest."""
+"""Commands run in this process, on an application with the designer of parts and fakes of the rest."""
 
 import json
 
@@ -6,14 +6,14 @@ import pytest
 
 from loopmath import cmd
 from loopmath.app import INTERFACES, build
-from loopmath.experiment import PlainDesigner
+from loopmath.experiment import PartsDesigner
 
 
 class Shell:
     """Runs commands and reads what they print."""
 
     def __init__(self, capsys, folder, **use):
-        self.app = build({**dict.fromkeys(INTERFACES, "fake"), "designer": PlainDesigner, **use}, home=folder / "home")
+        self.app = build({**dict.fromkeys(INTERFACES, "fake"), "designer": PartsDesigner, **use}, home=folder / "home")
         self.capsys, self.folder, self.count = capsys, folder, 0
 
     def __call__(self, *argv, code=0):
