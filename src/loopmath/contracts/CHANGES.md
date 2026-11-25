@@ -91,3 +91,10 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   the product of, each `{part: value}`. `Design.part_of(column)` gives the part and the value of a column of one
   part, else None. `DesignerContract` holds the rows of every designer to its terms. An engine takes a column for a
   tuned one by its part, and no longer by equal row values. (`c2c7063`)
+
+### Readings
+
+- `readings.select` groups by run, judge, rubric and call, where stage 2 took the newest reading of a judge on a
+  run. Each used item is what one judge said of one run in one call, and carries `rubric` and `call`. Of two
+  readings of one call the newer is used and the other is skipped as a repeat. A scorer averages the calls and
+  takes two versions of a rubric for two judges. (`1b4bdd1`)
