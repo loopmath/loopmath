@@ -264,12 +264,14 @@ IDS = ["a:b", "A", "a", "B-1", "b-1", "B-1 ", "_x", ".x", "-x", "r" * 300, "é",
 
 def test_any_id_of_a_run_is_found_warm_and_cold(tmp_path):
     log = fakes.FakeLog()
-    report = log.append([line for i in IDS for line in (a_row(i), a_score(f"s {i[:40]}", i))])
+    scores = [a_score(f"s {i}", i) for i in IDS if len(i) < 100]  # a score line names no longer id than 200
+    report = log.append([*map(a_row, IDS), *scores])
     assert report.ok, report.to_dict()
     for store in (filled(tmp_path, log, LogStore), filled(tmp_path, log, LogStore)):
         for ident in IDS:
             doc = store.run(ident)
             assert doc["run"]["ext"]["dev.loopmath.log"]["run"] == ident
+            assert len(doc["run"]["signals"]) == (len(ident) < 100)
     assert store.folds == 0 and len(run_files(tmp_path)) == len(IDS)
     assert all(p.resolve().parent.name == "runs" for p in (generation(tmp_path) / "runs").iterdir())
 
