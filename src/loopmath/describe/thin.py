@@ -5,18 +5,13 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Mapping, Sequence
 
-from ..contracts import answers, goals, warnings
+from ..contracts import answers, goals
 from ..contracts import state as st
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import NotBuilt, Report
 from ..contracts.state import LoopState, Overview
 
 LOST_MOST = 3  # how many tasks are named for a candidate that lost to the base on them
-
-warnings.register("run_of_no_experiment",
-                  "runs that name no experiment: {count}; the belief of an experiment uses none of them",
-                  "Copy `experiment` and `arm` from the answer of `next` onto the row of a run made for an experiment.")
-
 
 class ThinDescriber:
     """What the belief holds of each candidate and of each task, what was decided, and what the log says is wrong."""
@@ -30,16 +25,16 @@ class ThinDescriber:
         return answers.describe_answer(
             experiment, engine, state, candidates=candidates, tasks=tasks,
             criteria=answers.criteria_means(experiment, state), lost_where=_lost(experiment, tasks),
-            parts=_parts(engine), warn=_said(engine, candidates))
+            parts=_parts(engine),
+            warn=answers.engine_says(engine, [c["name"] for c in candidates if c["quality"] is not None]))
 
 
 def _everything(state: Overview) -> Report:
-    """Every experiment with its count of runs, and the count of runs that name none."""
+    """Every experiment with its count of runs, and the count of runs that name none. That count is no warning: a
+    run of a judge study names no experiment, and neither does a run that was made before there was one."""
     held = [{"id": e.id, "goal": goals.describe_goal(e), "runs": len(state.states[e.id].runs)}
             for e in state.experiments]
-    others = len(state.others)
-    warn = [warnings.make("run_of_no_experiment", count=others)] if others else []
-    return answers.describe_answer(None, None, state, warn=warn, numbers={"experiments": held, "runs": others})
+    return answers.describe_answer(None, None, state, numbers={"experiments": held, "runs": len(state.others)})
 
 
 def _candidates(experiment: Experiment, engine: Any, state: LoopState) -> list[dict[str, Any]]:
@@ -91,16 +86,3 @@ def _parts(engine: Any) -> list[dict[str, Any]]:
         return engine.effects()
     except NotBuilt:
         return []
-
-
-def _said(engine: Any, candidates: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """What the engine has to say: its own notes, a candidate it does not fit, and one that rests on a prior alone."""
-    out = [warnings.make("engine_note", text=note) for note in engine.notes()]
-    for held in candidates:
-        if held["quality"] is None:
-            continue
-        if held["misfit"] not in (None, "not checked"):
-            out.append(warnings.make("misfit", candidate=held["name"], why=held["misfit"]))
-        if engine.support(goals.key_of(engine, held["name"]))["prior_only"]:
-            out.append(warnings.make("prior_only", candidate=held["name"]))
-    return out

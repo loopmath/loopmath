@@ -47,6 +47,24 @@ class Hand:
         return self.fits
 
 
+def test_the_words_of_a_goal_hold_every_digit_the_right_direction_and_a_number_as_written():
+    """Asked for by lane `experiment`: a cap of 1234567.89 read 1.23457e+06, and with a score for which lower is better
+    the goal read "a higher errors than old"."""
+    capped = goals.describe_goal(names("old", "new", cost_cap_usd=1234567.89))
+    assert capped.endswith("no more than 1234567.89 USD a run")
+    errors = [{"name": "errors", "scale": "linear", "range": [0, 10], "better": "lower"}]
+    judge = [{"id": "j1", "by": "model", "score": "errors"}]
+    for goal, words in (({"kind": "best_under_cost"}, "a higher quality in errors than old"),
+                        ({"kind": "cheapest_within_margin", "margin": 1},
+                         "a lower cost than old, with quality in errors at most 0.1 lower (on 0 to 1)")):
+        found = an_experiment(goal={"score": "errors", **goal}, scoring=errors, judges=judge)
+        assert goals.describe_goal(found) == words
+    margin = names("old", "new", kind="cheapest_within_margin", margin=0.1)
+    assert goals.describe_goal(margin, {"margin": "0.10"}) == \
+        "a lower cost than old, with quality at most 0.10 lower (on 0 to 1)"
+    assert goals.describe_goal(margin, {}) == goals.describe_goal(margin)
+
+
 def names(*given, base="old", **goal):
     return an_experiment(candidates=[{"name": n, "base": n == base} for n in given],
                          goal={"kind": "best_under_cost", "score": "quality", **goal})

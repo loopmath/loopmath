@@ -4,7 +4,6 @@ What the customer wrote is shown as it was written; every count comes from the r
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import answers, goals, warnings
@@ -26,20 +25,6 @@ ON_0_TO_1 = "(on 0 to 1)"  # how `goals.describe_goal` ends when a number of the
 # The goal.
 
 
-class _AsWritten(float):
-    """A number that prints as the customer wrote it, whatever the format asks for."""
-
-    written: str
-
-    def __new__(cls, value: Any) -> "_AsWritten":
-        made = super().__new__(cls, value)
-        made.written = json.dumps(value)
-        return made
-
-    def __format__(self, spec: str) -> str:
-        return self.written
-
-
 def goal_text(found: Experiment) -> str:
     """The goal in one sentence, with the numbers as the customer wrote them. What it means is `goals.describe_goal`."""
     goal, scoring = found.goal, found.scoring_of(found.goal.score)
@@ -47,14 +32,13 @@ def goal_text(found: Experiment) -> str:
     missing = [m for m in NUMBERS if getattr(goal, m) is not None and not is_number(said.get(m))]
     if scoring is None or missing:  # not made from an input file: the numbers are those the code reads
         return f"The goal is {goals.describe_goal(found)}."
-    written = {m: _AsWritten(said[m]) for m in NUMBERS if getattr(goal, m) is not None}
+    written = {m: json.dumps(said[m]) for m in NUMBERS if getattr(goal, m) is not None}
     lower, name, on = scoring.better == "lower", goal.score, f"(on {_range(scoring)})"
-    read = replace(goal, score=f"quality in {name}" if lower else name, **written)
-    words = goals.describe_goal(replace(found, goal=read))
+    words = goals.describe_goal(found, written)
     if words.endswith(ON_0_TO_1):
         words = words.removesuffix(ON_0_TO_1) + on
     if "accept_at" in written:
-        words += f"; a run is accepted at {name} {written['accept_at']:g} or {'less' if lower else 'more'} {on}"
+        words += f"; a run is accepted at {name} {written['accept_at']} or {'less' if lower else 'more'} {on}"
     return f"The goal is {words}{f'; for {name}, lower is better' if lower else ''}."
 
 
@@ -86,8 +70,7 @@ def shown(found: Experiment, state: LoopState, report: Iterable[Mapping[str, Any
         "planned": {"runs": found.budget["runs"], "for_each": each, "over": over},
         "left": goals.left(found, state), "spent": answers.spent_of(state), "runs": _counts(found, state),
         "warnings": warnings.unique([*state.warnings, *_prices_changed(found, state),
-                                     *(dict(w) for w in report  # what `next` takes of it
-                                       if w.get("experiment") in (None, found.id))]),
+                                     *warnings.about(report, found.id)]),  # what `next` takes of it
         "input": said}
 
 

@@ -17,6 +17,9 @@ def render(answer: Mapping[str, Any]) -> str:
     raise ValueError(f"{answer.get('schema')!r} is not the schema of an answer")
 
 
+NOT_CHECKED = "not checked"  # what an engine with no check of the fit says of every candidate
+
+
 def _num(value: Any, digits: int = 3) -> str:
     return "unknown" if value is None else f"{value:.{digits}g}"
 
@@ -110,12 +113,16 @@ def _describe(answer: Mapping[str, Any]) -> str:
         out.append(f"candidate   {held['name']}{' (' + ', '.join(marks) + ')' if marks else ''}")
         if held.get("parts"):
             out.append("  parts     " + ", ".join(f"{k}={v}" for k, v in sorted(held["parts"].items())))
+        sure = "the base, which the others are held against" if held.get("base") and held.get("sure") is None \
+            else _num(held.get("sure"))
         out += [f"  quality   {_range(held.get('quality'))}", f"  cost      {_range(held.get('cost_usd'), True)}",
-                f"  sure      {_num(held.get('sure'))}"]
+                f"  sure      {sure}"]
         if not held.get("listed", True) and held.get("not_asked_runs") is not None:
             out.append(f"  runs      {held['not_asked_runs']}, none of them asked for")  # a listed one: "rests on"
-        if held.get("misfit"):
+        if held.get("misfit") and held["misfit"] != NOT_CHECKED:
             out.append(f"  misfit    {held['misfit']}")
+    if any(held.get("misfit") == NOT_CHECKED for held in answer["candidates"]):  # once, and not as a fault of each
+        out.append("misfit      this engine does not check how well a candidate fits")
     for task in answer["tasks"]:
         if task["means"] is None:
             out.append(f"task        {task['task']}: held back, no numbers")
@@ -137,4 +144,7 @@ def _describe(answer: Mapping[str, Any]) -> str:
         out.append(f"decision    {line['id']}: {what} by {line['by']}{more}")
     for held in answer["numbers"].get("experiments", ()):
         out.append(f"holds       experiment {held['id']}: {held['runs']} runs")
+    if answer["experiment"] is None and answer["numbers"].get("runs"):
+        out.append(f"holds       {answer['numbers']['runs']} runs that name no experiment; the belief of an experiment "
+                   "uses none of them")
     return "\n".join(out + _rests(answer["rests_on"]) + _money(answer) + _tail(answer)) + "\n"

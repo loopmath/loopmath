@@ -6,7 +6,7 @@ here is added by the station itself, once, with `register`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 _REGISTRY: dict[str, tuple[str, str]] = {}
 
@@ -37,6 +37,12 @@ def make(code: str, **fields: Any) -> dict[str, Any]:
     out: dict[str, Any] = {"code": code, "text": text.format_map(shown), "hint": hint.format_map(shown)}
     out.update({k: v for k, v in fields.items() if v is not None})
     return out
+
+
+def about(report: Iterable[Mapping[str, Any]], experiment: str) -> list[dict[str, Any]]:
+    """What a store reports, without what is plainly another experiment's. The one rule of which of the store's
+    warnings an answer about an experiment holds."""
+    return [dict(w) for w in report if w.get("experiment") in (None, experiment)]
 
 
 def unique(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -76,7 +82,8 @@ register("harness_text", "run {run} names its harness as text, {harness!r}; its 
          "Give the harness as an object with a digest and factors.")
 # The log.
 register("torn_line", "the last line of {file} is cut; the rest is read",
-         "`loopmath record repair` cuts it, then send that record again.")
+         "On the machine that writes this file, `loopmath record repair` cuts it; a file of another writer is mended "
+         "where it is written. Then send that record again.")
 register("line_refused", "{place}: {why}", "Write a corrected line with a new id.")
 register("duplicate_id", "two lines have id {id!r} with different content; the one kept is {kept}",
          "Write the other one again under a new id.")

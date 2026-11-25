@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -314,16 +314,24 @@ def _claim(experiment: Experiment, held: Sequence[str] = ()) -> str:
     return f"{some}the {counted(len(experiment.held_back), 'held back task')} of the experiment"
 
 
-def describe_goal(experiment: Experiment) -> str:
-    """The goal in words, in the numbers the code reads."""
+def describe_goal(experiment: Experiment, written: Mapping[str, str] | None = None) -> str:
+    """The goal in words, in the numbers the code reads. A score for which lower is better is named as the quality in
+    it: that is what is compared, on 0 to 1 with higher as better. `written` gives, for `cost_cap_usd` or `margin`,
+    the text to print in its place, for one who shows a number as the customer wrote it."""
     goal, base = experiment.goal, experiment.base
+    scoring = experiment.scoring_of(goal.score)
+    score = f"quality in {goal.score}" if scoring is not None and scoring.better == "lower" else goal.score
+
+    def said(member: str) -> str:
+        return (written or {}).get(member) or f"{getattr(goal, member):.12g}"  # every digit of a cap, and no 1e+06
+
     if goal.kind == "best_under_cost":
-        cap = "" if goal.cost_cap_usd is None else f" at no more than {goal.cost_cap_usd:g} USD a run"
-        return (f"the highest {goal.score}" if base is None else f"a higher {goal.score} than {base}") + cap
+        cap = "" if goal.cost_cap_usd is None else f" at no more than {said('cost_cap_usd')} USD a run"
+        return (f"the highest {score}" if base is None else f"a higher {score} than {base}") + cap
     if goal.kind == "cheapest_within_margin":
         if base is None:
-            return f"the lowest cost, with {goal.score} at most {goal.margin:g} below the highest (on 0 to 1)"
-        return f"a lower cost than {base}, with {goal.score} at most {goal.margin:g} lower (on 0 to 1)"
+            return f"the lowest cost, with {score} at most {said('margin')} below the highest (on 0 to 1)"
+        return f"a lower cost than {base}, with {score} at most {said('margin')} lower (on 0 to 1)"
     return "the lowest cost for each accepted result" if base is None else \
         f"a lower cost for each accepted result than {base}"
 

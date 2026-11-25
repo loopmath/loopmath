@@ -134,23 +134,30 @@ def next_answer(experiment: Experiment, engine: Any, state: LoopState, *, action
             ("the experiment states no dollars for a point of quality" if experiment.usd_per_point is None else
              "this policy does not work out what a run is worth")
         value = {"usd": None, "why": why}
-    notes = [warnings.make("engine_note", text=n) for n in engine.notes()]
-    more = []
-    for name in experiment.names:
-        fits = engine.misfit(goals.key_of(engine, name))
-        if fits is not None and fits != "not checked":
-            more.append(warnings.make("misfit", candidate=name, why=fits))
-        if engine.support(goals.key_of(engine, name))["prior_only"]:
-            more.append(warnings.make("prior_only", candidate=name))
     answer = {
         "schema": NEXT_SCHEMA, "experiment": experiment.id, "as_of": dict(state.as_of), "fit": fit_of(engine),
         "action": action, "runs": [dict(r) for r in runs], "value": dict(value), "price_usd": price,
         "wait": dict(wait) if wait is not None else None, "stop": _stop(stop, experiment),
         "rests_on": rests_on(experiment, engine, state), "spent": spent_of(state),
         "budget": goals.left(experiment, state),
-        "warnings": warnings.unique([dict(w) for w in (*state.warnings, *notes, *more, *warn)]),
+        "warnings": warnings.unique([dict(w) for w in (*state.warnings, *engine_says(engine, experiment.names),
+                                                       *warn)]),
         "numbers": dict(numbers or {})}
     return seal(copy.deepcopy(answer))
+
+
+def engine_says(engine: Any, names: Iterable[str]) -> list[dict[str, Any]]:
+    """What the engine has to say, as warnings: its own notes, and for each of some candidates what does not fit and
+    whether it rests on a prior alone. `next` asks it of the listed candidates, `describe` of all the belief holds."""
+    out = [warnings.make("engine_note", text=note) for note in engine.notes()]
+    for name in names:
+        key = goals.key_of(engine, name)
+        fits = engine.misfit(key)
+        if fits is not None and fits != "not checked":
+            out.append(warnings.make("misfit", candidate=name, why=fits))
+        if engine.support(key)["prior_only"]:
+            out.append(warnings.make("prior_only", candidate=name))
+    return out
 
 
 def _stop(stop: Any, experiment: Experiment) -> dict[str, Any] | None:

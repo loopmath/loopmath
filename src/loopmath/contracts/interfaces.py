@@ -37,7 +37,8 @@ class ScoreInput:
 @dataclass(frozen=True)
 class ScoreResult:
     """What a scorer gives: each scored run's quality on 0 to 1 with its sd, the runs whose quality was cut to that
-    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings."""
+    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings. A
+    judge's bias and noise are None when the scorer refused the fit and so learned nothing about the judge."""
 
     quality: Mapping[str, tuple[float, float]]
     cut: tuple[str, ...] = ()

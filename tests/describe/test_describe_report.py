@@ -340,12 +340,13 @@ def test_with_no_experiment_it_lists_them_with_their_counts():
         sum(c["own_runs"] for c in one["candidates"].values())
     text = render(report).splitlines()
     assert "holds       experiment exp-1: 12 runs" in text and "holds       experiment exp-2: 0 runs" in text
-    assert [x for x in text if "name no experiment: 2" in x]
+    assert "holds       2 runs that name no experiment; the belief of an experiment uses none of them" in text
+    assert not report["warnings"]
 
 
 def test_runs_of_no_experiment_are_said_only_when_there_are_some():
-    assert "run_of_no_experiment" not in codes(report_of(filled(), None))
-    assert "run_of_no_experiment" not in codes(report_of(filled(testing.a_row("alone"))))
+    assert "name no experiment" not in render(report_of(filled(), None))
+    assert "name no experiment" not in render(report_of(filled(testing.a_row("alone"))))
 
 
 def test_an_empty_log_has_a_report():
