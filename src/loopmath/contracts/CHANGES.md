@@ -138,3 +138,19 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
 - `open_app(args, app, checked=True)`: with `checked` false a config file that cannot be used does not stop the
   command at the door. The entry point passes false for `self config` and `self doctor`, which say what is wrong
   with that file or mend it. A `BadConfig` that such a command meets later ends it with the same words.
+
+### Engine parts
+
+- `RunRow` has three more members, each None when it is not known: `at`, the time of the run as the log has it;
+  `usd_source`, `paid` or `worked_out`; and `usd_prices`, the digest of the price table that worked out dollars
+  were worked out with. `Run` in `state` has the last two too. A row made by hand may leave them out.
+  (`test_a_row_says_when_its_run_was_and_where_its_dollars_come_from`)
+- `pipeline.stated(app, experiment)` gives the stated priors as an engine takes them: in the order of what they
+  say, and not of the lines that state them. The id of a line holds the time it was written at, so the same priors
+  came in another order in another log, and an engine that takes them one after the other drew other numbers.
+  `look_at` and the kit use it. (`test_an_engine_takes_the_stated_priors_in_the_order_of_what_they_say`)
+- The full fit of an engine that has one is `refit()`; after it `fit_kind` is `full`. The contract class of an
+  engine tests it where it is there. (`EngineContract.test_an_engine_with_a_full_fit_says_so_after_it`)
+- Docstrings only: `plan_price` names a stated cost and the price of a model in its order; a row of a `Design` is 1
+  or 0 for each column; the `sd` of a statement is in the units of its `value`, and a statement on a `part` or a
+  cost against `versus` has no meaning yet.

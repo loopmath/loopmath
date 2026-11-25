@@ -835,6 +835,16 @@ class EngineThinContract:
         engine.add(rows)
         return engine, found, rows
 
+    def test_an_engine_with_a_full_fit_says_so_after_it(self) -> None:
+        """`refit()` is the name of the full fit, for an engine that has one."""
+        engine, _, _ = self.filled()
+        if not hasattr(engine, "refit"):
+            return
+        quick = engine.q(engine.keys)
+        engine.refit()
+        full = engine.q(engine.keys)
+        assert engine.fit_kind == "full" and len(full) == len(quick) and np.all(np.isfinite(full))
+
     def test_an_engine_with_no_runs_answers(self) -> None:
         found, design, _ = self.setup_one()
         engine = self.make(found, design, (), table())

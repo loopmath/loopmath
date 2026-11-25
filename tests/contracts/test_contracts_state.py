@@ -193,6 +193,58 @@ def test_a_look_leaves_the_scored_runs_in_the_state_for_the_describer():
     assert got == [seen.state.rows]
 
 
+def test_a_row_says_when_its_run_was_and_where_its_dollars_come_from():
+    """An engine takes the time of a run, whether its dollars were paid or worked out from tokens, and with which
+    price table they were worked out."""
+    from loopmath.contracts import pipeline, prices
+    from test_contracts_readings import _app
+
+    app, at = _app(), "2026-11-02T10:00:00+00:00"
+    assert app.log.append([
+        testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1", cost={"usd": 1.5}, ended_at=at),
+        testing.a_row("r-2", experiment="exp-1", arm="new", pair="t1#1", model="claude-sonnet-5",
+                      cost={"tokens": {"input": 1000, "output": 100}}),
+        testing.a_row("r-3", experiment="exp-1", arm="new", pair="t2#1", task_id="t2"),
+        *(testing.a_score(f"s-{i}", f"r-{i}", value=0.5) for i in (1, 2, 3))]).ok
+    seen = pipeline.look(app, "exp-1")
+    held = {row.run: row for row in seen.state.rows}
+    assert (held["r-1"].usd, held["r-1"].usd_source, held["r-1"].usd_prices) == (1.5, "paid", None)
+    assert held["r-2"].usd > 0 and held["r-2"].usd_source == "worked_out"
+    assert held["r-2"].usd_prices == prices.digest(prices.load(app.prices))
+    assert (held["r-3"].usd, held["r-3"].usd_source, held["r-3"].usd_prices) == (None, None, None)
+    assert [held[run].at for run in ("r-1", "r-2", "r-3")] == [at, None, None]  # a run with no time has none
+    assert st.RunRow("x", "old", "t1", 0.5, 0.0, None, None, True).at is None  # a row made by hand may leave them out
+
+
+def test_an_engine_takes_the_stated_priors_in_the_order_of_what_they_say():
+    """The id of a line holds the time it was written at, so the order of two lines of one command is not the same
+    in two logs. An engine that takes statements one after the other must not answer by that order."""
+    from types import SimpleNamespace
+
+    from loopmath.contracts import pipeline
+    from test_contracts_readings import _app
+
+    given = (("old", 0.4, "p_2"), ("new", 0.7, "p_1"), ("new", 0.7, "p_3"), ("new", 0.6, "p_0"))
+    said = [{"about": "quality", "candidate": name, "versus": None, "value": value, "sd": 0.2, "line": line}
+            for name, value, line in given]
+    one, turned = (SimpleNamespace(prior_source=SimpleNamespace(statements=lambda found, given=given: list(given)))
+                   for given in (said, said[::-1]))
+    def said_by(app):
+        return [{**statement, "line": None} for statement in pipeline.stated(app, None)]
+
+    assert [s["line"] for s in pipeline.stated(one, None)] == ["p_0", "p_1", "p_3", "p_2"]
+    assert said_by(turned) == said_by(one)  # two that say the same may change places: nothing tells them apart
+
+    app, got = _app(), []
+    assert app.log.append([testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1"), testing.a_score()]).ok
+    app._made["prior_source"] = SimpleNamespace(statements=lambda found: said[::-1])
+    made = app.use["engine"]
+    app.use["engine"] = lambda found, design, statements, table: (got.append(list(statements)),
+                                                                   made(found, design, statements, table))[1]
+    pipeline.look(app, "exp-1")
+    assert [[{**statement, "line": None} for statement in taken] for taken in got] == [said_by(one)]
+
+
 def test_a_report_on_everything_gets_each_experiment_as_a_look_leaves_it():
     from loopmath.contracts import builders, pipeline, prices, warnings
     from test_contracts_readings import _app

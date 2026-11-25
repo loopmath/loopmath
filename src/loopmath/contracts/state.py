@@ -12,7 +12,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from . import readings as rd
 from . import warnings
 from .canon import short
-from .cost import run_usd
+from .cost import COST_KEY, run_usd
 from .experiment import Experiment
 from .lines import Line, line_id, line_time, overruled, taken_keys, was_asked
 from .project import CHOSEN_KEY, LOG_KEY
@@ -40,6 +40,8 @@ class Run:
     chosen: Mapping[str, Any] | None = None
     replaces: str | None = None
     usd: float | None = None
+    usd_source: str | None = None  # `paid`, or `worked_out` from tokens
+    usd_prices: str | None = None  # the digest of the price table that dollars were worked out with
 
     @property
     def key(self) -> Key:
@@ -66,8 +68,10 @@ def fact_of(document: Mapping[str, Any]) -> Run:
     """The facts of a run's document."""
     ext = document["run"]["ext"]
     log = ext[LOG_KEY]
+    usd, source = run_usd(document)
+    table = ext[COST_KEY].get("prices") if usd is not None else None
     return Run(log["run"], log["arm"], log["task"], log.get("pair"), log.get("at"), log.get("status") or "done",
-               ext.get(CHOSEN_KEY), log.get("replaces"), run_usd(document)[0])
+               ext.get(CHOSEN_KEY), log.get("replaces"), usd, source, table)
 
 
 @dataclass
@@ -340,7 +344,10 @@ def overview(store: Any) -> Overview:
 
 @dataclass(frozen=True)
 class RunRow:
-    """One run as the engine takes it. `block` is None for a run that fills no key."""
+    """One run as the engine takes it. `block` is None for a run that fills no key. `at` is the time of the run as the
+    log has it, or None. `usd_source` says whether the dollars were `paid` or `worked_out` from tokens, and
+    `usd_prices` is the digest of the price table that worked out dollars were worked out with. Dollars that were
+    paid name no table: they are what was paid, whatever the prices are now."""
 
     run: str
     key: str
@@ -351,6 +358,9 @@ class RunRow:
     block: str | None
     asked: bool
     chosen: Mapping[str, Any] | None = None
+    at: str | None = None
+    usd_source: str | None = None
+    usd_prices: str | None = None
 
 
 def run_rows(state: LoopState, result: Any, design: Any, experiment: Experiment) -> list[RunRow]:
@@ -365,7 +375,7 @@ def run_rows(state: LoopState, result: Any, design: Any, experiment: Experiment)
         if experiment.goal.kind == "cost_per_accepted":
             value, sd = float(value >= experiment.goal.accept_at - 1e-12), 0.0
         out.append(RunRow(ident, design.key_of(run.arm), run.task, value, sd, run.usd, counted.block,
-                          NOT_ASKED not in counted.counts, run.chosen))
+                          NOT_ASKED not in counted.counts, run.chosen, run.at, run.usd_source, run.usd_prices))
     return out
 
 

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 
 from . import answers, prices as price_tables
 from . import warnings
 from .experiment import Experiment
-from .interfaces import Design, Engine, ScoreInput, ScoreResult
+from .interfaces import Design, Engine, ScoreInput, ScoreResult, Statement
 from .state import LoopState, Overview, loop_state, not_asked_warning, overview, run_rows
 
 
@@ -60,10 +61,23 @@ def scored(app: Any, found: Experiment, table: Any) -> tuple[LoopState, Design, 
     return state, design, scores
 
 
+SAYS = ("about", "candidate", "versus", "part", "value", "sd")  # what a stated prior says; the rest is where from
+
+
+def stated(app: Any, found: Experiment) -> list[Statement]:
+    """The priors stated for an experiment as an engine takes them: in the order of what they say, and not of when
+    or in which line each was stated. So two logs that state the same priors give an engine the same statements in
+    the same order, and an engine that takes them one after the other answers the same on both."""
+    def says(statement: Statement) -> str:
+        return json.dumps([statement.get(member) for member in SAYS], sort_keys=True, default=str)
+
+    return sorted(app.prior_source.statements(found), key=says)
+
+
 def look_at(app: Any, found: Experiment, table: Any) -> Look:
     """Read, score, design and fit one experiment, on a store that was refreshed with a price table."""
     state, design, scores = scored(app, found, table)
-    engine = app.engine(found, design, app.prior_source.statements(found), table)
+    engine = app.engine(found, design, stated(app, found), table)
     engine.add(state.rows)
     return Look(found, state, design, scores, engine)
 

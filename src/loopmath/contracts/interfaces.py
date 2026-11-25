@@ -62,7 +62,7 @@ class Design:
     listed: tuple[str, ...]
     parts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # by key
     columns: tuple[str, ...] = ()
-    rows: Mapping[str, tuple[float, ...]] = field(default_factory=dict)  # by key, one number per column
+    rows: Mapping[str, tuple[float, ...]] = field(default_factory=dict)  # by key: 1 or 0 for each column
     terms: tuple[tuple[Mapping[str, Any], ...], ...] = ()  # by column: the terms it is the product of
     merged: tuple[Mapping[str, Any], ...] = ()  # {parts, why}
     known_spread: tuple[str, ...] = ()  # the parts whose spread a prior knows
@@ -193,6 +193,9 @@ class Engine(Protocol):
 
     `tasks=None` means the search tasks under the experiment's task weights. A list means those tasks, with their weights
     scaled to sum to 1. Quality is on 0 to 1; cost is in USD per run.
+
+    An engine may have a full fit beside its quick one. Its name is `refit()`: after it `fit_kind` is `full`, and the
+    engine answers as before on the same runs. `self refit --full` calls it where it is there.
     """
 
     name: str
@@ -224,8 +227,9 @@ class Engine(Protocol):
         """The interval of that mean cost, at a level such as 0.9: lower (K,), upper (K,)."""
 
     def plan_price(self, keys: Sequence[str]) -> list[float | None]:
-        """What a run of each key is planned to cost: its own cost with cost evidence, else its cost hint, else the mean
-        of the planned prices that are known, else None. Never an input of a verdict."""
+        """What a run of each key is planned to cost: its own cost with cost evidence, else its cost hint, else a cost
+        that is stated for it, else what its model costs by the price table, else the mean of the planned prices that
+        are known, else None. Never an input of a verdict."""
 
     def runs(self, key: str, task: str) -> int:
         """How many runs of a key are on a task: a plain count."""
@@ -336,8 +340,11 @@ class PriorSource(Protocol):
 
     The numbers of a statement are in one set of units, whatever the scale of the experiment's scores. A quality is on
     0 to 1 and higher is better, also where it is a difference from `versus`; it may be exactly 0 or 1. Under the goal
-    `cost_per_accepted` it is the share of runs that are accepted. A cost is the dollars of one run. Whoever takes a
-    customer's number converts it at the door.
+    `cost_per_accepted` it is the share of runs that are accepted. A cost is the dollars of one run. `sd` is in the
+    units of `value`. Whoever takes a customer's number converts it at the door.
+
+    A statement is about a candidate. No command of today states one about a `part`, and nothing says yet what such a
+    statement or a cost against `versus` means: an engine leaves them unused and says so in what it notes.
 
     `statements` is what the engine of one experiment takes. `documents` is what an engine over everything takes: the
     runs of the shared priors that are active. `shared` lists those shared priors, for a person."""
