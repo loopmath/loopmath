@@ -15,17 +15,22 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping
 
+import numpy as np
 import pytest
 from test_loop import describe, named, quality, stop_of
 
-from loopmath.contracts import LOG_SCHEMA
+from loopmath.contracts import LOG_SCHEMA, pipeline
+from loopmath.contracts import prices as price_tables
 from loopmath.contracts.builders import ROW_SCHEMA, Arm, at_minute, experiment_input, with_arm
+from loopmath.contracts.state import RunRow
 from loopmath.kit.thin import checks
 from loopmath.kit.thin.customer import Customer
+from loopmath.kit.thin.events import STUDY, study_folder
 from loopmath.kit.thin.faults import FAULTS
 from loopmath.kit.thin.frame import Frame, frame
 from loopmath.kit.thin.matrix import Scenario
@@ -78,9 +83,22 @@ def earlier(c, scores: Mapping[str, float], count: int = 12):
     return step
 
 
-def study_readings(c, value: float = 0.0) -> list[dict]:
-    """One more reading of each scored run of the experiment, made for a judge study and far from the first one."""
-    return [{**c.reading(entry, call=5, value=value), "study": "study-1"} for entry in c.entries() if entry["scored"]]
+def study_on(c) -> list[str]:
+    """A judge study on the experiment's own runs comes into the log by `score study import`: a person reads each
+    scored run once more, far from the first reading. Gives the runs that were read."""
+    folder, runs = study_folder(c)
+    taken = c.seam.cmd("score", "study", "import", folder, "--study", STUDY)
+    assert taken.code == 0, taken.said
+    assert taken.data["new"] == {"runs": 0, "scores": len(runs), "pairs": 0}  # the runs are the experiment's own
+    return runs
+
+
+def study_out(c, to: str):
+    """The study as `score study export` writes it to a new folder: the answer, and each file's digest."""
+    folder = c.seam.scratch / to
+    out = c.seam.cmd("score", "study", "export", STUDY, "--out", str(folder))
+    assert out.code == 0 and out.data["not_used"] == [], out.said
+    return {**out.data, "out": None}, held_in(folder)
 
 
 def worth(parts: Mapping[str, Any]) -> float:
@@ -239,6 +257,31 @@ def test_04_a_price_change_in_the_middle_stops_nothing_and_the_answer_says_so(sh
         assert belief(describe(moved), name) == pytest.approx(belief(describe(plain), name), abs=1e-9)
 
 
+def test_04_a_candidate_that_names_its_model_has_a_planned_price_that_moves_with_the_prices_and_decides_nothing(shop):
+    """Before any run states a cost, the real engine plans a run of a candidate at the price of its model. A new
+    price table moves that price and gives no verdict. Once runs state what they cost, the plan follows them."""
+    c = shop.customer(Scenario(dollars="model_priced"))
+    first = c.ask()
+    c.seam.raise_prices(2.0)
+    moved = c.ask()
+    assert first.data["action"] == moved.data["action"] == "run"
+    assert [run["id"] for run in moved.data["runs"]] == [run["id"] for run in first.data["runs"]]
+    assert all(rests_on(moved.data, name)["own_runs"] == 0 for name in c.names)
+    assert any("price" in json.dumps(warning) for warning in moved.data["warnings"])
+    was, now = (answer.data["price_usd"]["usd"] for answer in (first, moved))
+    if "engine" in c.seam.fake:  # the fake engine knows no model: it plans no price before a run states one
+        assert was is None and now is None
+    else:
+        assert was > 0 and now == pytest.approx(2.0 * was)
+    c.lap(), c.lap()
+    answer, told = c.ask(), describe(c)
+    if now is not None and answer.data["action"] == "run":
+        each = answer.data["price_usd"]["usd"] / len(answer.data["runs"])
+        assert each < 0.1 * now / len(moved.data["runs"])  # what the runs cost counts before what the model costs
+    assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
+    assert c.ask().out == answer.out and describe(c).out == told.out  # a warm store and a rebuilt one agree
+
+
 def later_runs(c, after: str) -> None:
     """One more run of every candidate on every task, made and read after a time. Nobody asked for them."""
     tasks = sorted({entry["row"]["task_id"] for entry in c.entries()})
@@ -347,19 +390,23 @@ def test_07_earlier_scores_never_decide_alone(shop):
 
 
 def test_11_a_judge_study_on_the_experiment_s_own_runs_changes_nothing_in_next(shop):
-    c = shop.customer()
-    c.lap(), c.lap()
+    plain, c = (shop.customer(change=named(name)) for name in ("plain", "studied"))
+    for one in (plain, c):
+        one.lap(), one.lap()
     before, told = c.ask(), describe(c)
-    lines = study_readings(c)
-    assert len(lines) >= 16
-    scored = c.seam.cmd("score", "add", c.seam.file("study.jsonl", lines))
-    assert scored.code == 0, scored.said
+    runs = study_on(c)
+    assert len(runs) >= 16
     after = c.ask()
     assert before.data["as_of"] != after.data["as_of"]
     assert {k: v for k, v in core(after.data).items() if k != "warnings"} == \
         {k: v for k, v in core(before.data).items() if k != "warnings"}
     for name in c.frame.names:
         assert candidate(describe(c).data, name) == candidate(told.data, name)
+    assert study_out(c, "study-out")[0]["counts"]["scores"] == len(runs)  # and the study itself is whole
+    ends = [one.play() for one in (plain, c)]  # the loop ends as the loop of a customer with no study
+    assert stop_of(ends[1]) == stop_of(ends[0]) and len(c.entries()) == len(plain.entries())
+    for name in c.frame.names:
+        assert belief(describe(c), name) == pytest.approx(belief(describe(plain), name), abs=1e-9)
 
 
 def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(shop):
@@ -374,14 +421,17 @@ def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(sh
     assert sent.code == 0, sent.said
     taken = c.seam.cmd("prior", "import", shared)
     assert taken.code == 0 and taken.data["written"] and taken.data["runs"] > 0, taken.said
-    assert c.seam.cmd("score", "add", c.seam.file("study.jsonl", study_readings(c))).code == 0
+    runs = study_on(c)
     stop = c.play()
     acted = c.act(stop)
     assert acted is not None and acted.code == 0, acted and acted.said
     answer, told, priors = c.ask(), describe(c), c.seam.cmd("prior", "show", "--experiment", c.experiment)
     assert priors.code == 0 and [held["runs"] for held in priors.data["shared"]] == [taken.data["runs"]]
+    study = study_out(c, "study-before")
+    assert study[0]["counts"]["scores"] == len(runs)
     assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
     assert c.ask().out == answer.out and describe(c).out == told.out
+    assert study_out(c, "study-after") == study
     assert c.seam.cmd("prior", "show", "--experiment", c.experiment).out == priors.out
     assert checks.rebuilt(c, answer) == []
     assert checks.rebuilt(c, told, "describe", "--experiment", c.experiment) == []
@@ -410,6 +460,67 @@ def test_08_an_experiment_defined_from_another_is_the_same_but_for_its_id_and_pl
     now = first.ask()  # the loop of the second moved nothing in the first
     assert core(now.data)["rests_on"] == core(was.data)["rests_on"] and now.data["action"] == was.data["action"]
     assert stop_of(first.play()) == ("adopt", "new")
+
+
+def pin():
+    """The pin of lane `engine-parts` and its helpers: the runs of a grid of models and efforts, and what the
+    frontier before the rewrite says of them (tests/engines/test_engines_pin.py)."""
+    folder = str(Path(__file__).resolve().parents[1] / "engines")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import engine_worlds
+    import test_engines_pin
+
+    return test_engines_pin, engine_worlds
+
+
+def test_09_a_frontier_given_as_parts_has_the_posterior_of_the_frontier_before_the_rewrite(shop):
+    """Three models at two efforts are six candidates with parts, defined by the command, and the runs of the pin
+    come as rows that say pass or fail. Where the designer and the engine are real, three things hold.
+
+    The design has a column for each model and each effort but the base's, and nothing more. On that design and
+    the runs as the pin gives them, the engine has the pinned posterior. And through the commands the cost is the
+    pin's, and the quality is close to it and a little wider: a scorer reads a pass or fail from a row as it reads
+    a judge, and gives each reading an sd, where the frontier before the rewrite took it as it stood."""
+    pinned, worlds = pin()
+    settings = [(model, effort) for model in pinned.MODELS for effort in pinned.EFFORTS]
+    fr = frame(Scenario(scores="pass_fail"))
+    arms = {f"k{i}": Arm(0.5, 1.0, {"model": model, "effort": effort}, base=i == 0)
+            for i, (model, effort) in enumerate(settings)}
+    truth = replace(fr.truth, arms=arms, tasks={f"t{t}": 0.0 for t in range(pinned.TASKS)})
+    plan = replace(fr.plan, id="grid", blocks=1, budget={"runs": 2 * len(pinned.data())})
+    c = shop.customer(planted=replace(fr, truth=truth, plan=plan, experiment=experiment_input(truth, plan), base="k0",
+                                      winner=f"k{len(settings) - 1}"))
+    (c.seam.scratch / "prices").mkdir()
+    c.seam.app.prices = worlds.price_table(c.seam.scratch / "prices").path  # the prices the pin was made with
+    start = plan.start
+    rows = [{"schema": ROW_SCHEMA, "id": run, "experiment": c.experiment, "task_id": f"t{t}", "arm": f"k{s}",
+             "started_at": at_minute(start, 2 * i), "ended_at": at_minute(start, 2 * i + 1), "cost": {"usd": usd},
+             "outcome": {"accepted": bool(passed), "observed_at": at_minute(start, 2 * i + 1)}}
+            for i, (run, s, t, passed, usd) in enumerate(pinned.data())]
+    assert c.seam.add(rows, "grid.jsonl").code == 0
+    told = describe(c)
+    assert sorted(listed(told)) == sorted(arms)
+    if {"designer", "engine"} & set(c.seam.fake):
+        return
+    look = pipeline.look(c.seam.app, c.experiment)
+    keys = [look.design.key_of(name) for name in arms]
+    assert len(look.design.columns) == len(pinned.MODELS) + len(pinned.EFFORTS) - 2
+
+    engine = c.seam.app.engine(look.experiment, look.design, (), price_tables.load(c.seam.app.prices))
+    engine.add([RunRow(run, keys[s], f"t{t}", float(passed), 0.0, usd, f"t{t}#1", True)
+                for run, s, t, passed, usd in pinned.data()])
+    mean, cov = engine.normal(keys)
+    for mine, theirs in ((mean, pinned.Q), (cov[0], pinned.COV_FIRST), (np.diag(cov), pinned.VARIANCES),
+                         (engine.c(keys), pinned.COST)):
+        assert pinned.close(mine, theirs)
+
+    mean, cov = look.engine.normal(keys)
+    wider = np.sqrt(np.diag(cov)) / np.sqrt(pinned.VARIANCES)
+    assert pinned.close(look.engine.c(keys), pinned.COST)
+    assert np.max(np.abs(mean - np.array(pinned.Q))) < 0.01 and 1.0 <= wider.min() and wider.max() < 1.2
+    for name, shown in zip(arms, mean):
+        assert belief(told, name)[0] == pytest.approx(shown, abs=1e-6)
 
 
 def test_10_the_candidates_of_a_screen_join_the_loop_and_get_runs(shop):

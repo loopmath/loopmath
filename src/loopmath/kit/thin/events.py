@@ -29,7 +29,10 @@ from .seam import Step, candidate, rests_on
 
 MOVED = 0.02  # how far a candidate's quality may move when another one joins with no run
 
-STUDY = "study-1"
+STUDY, READER = "study-1", "reader-1"
+# The files of a study folder, as `score study import` reads them. A customer writes them by hand.
+STUDY_FILES = {"rubric.json": "loopmath.eval-rubric/1", "judges.json": "loopmath.eval-judges/1",
+               "runs.jsonl": "loopmath.eval-runs/1", "scores.jsonl": "loopmath.eval-scores/1"}
 
 
 @dataclass(frozen=True)
@@ -250,19 +253,58 @@ def _join_holds(c: Customer, did: Injected, final: Step) -> list[str]:
 
 # A judge study on the experiment's own runs
 
+def study_folder(c: Customer, value: float = 0.0) -> tuple[str, list[str]]:
+    """A judge study on the experiment's own runs, as the folder a customer writes: a person reads every run that
+    has a score once more, and far from the first reading. Gives the folder, and the runs that were read."""
+    rows = [entry["row"] for entry in c.entries() if entry["scored"] and entry["now"] and not failed(entry)]
+    rubric, judges, runs, scores = STUDY_FILES.values()
+    held = {
+        "rubric.json": {"schema": rubric, "id": "rub", "version": "1",
+                        "components": [{"id": "quality", "scale": {"kind": "fraction"}}]},
+        "judges.json": {"schema": judges, "anchor": [READER], "judges": [{"id": READER, "kind": "person"}]},
+        "runs.jsonl": [{"schema": runs, "run": row["id"], "input": row["task_id"], "arm": row["arm"],
+                        "steps": [{"step": "final", "model": {"id": "m", "family": "f"}}]} for row in rows],
+        "scores.jsonl": [{"schema": scores, "id": f"reading-{n}", "run": row["id"], "component": "quality",
+                          "judge": READER, "call": f"call-{n}", "value": value, "rubric": "rub@1",
+                          "observed_at": row["ended_at"]} for n, row in enumerate(rows)],
+    }
+    folder = Path(c.seam.file("study.txt", f"the study of {len(rows)} runs is in the folder beside this file\n"))
+    folder = folder.with_suffix("")
+    folder.mkdir()
+    for name, content in held.items():
+        lines = isinstance(content, list)
+        text = "".join(json.dumps(row) + "\n" for row in content) if lines else json.dumps(content, indent=1) + "\n"
+        (folder / name).write_text(text, encoding="utf-8")
+    return str(folder), [row["id"] for row in rows]
+
+
 def _study(c: Customer) -> Injected:
-    """One more reading of every run that has a score, far from the first one and marked as a study's."""
+    """A person reads every run that has a score once more, far from the first reading, as a judge study. The
+    study comes into the log by `score study import`. While that is not built, its readings go to `score add`,
+    each marked as the study's."""
     before = c.ask(keep=False)
-    lines = [{**c.reading(entry, call=5, value=0.0), "study": STUDY} for entry in c.entries()
-             if entry["scored"] and entry["now"] and not failed(entry)]
-    step = c.seam.cmd("score", "add", c.seam.file("study.jsonl", lines))
-    return _wrap(c, [step], [line["id"] for line in lines], before)
+    folder, runs = study_folder(c)
+    step = c.seam.cmd("score", "study", "import", folder, "--study", STUDY)
+    if step.unbuilt:
+        lines = [{**c.reading(entry, call=5, value=0.0), "study": STUDY} for entry in c.entries()
+                 if entry["row"]["id"] in runs]
+        step = c.seam.cmd("score", "add", c.seam.file("study.jsonl", lines))
+    return _wrap(c, [step], runs, before)
 
 
 def _study_holds(c: Customer, did: Injected, final: Step) -> list[str]:
-    out = [f"`score add` of a study's readings exited {step.code}: {step.said}" for step in did.steps if step.code]
+    out = [f"the import of a judge study exited {step.code}: {step.said}" for step in did.steps if step.code]
     if not did.ids:
         out.append("no run had a score when the study began")
+    new = did.steps[0].data.get("new") if did.steps[0].code == 0 else None
+    if new is not None and (new["runs"], new["scores"]) != (0, len(did.ids)):
+        out.append(f"a study on {len(did.ids)} runs of the experiment brought {new['runs']} runs of its own and "
+                   f"{new['scores']} readings")
+    if new is not None:
+        out_to = c.seam.scratch / "out" / f"study-{len(c.seam.steps)}"
+        back = c.seam.cmd("score", "study", "export", STUDY, "--out", str(out_to), keep=False)
+        if back.code or back.data["not_used"] or back.data["counts"]["scores"] != len(did.ids):
+            out.append(f"the study does not come back out of the log as it went in: {back.said}")
     return out + _same_answer(did.before, did.after, "a judge study on the experiment's own runs")
 
 
