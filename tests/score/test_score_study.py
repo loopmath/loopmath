@@ -598,7 +598,8 @@ def test_a_folder_that_does_not_define_the_judge_of_its_readings_is_refused(shel
     assert 'unknown judge "judge-cheap"' in shell.err and shell.stamp() == stamp
     change_rows(folder, C.SCORES_FILE, lambda rows: [r for r in rows if r["judge"] != "judge-cheap"])
     change_rows(folder, C.PAIRS_FILE, lambda rows: [r for r in rows if r["judge"] != "judge-cheap"])
-    shell.json("study", "import", folder, "--study", "s")
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert 'unknown judge "judge-cheap"' in shell.err and shell.stamp() == stamp
     assert same_tables(shell.tables("s"), study.read_folder(SMALL)) and shell.json("study", "check", "s")["ok"]
 
 

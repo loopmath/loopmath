@@ -78,7 +78,8 @@ class Tables:
 @dataclass
 class Joined:
     """The definitions of a study as one. `unlike` names the items, the runs and the judges that two of them give
-    different content, and `earlier` holds the judges that the newest does not have, and which of them are anchors."""
+    different content, and `earlier` holds the judges of joined logs that the newest does not have, and which of them
+    are anchors."""
 
     definition: Any
     unlike: dict[str, list[str]] = field(default_factory=dict)
@@ -147,7 +148,8 @@ def join(definitions: Mapping[str, Any]) -> Joined:
     """The definitions of one study, by their digests and the newest last, as one. The items and the runs are those of
     all of them, the rubric and the judges those of the newest, and the value file the newest there is. An item or a run
     that two of them give different content is not in it: which of the two is right is not guessed. Nor is it of a
-    judge, unless one definition of the judge came after the other."""
+    judge, unless one definition of the judge came after the other. Definitions that each came after the others are of
+    one log, whose judges are those of the newest alone."""
     if len(definitions) == 1:
         return Joined(*definitions.values())
     found = {sha: definition_of(value) for sha, value in definitions.items()}
@@ -166,12 +168,14 @@ def join(definitions: Mapping[str, Any]) -> Joined:
         for row in one.judges["judges"]:
             judges.setdefault(row["id"], {})[sha] = row
     unlike["judges"], earlier = [], {"judges": [], "anchor": []}
+    after = {sha: _after(one) for sha, one in definitions.items()}
+    joined = any(a not in after[b] and b not in after[a] for a in after for b in after if a != b)
     for ident, by in sorted(judges.items()):
-        past = {sha for other in by for sha in _after(definitions[other])}
+        past = {sha for other in by for sha in after[other]}
         last = [row for sha, row in by.items() if sha not in past]
         if any(not same(row, last[0]) for row in last):
             unlike["judges"].append(ident)
-        elif not any(row["id"] == ident for row in newest.judges["judges"]):
+        elif joined and not any(row["id"] == ident for row in newest.judges["judges"]):
             sha, row = list(by.items())[-1]
             earlier["judges"].append(row)
             earlier["anchor"] += [ident] if ident in found[sha].judges["anchor"] else []
