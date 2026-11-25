@@ -77,3 +77,17 @@ Asked for by the lanes of stage 2 in their reports, or found by their reviews. T
   of a number. (`ff54187`)
 - `[log] writer` in the root config is read by the application and handed to the log's factory as `writer`. A log
   reads no config itself. (`254da6a`, `6a937ab`)
+
+## After `stage-2`, in `stage-3`
+
+Asked for by the lanes of stage 3 in their reports, or found by their reviews. The commit is on `int-stage3`.
+
+### Interfaces
+
+- `LoopState.rows` is new: the scored runs as the engine takes them, one `RunRow` per run, set by
+  `pipeline.look_at`. A describer reads what a run showed there, and does not make it again from the readings. It
+  is None for a state that nothing scored. (`7cdf58e`)
+- `Design.terms` is new: what each column marks, in the order of `columns`. An entry is the terms the column is
+  the product of, each `{part: value}`. `Design.part_of(column)` gives the part and the value of a column of one
+  part, else None. `DesignerContract` holds the rows of every designer to its terms. An engine takes a column for a
+  tuned one by its part, and no longer by equal row values. (`c2c7063`)
