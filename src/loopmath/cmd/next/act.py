@@ -17,7 +17,8 @@ def add(group: Any) -> None:
     which.add_argument("--answer", metavar="FILE", help="the answer, as next --json printed it, or - for standard input")
     which.add_argument("--id", metavar="ID", help="the id of an answer that is still kept")
     parser.add_argument("--experiment", metavar="ID", help="the experiment (default: that of the answer)")
-    parser.add_argument("--candidate", metavar="NAME", help="the candidate to adopt (default: that of the answer)")
+    parser.add_argument("--candidate", metavar="NAME",
+                        help="the candidate to adopt against the answer (default: the one it adopts)")
     parser.add_argument("--target", metavar="ID", help="the decision to overrule")
     parser.add_argument("--why", metavar="TEXT", help="the reason, kept in the line")
 
@@ -54,6 +55,8 @@ def run(args: Any, app: Any) -> int:
         line = made()
     except ValueError as exc:
         raise Stop(str(exc), EXIT_USER, names if args.did == "adopt" and args.candidate is None else None) from None
+    if args.did == "adopt" and args.candidate is None and answers.against(line):
+        raise Stop(f"the answer does not say to adopt {line['candidate']}", EXIT_USER, names)
     if args.did == "adopt" and line["candidate"] not in found.names:
         raise Stop(f"{line['candidate']!r} is not a candidate of experiment {ident!r}", EXIT_USER, names)
     for _ in range(TRIES):  # the line's own stamp is that of the moment it is written

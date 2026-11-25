@@ -1,6 +1,9 @@
 """The integration test: a made up customer plays the loop through the public commands only, and the 21
 assertions of plans/02-thin-path.md section 6.2 hold. The number of each assertion is in its test's name.
 
+Two things are read past the commands, because a command cannot say them of itself: the bytes of the log's
+files, for what was really written, and a copy of the log with nothing beside it, for what the log alone gives.
+
 Where an assertion needs a command that comes with a lane that is not merged yet, that part is left out until
 the command is there; `conftest.py` fails the test when it is missing after its lane is merged.
 """
@@ -14,6 +17,7 @@ import pytest
 
 from loopmath.contracts import LOG_SCHEMA
 from loopmath.contracts.builders import at_minute
+from loopmath.kit.thin import checks
 from loopmath.kit.thin.customer import Killed
 from loopmath.kit.thin.faults import FAULTS
 from loopmath.kit.thin.frame import TASKS
@@ -58,10 +62,14 @@ def statuses(step) -> set[str]:
     return {line["status"] for line in line_reports(step)}
 
 
-def quality(c, name: str) -> float | None:
+def describe(c):
     described = c.seam.cmd("describe", "--experiment", c.experiment)
     assert described.code == 0, described.said
-    return candidate(described.data, name)["quality"]
+    return described
+
+
+def quality(c, name: str) -> float | None:
+    return candidate(describe(c).data, name)["quality"]
 
 
 def test_01_record_check_finds_no_problem_in_a_clean_loop(shop):
@@ -74,11 +82,13 @@ def test_01_record_check_finds_no_problem_in_a_clean_loop(shop):
 def test_02_the_adapter_run_twice_adds_nothing(shop):
     c = shop.customer()
     c.play()
-    lines, answer = c.seam.lines("run"), c.ask()
+    lines, files, answer = c.seam.lines("run"), c.seam.files_text(), c.ask()
     again = c.seam.add([entry["row"] for entry in c.entries()])
     assert again.code == 0, again.said
     assert statuses(again) == {"unchanged"}
+    assert [line["id"] for line in line_reports(again)] == [entry["row"]["id"] for entry in c.entries()]
     assert c.seam.lines("run") == lines
+    assert c.seam.files_text() == files  # not one byte more in the log's files
     assert c.ask().out == answer.out
 
 
@@ -90,6 +100,7 @@ def test_03_a_run_killed_and_started_again_adds_no_second_line(shop):
     assert c.play().data["action"] == "stop"
     ids = [json.loads(line)["id"] for line in c.seam.lines("run")]
     assert len(ids) == len(set(ids)) == len(c.entries())
+    assert checks.one_line_each(c) == []  # and so it is in the files: each row once, as it was sent
 
 
 def test_04_a_lost_cost_is_unknown_never_0_and_does_not_move_a_goal_with_no_cost(shop):
@@ -133,6 +144,29 @@ def test_06_a_candidate_whose_build_changed_under_the_same_name_is_reported(shop
     assert c.ask().out == before.out
 
 
+def test_06_two_harnesses_under_one_candidate_are_kept_in_the_rows_and_reported_by_record_check(shop):
+    c = shop.customer()
+    builds: dict[str, str] = {}
+    for _ in range(20):
+        answer = c.ask()
+        assert answer.data["action"] == "run", answer.out
+        for entry in c.launch(answer.data["runs"]):
+            if entry["row"]["arm"] == "new" and len(builds) < 2:
+                entry["row"]["harness"] = builds[entry["row"]["id"]] = f"build-{len(builds) + 1}"
+            c.record(entry)
+        if len(builds) == 2:
+            break
+    assert sorted(builds.values()) == ["build-1", "build-2"]
+    shown = {row["id"]: row.get("harness") for row in map(json.loads, c.seam.lines("run"))}
+    written = {line["id"]: line.get("harness") for _, line in c.seam.written() if line.get("id") in builds}
+    assert {i: shown[i] for i in builds} == written == builds  # the log keeps what tells the two builds apart
+    assert c.ask().code == 0
+    check = c.seam.cmd("record", "check")
+    if not check.unbuilt:
+        said = json.dumps(check.data["problems"])
+        assert "harness" in said and "new" in said, check.said
+
+
 def test_07_with_no_score_next_waits_and_names_the_runs_and_a_late_score_moves_it(shop):
     c = shop.customer()
     made, waiting = rows_until_it_waits(c)
@@ -172,6 +206,7 @@ def test_10_the_log_split_over_two_files_gives_the_same_answers_apart_from_as_of
     a, b = one.play(), two.play()
     assert {"runner-a.jsonl", "runner-b.jsonl"} <= set(two.seam.file_names())
     assert core(a.data) == core(b.data)
+    assert core(describe(one).data) == core(describe(two).data)
 
 
 def test_11_delete_the_store_ask_again_on_the_same_files_same_bytes(shop):
@@ -179,8 +214,11 @@ def test_11_delete_the_store_ask_again_on_the_same_files_same_bytes(shop):
     c.lap(), c.lap()
     for ask in (c.ask, c.play):  # in the middle of the loop, and at its end
         answer = ask()
-        c.seam.forget_store()
+        assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
         assert c.ask().out == answer.out
+        # the same with the cached answer changed first, and on a copy of the log with no store beside it
+        assert checks.rebuilt(c, answer) == []
+        assert checks.rebuilt(c, describe(c), "describe", "--experiment", c.experiment) == []
 
 
 @pytest.mark.parametrize("truth", ["gain_0.30", "loss_0.10"])
@@ -268,7 +306,7 @@ def test_17_a_new_price_table_moves_worked_out_dollars_and_not_paid_ones(shop):
         assert was["prices"] != now["prices"] and was["log"] == now["log"]
         assert any("price" in json.dumps(warning) for warning in new.data["warnings"])
         assert not any("price" in json.dumps(warning) for warning in old.data["warnings"])
-        c.seam.forget_store()
+        assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
         assert c.ask().out == new.out  # a warm store and a rebuilt one agree
 
 
@@ -289,7 +327,7 @@ def test_18_next_act_with_an_answer_older_than_the_log_writes_that_answer_with_b
 @pytest.mark.parametrize("goal", ["cost_cap", "margin", "per_accepted"])
 def test_19_a_goal_with_cost_in_it_and_no_dollars_gets_no_adopt_and_names_cost(shop, goal):
     stop = shop.customer(Scenario(goal=goal, dollars="missing_all")).play().data["stop"]
-    assert stop["verdict"] not in ("adopt", "keep")
+    assert stop["verdict"] == "undecided"  # `best` would be a verdict on cost too
     assert "cost" in json.dumps(stop["not_checked"])
 
 
