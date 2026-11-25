@@ -40,13 +40,12 @@ def run(args: Any, app: Any) -> int:
 
     def make() -> list[dict[str, Any]]:
         found = app.store.experiment(ident)
-        keys, alike = app.designer.design(found, ()).keys, source.candidates(found)
+        alike = source.candidates(found)
         earlier, held["empty"] = scores.read(found, rows)
-        new = [state.line_of(found, said, at) for said in scores.statements(found, keys, earlier, weight, come_from)]
+        new = [state.line_of(found, said, at) for said in scores.statements(found, alike, earlier, weight, come_from)]
 
         def ours(line: Any) -> bool:
-            name = line["statement"]["candidate"]
-            return any(keys.get(name) == keys[n] or alike.get(name) == alike[n] for n in earlier)
+            return alike.get(line["statement"]["candidate"]) in {alike[n] for n in earlier}
 
         mine = [x for x in source.earlier_of(found) if ours(x)]
         held["most"], held["lines"] = scores.most_runs(found, weight), new
@@ -56,9 +55,9 @@ def run(args: Any, app: Any) -> int:
         def made(line: Any) -> tuple[Any, ...]:
             return *state.says(line["statement"]), source.source_of(line["statement"]).get("sha256")
 
-        if {made(x) for x in mine} == {made(x) for x in new}:  # the same file again
-            used = {x["id"] for x in source.select(found)[0]}
-            held["lines"] = [x for n in found.names for x in mine if x["statement"]["candidate"] == n and x["id"] in used]
+        used = [x for x in source.select(found)[0] if source.is_earlier(x) and ours(x)]
+        if {made(x) for x in used} == {made(x) for x in new}:  # the same file, and it is the one in use
+            held["lines"] = [x for n in found.names for x in used if x["statement"]["candidate"] == n]
             return []
         raise Stop("earlier scores of " + ", ".join(dict.fromkeys(x["statement"]["candidate"] for x in mine)) +
                    " are in already, and to count some twice would weigh too much", hint="take them out first: "

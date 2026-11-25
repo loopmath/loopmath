@@ -9,8 +9,8 @@ from typing import Any, Iterable, Mapping, Sequence
 from ..contracts import readings
 from ..contracts.experiment import Experiment
 from ..contracts.values import is_number, near
-from . import state
 from .source import EARLIER
+from .state import sd_worth
 
 NAMED = 10  # how many problems of a file are named
 LEAST = 1e-6  # the fewest runs the scores of a candidate can be set to weigh
@@ -77,14 +77,6 @@ def statements(found: Experiment, keys: Mapping[str, str], earlier: Mapping[str,
                     "value": _mean([_quality(found, v) for v in scores]), "sd": sd_worth(runs),
                     "source": {"kind": EARLIER, **source, "scores": len(scores), "mean": _mean(scores), "runs": runs}})
     return out
-
-
-def sd_worth(runs: float) -> float:
-    """The sd of a statement that weighs that many runs, and not a rounding more."""
-    sd = math.sqrt(state.SPREAD / runs)
-    while state.SPREAD / (sd * sd) > runs:
-        sd = math.nextafter(sd, math.inf)
-    return sd
 
 
 def _quality(found: Experiment, value: float) -> float:

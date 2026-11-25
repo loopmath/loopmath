@@ -20,7 +20,7 @@ def shown(priors: Priors, found: Experiment | None, known: Sequence[str] = (),
     """The statements of an experiment that hold and those that are not used, each with the one that is used instead,
     the shared priors that are active, and the prior data that ships: what a belief starts from now, or with the `meta`
     of a kept fit, what that one started from."""
-    held, left = ([], []) if found is None else (select(found)[0], priors.not_used(found))
+    held, left = ([], []) if found is None else select(found)
     return {"schema": SHOW_SCHEMA, "experiment": None if found is None else found.id, "experiments": list(known),
             "statements": [statement(x) for x in held],
             "not_used": [{**statement(x), "instead": instead["id"], "why": why} for x, instead, why in left],

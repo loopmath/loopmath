@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
 
 from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Statement
-from ..contracts.lines import Line, resolve
+from ..contracts.lines import Line, line_id, resolve
 from ..contracts.values import is_name
+from ..harness_runs.rows import run_id_for
+from ..share import export
 from ..share import import_ as share
+from . import state
 
 EARLIER = "scores"  # the kind of source of a statement that was made from earlier scores
+OURS = "holds the runs of this root folder, which are in the log already"
 
 
 @dataclass(frozen=True)
@@ -31,10 +36,12 @@ class Shared:
 
 
 class Priors:
-    """Implements `PriorSource`, on a log."""
+    """Implements `PriorSource`, on a log. What counts of it is chosen in one place for each kind: `select` for the
+    statements, `_files` for the shared priors. `home` is the root folder, where the salt of what was exported is kept;
+    with none it is looked for where the log is kept, each time, since the salt may come later."""
 
-    def __init__(self, log: Any) -> None:
-        self.log = log
+    def __init__(self, log: Any, home: Path | None = None) -> None:
+        self.log, self._home = log, home
         self._read: dict[str, dict[str, Any] | str] = {}  # by sha256: a share, or why the file is none
 
     def statements(self, experiment: Experiment) -> list[Statement]:
@@ -50,18 +57,33 @@ class Priors:
     def shared(self, experiment: Experiment | None = None) -> list[Shared]:
         """The shared priors that are active: for an experiment, or with none, those that hold for every one."""
         out = []
-        for line in self._imports(experiment):
-            sha, held = line["document"]["sha256"], self._file(line)
+        for line, held in self._files(experiment):
             more = {"problem": held} if isinstance(held, str) else {
                 "source": share.org_node(held["org_hash"]), "created_at": held["created_at"], "runs": len(held["runs"])}
-            out.append(Shared(line["id"], line["at"], line.get("experiment"), sha, **more))
+            out.append(Shared(line["id"], line["at"], line.get("experiment"), line["document"]["sha256"], **more))
         return out
 
     def documents(self, experiment: Experiment | None = None) -> list[tuple[str, dict[str, Any]]]:
         """The runs of those shared priors, as OCP documents, each with its source. A run that several files hold is
         there once, as it was shared last."""
-        files = [held for line in self._imports(experiment) if isinstance(held := self._file(line), dict)]
+        files = [held for _, held in self._files(experiment) if isinstance(held, dict)]
         return [(doc["run"]["ext"][share.EXT_KEY]["source"], doc) for doc in share.runs_of(files)]
+
+    def _files(self, experiment: Experiment | None) -> list[tuple[Line, dict[str, Any] | str]]:
+        """The shared files that were imported, each with the share it holds, or with why it is not used: it holds none,
+        or it holds our own runs, which logs that were joined can bring in."""
+        imports = self._imports(experiment)
+        is_ours = owner(self.home, (x for line in self.log.read(("run",)) for x in run_ids(line))) if imports else None
+        out = []
+        for line in imports:
+            held = self._file(line)
+            out.append((line, OURS if isinstance(held, dict) and is_ours(held) else held))
+        return out
+
+    @property
+    def home(self) -> Path | None:
+        """The root folder that the salt of what was exported is in."""
+        return home_of(self.log) if self._home is None else self._home
 
     def _imports(self, experiment: Experiment | None) -> list[Line]:
         if experiment is not None:
@@ -89,6 +111,38 @@ def share_of(data: bytes) -> dict[str, Any] | str:
     return "; ".join(problems) if problems else held
 
 
+def run_ids(line: Line) -> set[str]:
+    """The ids the document of a run line can have: that of the line, of a document attached to it, and of the row as
+    `contracts.project` turns it into one."""
+    row = {k: v for k, v in line.items() if k not in ("chosen", "document", "replaces")}
+    if line.get("experiment") is not None:
+        row.pop("outcome", None)
+    if isinstance(row.get("harness"), str):
+        del row["harness"]
+    return {line_id(line), run_id_for(line), run_id_for(row)}
+
+
+def home_of(log: Any) -> Path | None:
+    """The root folder a log is kept in: the nearest folder above its own that holds the salt of what was exported. None
+    when there is none, so when nothing was exported from it."""
+    folder = getattr(log, "folder", None)
+    return None if folder is None else next((p for p in Path(folder).parents if export.salt_path(p).is_file()), None)
+
+
+def owner(home: Path | None, runs: Iterable[str]) -> Callable[[dict[str, Any]], bool]:
+    """Whether a share is of this root folder, for a share at a time: it is of our organization, or one of its runs is one
+    of these by the id our salt gives it. The salt stays when the organization is set or renamed. Nothing is made, and
+    before the first export there is no salt and nothing is ours."""
+    if home is None or not export.salt_path(home).is_file():
+        return lambda held: False
+    try:
+        salt, org = export.load_salt(home), export.store_org(home)
+    except (OSError, ValueError):
+        return lambda held: False
+    mine, known = export.org_hash(salt, org), {export.hashed(salt, "run", run) for run in runs}
+    return lambda held: held["org_hash"] == mine or any(doc["run"]["id"] in known for doc in held["runs"])
+
+
 def select(experiment: Experiment) -> tuple[list[Line], list[tuple[Line, Line, str]]]:
     """The statements of an experiment that hold, and those that do not, each with the one that holds instead and why.
 
@@ -98,9 +152,11 @@ def select(experiment: Experiment) -> tuple[list[Line], list[tuple[Line, Line, s
     all its lines for it, so the names that share a weight keep their shares. A statement that was made by hand, or of
     a part, or of a difference, always holds.
 
-    A later line that says the same as one in its own import is left out too: it is a copy."""
+    A later line that says the same as one in its own import is left out too: it is a copy. An import that was written
+    with more weight than a candidate may have, under an older rule, is capped here, and its log line stays as it is."""
     alike, first, said = candidates(experiment), {}, set()
     held: list[Line] = []
+    together: dict[str, list[int]] = {}  # by candidate, where in `held` its earlier scores are
     left: list[tuple[Line, Line, str]] = []
     for line in experiment.priors:
         if line["event"] != "prior":
@@ -113,10 +169,18 @@ def select(experiment: Experiment) -> tuple[list[Line], list[tuple[Line, Line, s
         winner = first.setdefault(one, line)
         if import_of(line) == import_of(winner) and (one, name) not in said:
             said.add((one, name))
+            together.setdefault(one, []).append(len(held))
             held.append(line)
         else:
             left.append((line, winner, f"earlier scores of {winner['statement']['candidate']} are in already, in line "
                                        f"{winner['id']}, and a candidate takes one import of them"))
+    for places in together.values():
+        weights = [state.weight(held[i]["statement"]) for i in places]
+        total = sum(weights)
+        if total > experiment.min_runs * (1 + 1e-9):  # what is at the limit but for a rounding is left as it is
+            for i, each in zip(places, weights):
+                sd = state.sd_worth(each * experiment.min_runs / total)
+                held[i] = {**held[i], "statement": {**held[i]["statement"], "sd": sd}}
     return held, left
 
 

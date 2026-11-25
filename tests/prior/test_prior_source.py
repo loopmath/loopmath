@@ -1,6 +1,7 @@
 """The prior source: what it gives is what the lines of the log say."""
 
 import copy
+import hashlib
 import json
 import shutil
 
@@ -311,6 +312,116 @@ def test_several_aliases_of_one_import_keep_their_share(tmp_path, capsys):
     join(one, two)
     assert {s["candidate"]: (s["value"], weight(s)) for s in one.statements} == alone
     assert sum(w for _, w in alone.values()) <= 2 + 1e-9
+
+
+ALIKE = [{"name": "old", "base": True}, {"name": "new", "parts": {"prompt": "v2"}},
+         {"name": "new-2", "parts": {"prompt": "v2"}}]
+BOTH = [*[{"candidate": "new", "value": 0.8}] * 2, *[{"candidate": "new-2", "value": 0.2}] * 2]
+
+
+def test_names_with_identical_parts_share_one_weight_whatever_the_designer_says(shell):
+    """The designer of this application gives every name a key of its own. Two names for one candidate are one (D3)."""
+    shell.define(min_runs=2, candidates=ALIKE)
+    done = shell.json("prior", "from-scores", "--file", shell.file(*BOTH))
+    assert [one["runs"] for one in done["statements"]] == [1, 1]
+    assert sum(weight(s) for s in shell.statements) <= 2 + 1e-9 and len(shell.statements) == 2
+
+
+def test_the_weight_is_the_same_after_a_rebuild_and_with_the_real_log(tmp_path, capsys):
+    shell = Shell(capsys, tmp_path, log="real", store="real")
+    shell.define(min_runs=2, candidates=ALIKE)
+    shell.json("prior", "from-scores", "--file", shell.file(*BOTH))
+    before = shell.statements
+    assert sum(map(weight, before)) <= 2 + 1e-9
+    shell.app.store.rebuild(shell.app.log, prices.load(shell.app.prices))
+    assert Shell(capsys, tmp_path, log="real", store="real").statements == before
+
+
+def heavy(shell, names, runs, at="2026-11-02T00:00:00+00:00", sha="a" * 64, values=(0.2, 0.4)):
+    """Lines as `from-scores` wrote them before, for names that each weigh so many runs."""
+    made = []
+    for n, name in enumerate(names):
+        line = a_line("prior", f"p-{n + 1}", statement={
+            "about": "quality", "candidate": name, "versus": None, "value": values[n], "sd": (0.25 / runs) ** 0.5,
+            "source": {"kind": "scores", "file": "f", "sha256": sha, "scores": 2, "mean": 0.5, "runs": runs}})
+        made.append({**line, "at": at})
+    assert shell.app.log.append(made).ok
+    return made
+
+
+def test_an_import_that_was_written_with_too_much_weight_is_capped_where_it_is_read(shell):
+    shell.define(min_runs=2, candidates=ALIKE)
+    written = heavy(shell, ["new", "new-2"], 2)
+    one, two = shell.statements
+    assert weight(one) + weight(two) <= 2 + 1e-9
+    assert weight(one) == pytest.approx(weight(two)) and weight(one) == pytest.approx(1)
+    assert one["value"] == written[0]["statement"]["value"] and one["candidate"] == "new"
+    held = shell.json("prior", "show")["statements"]
+    assert [x["sd"] for x in held] == [one["sd"], two["sd"]] and [x["runs"] for x in held] == [1, 1]
+    assert [x["statement"]["sd"] for x in shell.lines] == [x["statement"]["sd"] for x in written]  # the log stays
+    assert shell("prior", "show").count("weighs 1 run at most") == 2
+
+
+def test_one_name_that_was_written_with_too_much_weight_is_capped_too(shell):
+    shell.define(min_runs=2, candidates=ALIKE)
+    heavy(shell, ["new"], 5)
+    (one,) = shell.statements
+    assert weight(one) <= 2 + 1e-9 and weight(one) == pytest.approx(2)
+
+
+def test_names_that_weigh_less_than_the_limit_are_left_as_they_are(shell):
+    shell.define(min_runs=2, candidates=ALIKE)
+    for n, line in enumerate(heavy(shell, ["new", "new-2"], 1)):
+        assert shell.statements[n]["sd"] == line["statement"]["sd"]
+    shell.state("quality", "new", 0.6, 0.01)  # a statement that was made by hand weighs what it says
+    assert shell.statements[-1]["sd"] == 0.01
+
+
+def test_the_weight_of_another_candidate_does_not_count(shell):
+    shell.define(min_runs=2, candidates=[*ALIKE, {"name": "other", "parts": {"prompt": "v3"}}])
+    heavy(shell, ["new", "other"], 2)
+    assert all(weight(s) == pytest.approx(2) for s in shell.statements)
+
+
+def test_a_part_the_base_has_too_is_the_same_candidate(shell):
+    """A part that is not named has the value of the base (D3)."""
+    shell.define(min_runs=2, candidates=[{"name": "old", "base": True, "parts": {"model": "m1", "prompt": "a"}},
+                                         {"name": "new", "parts": {"prompt": "v2"}},
+                                         {"name": "new-2", "parts": {"model": "m1", "prompt": "v2"}}])
+    shell.json("prior", "from-scores", "--file", shell.file(*BOTH))
+    assert sum(map(weight, shell.statements)) <= 2 + 1e-9
+    said = shell.json("prior", "from-scores", "--file", shell.file({"candidate": "new-2", "value": 0.9}), code=1)
+    assert "are in already" in said["error"]
+
+
+def test_the_selected_file_can_be_given_again_when_the_logs_are_joined(tmp_path, capsys):
+    """Two different files for one candidate, each on a log of its own: the first is used, the second is listed and not
+    used. Giving the used one again, byte for byte, adds nothing and names its line."""
+    one, two = Shell(capsys, tmp_path, "one"), Shell(capsys, tmp_path, "two")
+    first = one.file({"candidate": "new", "value": 0}, {"candidate": "new", "value": 1}, name="first.jsonl")
+    one.define(min_runs=2)
+    line = one.json("prior", "from-scores", "--file", first)["statements"][0]["line"]
+    scored(two, [{"candidate": "new", "value": 0.5}] * 4)
+    join(one, two)
+    held = one.json("prior", "show")
+    assert [x["line"] for x in held["statements"]] == [line] and len(held["not_used"]) == 1
+    lines = len(one.lines)
+    again = one.json("prior", "from-scores", "--file", first)
+    assert (again["written"], [x["line"] for x in again["statements"]]) == (False, [line]) and len(one.lines) == lines
+    assert "there already" in one("prior", "from-scores", "--file", first)
+    other = one.file(*[{"candidate": "new", "value": 0.5}] * 4, name="second.jsonl")
+    assert "are in already" in one.json("prior", "from-scores", "--file", other, code=1)["error"]
+
+
+def test_a_file_that_was_given_with_too_much_weight_can_be_given_again(shell):
+    """What is compared is what is in use, so the limit it is read with."""
+    shell.define(min_runs=2, candidates=ALIKE)
+    path = shell.file(*BOTH)
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    old = heavy(shell, ["new", "new-2"], 2, sha=sha, values=(0.8, 0.2))
+    again = shell.json("prior", "from-scores", "--file", path)
+    assert (again["written"], [x["line"] for x in again["statements"]]) == (False, [x["id"] for x in old])
+    assert again["statements"] == shell.json("prior", "show")["statements"] and len(shell.lines) == 2
 
 
 def test_a_removed_import_lets_the_next_one_be_used(tmp_path, capsys):

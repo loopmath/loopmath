@@ -8,7 +8,7 @@ import pytest
 from prior_shell import Shell, a_share
 
 from loopmath.contracts import builders, pipeline, prices, testing
-from loopmath.prior import Priors
+from loopmath.prior import Priors, source
 from loopmath.share import export, import_
 
 
@@ -167,7 +167,8 @@ def test_a_share_with_an_inconsistent_run_that_is_attached_is_not_read(make_shel
 
 @pytest.mark.parametrize("member", ["created_at", "shared_at"])
 @pytest.mark.parametrize("when", ["2026-02-30T12:00:00+00:00", "2026-13-01T12:00:00+00:00", "2026-11-05T25:00:00Z",
-                                  "2026-11-05T12:60:00+00:00", "2026-11-05T12:00:00+99:00", "0000-11-05T12:00:00Z"])
+                                  "2026-11-05T12:60:00+00:00", "2026-11-05T12:00:00+99:00", "0000-11-05T12:00:00Z",
+                                  "2026-11-05T14:30:00+01:60", "2026-11-05T14:30:00-01:99", "2026-11-05T14:30:00+00:75"])
 def test_a_date_that_is_none_is_refused(shell, docs, member, when):
     """The form of a time is not a time. What orders the runs must be able to read it."""
     held = a_share(docs)
@@ -204,6 +205,113 @@ def test_a_date_that_is_one_is_taken(shell, docs, when):
     held["created_at"] = when
     assert imported(shell, held, "a.json")["written"] and imported(shell, first, "b.json")["written"]
     assert len(shell.app.prior_source.documents()) == len(docs)
+
+
+def test_an_offset_that_is_none_cannot_replace_an_outcome(shell, docs):
+    """The same run, once passed and once failed, the second under a time zone that does not exist."""
+    first = a_share(docs[:1])
+    first["created_at"] = "2026-11-05T12:00:00Z"
+    outcome = first["runs"][0]["run"]["ext"][import_.EXT_KEY]["outcome"]
+    outcome.update(z=1.0, q=0.9, tier="verified")
+    second = copy.deepcopy(first)
+    second["created_at"] = "2026-11-05T14:30:00+01:60"
+    second["runs"][0]["run"]["ext"][import_.EXT_KEY]["outcome"].update(z=0.0)
+    imported(shell, first, "a.json")
+    assert "is no shared prior" in shell.json("prior", "import", written(shell, second, "b.json"), code=1)["error"]
+    (doc,) = [d for _, d in shell.app.prior_source.documents()]
+    assert doc["run"]["ext"][import_.EXT_KEY]["outcome"]["z"] == 1.0
+
+
+def joined(one, two):
+    """The shell of the first home that reads the log of the second too."""
+    both = copy.copy(one)
+    both.app = one.app.at(logs=[one.app.home / "log", two.app.home / "log"])
+    return both
+
+
+def exporting(capsys, folder, name):
+    """A home that has run something and has exported it, and the file."""
+    shell = Shell(capsys, folder, name, log="real", store="real")
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    path = folder / f"{name}.json"
+    shell.json("prior", "export", "--out", path)
+    return shell, path
+
+
+def test_joining_logs_does_not_make_our_own_runs_active(tmp_path, capsys):
+    """Another home imported what this one exported. Read together, its line must not give our runs a second time."""
+    one, path = exporting(capsys, tmp_path, "one")
+    (one.app.home / "config.toml").write_text('org = "renamed"\n')
+    two = Shell(capsys, tmp_path, "two", log="real", store="real")
+    assert two.json("prior", "import", path)["written"]  # in a home that does not have our salt nothing can tell
+    assert len(two.app.prior_source.documents()) == len(one.app.store.runs(None)) > 0
+    both = joined(one, two)
+    for shell in (both, joined(Shell(capsys, tmp_path, "one", log="real", store="real"), two)):
+        (held,) = active(shell)
+        assert held.problem and held.runs == 0 and shell.app.prior_source.documents() == []
+        assert "in the log already" in held.problem
+        (shown,) = shell.json("prior", "show")["shared"]
+        assert shown["problem"] == held.problem and "not used" in shell("prior", "show")
+    both.app.store.rebuild(both.app.log, prices.load(both.app.prices))
+    assert both.app.prior_source.documents() == []
+
+
+def test_a_salt_that_comes_later_is_seen(tmp_path, capsys):
+    """One application reads the log for long. What it exports in the middle is known from then on."""
+    one = Shell(capsys, tmp_path, "one", log="real", store="real")
+    testing.play(one.app, testing.a_truth(), builders.Plan())
+    two = Shell(capsys, tmp_path, "two", log="real", store="real")
+    two.define()
+    both = joined(one, two)
+    early = Priors(both.app.log)  # before there is a salt, and it is used after there is one
+    assert early.home is None and early.documents() == []
+    path = tmp_path / "one.json"
+    one.json("prior", "export", "--out", path)
+    (one.app.home / "config.toml").write_text('org = "renamed"\n')
+    assert two.json("prior", "import", path)["written"]
+    assert early.home == one.app.home and early.documents() == [] and early.shared()[0].problem
+
+
+def test_the_ids_of_our_runs_are_those_of_their_documents(tmp_path, capsys):
+    """What a salt makes of an id is compared, so an id that is not known by the log would not be found."""
+    shell, _ = exporting(capsys, tmp_path, "one")
+    ids = {x for line in shell.app.log.read(("run",)) for x in source.run_ids(line)}
+    assert {doc["run"]["id"] for doc in shell.app.store.runs(None)} <= ids
+    attached = {"kind": "run", "id": "run_a", "document": {"sha256": "a" * 64}, "experiment": None}
+    assert "run_a" in source.run_ids(attached)
+
+
+def test_the_document_reader_and_the_listing_use_the_same_choice(tmp_path, capsys, docs):
+    """A share of others stays, whatever this home exported."""
+    one, path = exporting(capsys, tmp_path, "one")
+    two = Shell(capsys, tmp_path, "two", log="real", store="real")
+    two.json("prior", "import", path)
+    two.json("prior", "import", written(two, a_share(docs, b"b" * 32), "other.json"))
+    both = joined(one, two)
+    used = [s for s in active(both) if not s.problem]
+    assert len(used) == 1 and used[0].runs == len(docs)
+    assert len(both.app.prior_source.documents()) == len(docs)
+
+
+def test_a_home_that_never_exported_reads_as_before(tmp_path, capsys, docs):
+    """Without a salt nothing can be known as ours, so every file is used, and reading makes no salt."""
+    one = Shell(capsys, tmp_path, "one", log="real", store="real")
+    one.define()
+    testing.play(one.app, testing.a_truth(), builders.Plan())
+    held = a_share(docs)
+    sha = one.app.log.attach(export.dumps(held).encode())
+    line = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "prior_import", "experiment": None,
+            "id": "p-1", "document": {"sha256": sha}, "at": "2026-11-02T00:00:00+00:00"}
+    assert one.app.log.append([line]).ok
+    (got,) = active(one)
+    assert (got.line, got.at, got.experiment, got.sha256, got.source, got.created_at, got.runs, got.problem) == (
+        "p-1", "2026-11-02T00:00:00+00:00", None, sha, "shared:" + held["org_hash"], held["created_at"], len(docs), None)
+    assert one.json("prior", "show")["shared"] == [{"line": "p-1", "at": "2026-11-02T00:00:00+00:00", "experiment": None,
+                                                    "sha256": sha, "source": "shared:" + held["org_hash"],
+                                                    "created_at": held["created_at"], "runs": len(docs),
+                                                    "problem": None}]
+    assert [s for s, _ in one.app.prior_source.documents()] == ["shared:" + held["org_hash"]] * len(docs)
+    assert not export.salt_path(one.app.home).exists()
 
 
 # Remove.

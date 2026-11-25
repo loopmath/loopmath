@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from ..contracts import LOG_SCHEMA, readings
@@ -90,6 +91,20 @@ def worth(statement: Mapping[str, Any]) -> float | None:
         return None
     each = SPREAD ** 0.5 / statement["sd"]
     return round(min(each * each * (1 if statement.get("versus") is None else 2), MAX_AMOUNT), 6)
+
+
+def weight(statement: Mapping[str, Any]) -> float:
+    """How many runs a statement about the quality of one candidate weighs, as it is."""
+    each = SPREAD ** 0.5 / statement["sd"]
+    return min(each * each, MAX_AMOUNT)
+
+
+def sd_worth(runs: float) -> float:
+    """The sd of a statement that weighs that many runs, and not a rounding more."""
+    sd = math.sqrt(SPREAD / runs)
+    while SPREAD / (sd * sd) > runs:
+        sd = math.nextafter(sd, math.inf)
+    return sd
 
 
 def line_of(found: Experiment, statement: Mapping[str, Any], at: str) -> Line:
