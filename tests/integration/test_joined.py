@@ -13,18 +13,25 @@ that lane's merge.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from typing import Any, Mapping
 
 import pytest
 from test_loop import describe, named, quality, stop_of
 
 from loopmath.contracts import LOG_SCHEMA
-from loopmath.contracts.builders import at_minute
+from loopmath.contracts.builders import Arm, at_minute, experiment_input, with_arm
 from loopmath.kit.thin import checks
+from loopmath.kit.thin.frame import Frame, frame
 from loopmath.kit.thin.matrix import Scenario
+from loopmath.kit.thin.runner import made_up
 from loopmath.kit.thin.seam import candidate, core, rests_on, spent_on_runs
 
 OTHERS = ("old", "new", "alt1")  # the candidates of the scenario with four that are there from the start
 HELD = ("t7", "t8")  # the tasks that are held back where a test holds some back
+EDITS = tuple(f"e{i}" for i in range(1, 7))  # the edits that a screen tries, each a part that is `off` or `on`
+HELPS = ("e2", "e5")  # the two that help, each by 0.15. The others do nothing
+OFF = dict.fromkeys(EDITS, "off")
 
 
 def without(name: str):
@@ -53,6 +60,35 @@ def prior_line(c, name: str, value: float, sd: float = 0.02, ident: str = "p-1",
 def study_readings(c, value: float = 0.0) -> list[dict]:
     """One more reading of each scored run of the experiment, made for a judge study and far from the first one."""
     return [{**c.reading(entry, call=5, value=value), "study": "study-1"} for entry in c.entries() if entry["scored"]]
+
+
+def worth(parts: Mapping[str, Any]) -> float:
+    """The true quality of a candidate of a screen: a sum over the edits that help and are on."""
+    return 0.40 + 0.15 * sum(parts.get(edit) == "on" for edit in HELPS)
+
+
+def screen_frame(number: int, kept: Mapping[str, str], runs: int = 160) -> Frame:
+    """What a lap of a screen plants: an experiment with one candidate, the base, which has the edits kept so far."""
+    fr = frame(Scenario())
+    truth = replace(fr.truth, arms={"base": Arm(worth(kept), 0.15, dict(kept), base=True)})
+    plan = replace(fr.plan, id=f"lap-{number}", budget={"runs": runs})
+    return replace(fr, truth=truth, plan=plan, experiment=experiment_input(truth, plan), base="base", winner="base")
+
+
+def generated(c, how: str, *more: str, add: bool = True) -> list[dict]:
+    """The candidates that `generate` gives for the edits. With `add` they join the experiment, and the made up
+    runner learns their truth."""
+    values = [arg for edit in EDITS for arg in ("--part", edit, "on")]
+    step = c.seam.cmd("generate", how, "--experiment", c.experiment, *values, *more, *(["--add"] if add else []))
+    assert step.code == 0, step.said
+    assert (step.data["added"] is not None) == (add and bool(step.data["candidates"]))
+    if add:
+        truth = c.frame.truth
+        for one in step.data["candidates"]:
+            truth = with_arm(truth, one["name"], quality=worth(one["parts"]), usd=0.15, parts=dict(one["parts"]))
+        c.frame = replace(c.frame, truth=truth)
+        c.runner = made_up(c.frame)
+    return step.data["candidates"]
 
 
 def written(c, *lines: dict) -> None:
@@ -185,3 +221,43 @@ def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(sh
     assert c.ask().out == answer.out and describe(c).out == told.out
     assert checks.rebuilt(c, answer) == []
     assert checks.rebuilt(c, told, "describe", "--experiment", c.experiment) == []
+
+
+def test_10_the_candidates_of_a_screen_join_the_loop_and_get_runs(shop):
+    c = shop.customer(planted=screen_frame(1, OFF))
+    shown = generated(c, "screen", add=False)
+    assert listed(describe(c)) == ["base"]  # without `--add` nothing is written
+    made = generated(c, "screen")
+    assert made == shown and len(made) >= len(EDITS)
+    design = [OFF, *(one["parts"] for one in made)]  # the base is a row of the design
+    assert all(set(parts) == set(EDITS) for parts in design)
+    assert {sum(parts[edit] == "on" for parts in design) for edit in EDITS} == {len(design) // 2}
+    names = [one["name"] for one in made]
+    assert listed(describe(c)) == ["base", *names]
+    assert generated(c, "screen") == []  # every candidate of the design is there now
+    stop = c.play()
+    assert stop.data["action"] == "stop", stop.out
+    told = describe(c)
+    assert all(runs_of(told, name) > 0 for name in ["base", *names])
+
+
+@pytest.mark.capability(stage=3, station="generate, decide-many, engine-parts, describe-full")
+def test_10_three_laps_of_a_screen_keep_the_edits_that_help(shop):
+    kept, first, effects = dict(OFF), None, {}
+    for number in (1, 2, 3):
+        c = shop.customer(planted=screen_frame(number, kept), beside=first)
+        first = first or c
+        generated(c, "screen")
+        stop = c.play()
+        assert stop.data["action"] == "stop", stop.out
+        if number == 1:  # in a screen each edit is on in half of the candidates, so the parts say what each edit does
+            effects = {part["part"]: part for part in describe(c).data["parts"] if part["value"] == "on"}
+        if stop.data["stop"]["verdict"] == "adopt":
+            acted = c.act(stop)
+            assert acted is not None and acted.code == 0, acted and acted.said
+            kept = dict(c.frame.truth.arms[stop.data["stop"]["candidate"]].parts)
+    assert set(effects) == set(EDITS)
+    for edit in EDITS:
+        assert (effects[edit]["lo"] > 0) == (edit in HELPS), effects[edit]
+    assert all(kept[edit] == "on" for edit in HELPS), kept
+

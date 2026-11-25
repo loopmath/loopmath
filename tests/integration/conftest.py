@@ -21,7 +21,7 @@ import stage_done
 
 from loopmath import app as application
 from loopmath.kit.thin.customer import Customer
-from loopmath.kit.thin.frame import frame
+from loopmath.kit.thin.frame import Frame, frame
 from loopmath.kit.thin.guard import watch
 from loopmath.kit.thin.matrix import Scenario
 from loopmath.kit.thin.seam import Seam, build, owed
@@ -53,10 +53,11 @@ class Shop:
         self.root, self.make_app, self.seams, self.customers = root, make_app, [], []
 
     def customer(self, scenario: Scenario | None = None, *, beside: Customer | None = None,
-                 change: Callable[[dict], dict] | None = None, **more: Any) -> Customer:
-        """A customer who has defined the experiment of `scenario`. `change` edits the input file first.
-        `beside` puts the experiment in another customer's log."""
-        fr = frame(scenario or Scenario())
+                 change: Callable[[dict], dict] | None = None, planted: Frame | None = None,
+                 **more: Any) -> Customer:
+        """A customer who has defined the experiment of `scenario`, or the one of a frame that a test planted
+        itself. `change` edits the input file first. `beside` puts the experiment in another customer's log."""
+        fr = planted or frame(scenario or Scenario())
         if change is not None:
             given = change(copy.deepcopy(fr.experiment))
             fr = replace(fr, experiment=given, plan=replace(fr.plan, id=given["id"]))
