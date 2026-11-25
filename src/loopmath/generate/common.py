@@ -21,13 +21,13 @@ warnings.register("generate_no_base", "{how} changes parts of the base, and {exp
 
 @dataclass(frozen=True)
 class Edit:
-    """One edit: a part and the value it takes. `label` is how a candidate's name says it, and `step` the allowed edit
-    of a flow that it was made from."""
+    """One edit: a part and the value it takes. `label` is how a candidate's name says it, and `arm` the arm of a flow
+    with this allowed edit alone, when it was made from one."""
 
     part: str
     value: Any
     label: str
-    step: Any = None
+    arm: Any = None
 
 
 @dataclass

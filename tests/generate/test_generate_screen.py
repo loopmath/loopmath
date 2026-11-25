@@ -169,22 +169,81 @@ def test_of_two_edits_that_do_not_go_together_the_first_stays(allow, left):
     assert [w["edit"] for w in got.warnings] == ([] if left is None else [left])
 
 
-def test_every_mix_of_the_switched_edits_is_a_good_workflow():
+def workflows(doc, candidates):
+    """The workflow of each candidate, after its allowed edits."""
     from loopmath.flows import edits as carried
     from loopmath.flows.records import Flow
 
-    flow = Flow.from_document(FLOW)
+    flow = Flow.from_document(doc)
     step = {arm.id: arm.edits[0] for arm in carried.candidates(flow)[0]}
-    got = Screen().propose(an_experiment(), {}, {"flow": FLOW})
-    made = set()
-    for one in got:
-        on = sorted((step[name] for name in one.name.split("+")), key=lambda s: s.kind == "drop")
+    out = []
+    for one in candidates:
         cfg = flow.configuration
-        for s in on:
+        for s in sorted((step[name] for name in one.name.split("+")), key=lambda s: s.kind == "drop"):
             cfg = carried.apply(cfg, s, flow)
-        assert carried.validate(cfg) == []
-        made.add(cfg["id"])
-    assert len(made) == len(got)
+        assert [f for f in carried.validate(cfg) if f.level == "error"] == [], one.name
+        out.append(cfg)
+    return out
+
+
+def test_every_mix_of_the_switched_edits_is_a_good_workflow():
+    got = Screen().propose(an_experiment(), {}, {"flow": FLOW})
+    assert len({cfg["id"] for cfg in workflows(FLOW, got)}) == len(got)
+
+
+def on_rows(candidates, labels):
+    """A row for each candidate by its name, with the base's row when the one with every edit on is among them."""
+    made = [[1 if label in one.name.split("+") else -1 for label in labels] for one in candidates]
+    return np.array([*made, [-1] * len(labels)] if [1] * len(labels) in made else made)
+
+
+DROPS = [f"drop-{piece}" for piece in ("scout", "extract", "synthesize", "critic")]
+
+
+def a_flow_that_may_drop_every_piece():
+    doc = a_flow(pieces={label.removeprefix("drop-"): {"drop": True} for label in DROPS})
+    doc["flow"]["acceptance_rule"]["requires"] = []
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    return doc
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_an_edit_that_breaks_a_whole_arm_is_left_out_and_the_mirrors_stay(seed):
+    """Each two of the four drops go together, and all four leave no piece. Most designs have an arm with all four on;
+    that of seed 3 has only arms with one or three on, so nothing is left out of it."""
+    doc = a_flow_that_may_drop_every_piece()
+    got = Screen().proposal(an_experiment(), {}, {"flow": doc, "seed": seed})
+    labels = DROPS[:3] if got.warnings else DROPS
+    for said in got.warnings:
+        assert (said["code"], said["edit"]) == ("edit_not_screened", DROPS[3])
+        assert all(label in said["why"] for label in DROPS[:3]) and "E010" in said["why"]
+    assert all(cfg["workflow"]["pieces"] for cfg in workflows(doc, got.candidates))
+    whole = on_rows(got.candidates, labels)
+    assert len(whole) == 8 and (whole.T @ whole == 8 * np.eye(len(labels), dtype=int)).all()
+    assert (whole.sum(axis=0) == 0).all() and {tuple(row) for row in whole} == {tuple(-row) for row in whole}
+
+
+def test_the_design_with_every_piece_dropped_is_made_again():
+    got = Screen().proposal(an_experiment(), {}, {"flow": a_flow_that_may_drop_every_piece(), "seed": 0})
+    assert [w["edit"] for w in got.warnings] == [DROPS[3]] and len(got.candidates) == 7
+
+
+def test_whole_arms_are_checked_when_the_count_is_small_too():
+    doc = a_flow_that_may_drop_every_piece()
+    for seed in range(20):
+        got = Screen().proposal(an_experiment(), {}, {"flow": doc, "seed": seed, "count": 5})
+        assert got.candidates and len(got.candidates) <= 5
+        assert all(cfg["workflow"]["pieces"] for cfg in workflows(doc, got.candidates))
+
+
+def test_an_edit_at_a_piece_does_not_go_with_dropping_the_piece():
+    """A width puts a referee behind its piece, and the referee would stay when the piece is dropped."""
+    select = {"harness": "api", "model": {"id": "claude-haiku-5-5"}}
+    doc = a_flow(pieces={"extract": {"widths": [2], "select": select, "drop": True}})
+    doc["flow"]["acceptance_rule"]["requires"] = []
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    got = Screen().proposal(an_experiment(), {}, {"flow": doc})
+    assert [w["edit"] for w in got.warnings] == ["drop-extract"] and "do not go together" in got.warnings[0]["why"]
 
 
 # The candidates tell the edits apart.

@@ -52,7 +52,7 @@ def edits_of(experiment: Experiment, options: Mapping[str, Any]) -> tuple[list[E
     from ..flows import edits as carried
 
     arms, excluded = carried.candidates(flow_of(options["flow"]))
-    out += [Edit(*part_of(arm.edits[0]), label=arm.id, step=arm.edits[0]) for arm in arms]
+    out += [Edit(*part_of(arm.edits[0]), label=arm.id, arm=arm) for arm in arms]
     return out, [warnings.make("edit_not_allowed", edit=label_of(*part_of(e.edit)), why=e.reason) for e in excluded]
 
 

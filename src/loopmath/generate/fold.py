@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from ..contracts import warnings
-from ..contracts.experiment import Experiment
+from ..contracts.experiment import Candidate, Experiment
 from ..contracts.values import same_json
 from .common import BuiltIn, Edit, New, Proposal, count_option
 from .edits import edits_of, flow_of
@@ -35,20 +35,18 @@ class Screen(BuiltIn):
         count, seed = count_option(options), seed_option(experiment, options)
         if experiment.base is None:
             return Proposal([], [warnings.make("generate_no_base", how="screen", experiment=experiment.id)])
-        edits, left = _switches(found, experiment, options)
+        flow = flow_of(options["flow"]) if options.get("flow") is not None else None
+        edits, left = _switches(found, experiment, flow)
         said += left
-        if not edits:
-            return Proposal([], said)
-        pairs = _pairs(len(edits))
-        new = _design(experiment, report, edits, pairs, seed)
-        if len(new.out) > count:
-            needed, pairs = len(new.out), count // 4 * 2  # an even number of pairs, of two candidates each
-            about = {"count": count, "edits": len(edits), "needed": needed}
-            if pairs == 0:
-                return Proposal([], [*said, warnings.make("screen_too_small", **about)])
-            new = _design(experiment, report, edits, pairs, seed)
-            said.append(warnings.make("screen_leans", pairs=pairs, **about))
-        return Proposal(new.out, said)
+        while edits:
+            made, arms, notes = _sized(experiment, report, edits, count, seed)
+            broken = _broken(flow, arms)
+            if broken is None:
+                return Proposal(made, said + notes)
+            out, why = broken  # and the design is made again without it, so that every candidate keeps its mirror
+            edits = [edit for edit in edits if edit is not out]
+            said.append(warnings.make("edit_not_screened", edit=out.label, why=why))
+        return Proposal([], said)
 
 
 def seed_option(experiment: Experiment, options: Mapping[str, Any]) -> int:
@@ -73,21 +71,35 @@ def _pairs(edits: int) -> int:
     return next(size for size in _carried().SIZES if size >= edits + 1)
 
 
-def _design(experiment: Experiment, report: Mapping[str, Any], edits: list[Edit], pairs: int, seed: int) -> New:
-    """The candidates of a design that are new."""
+def _sized(experiment: Experiment, report: Mapping[str, Any], edits: list[Edit], count: int, seed: int) \
+        -> tuple[list[Candidate], list[list[Edit]], list[dict[str, Any]]]:
+    """The candidates of the design that the count allows, the edits that are on in each arm of it, and what there is to
+    say of its size."""
+    new, arms = _design(experiment, report, edits, _pairs(len(edits)), seed)
+    if len(new.out) <= count:
+        return new.out, arms, []
+    pairs = count // 4 * 2  # an even number of pairs, of two candidates each
+    about = {"count": count, "edits": len(edits), "needed": len(new.out)}
+    if pairs == 0:
+        return [], [], [warnings.make("screen_too_small", **about)]
+    new, arms = _design(experiment, report, edits, pairs, seed)
+    return new.out, arms, [warnings.make("screen_leans", pairs=pairs, **about)]
+
+
+def _design(experiment: Experiment, report: Mapping[str, Any], edits: list[Edit], pairs: int, seed: int) \
+        -> tuple[New, list[list[Edit]]]:
+    """The candidates of a design that are new, and the edits that are on in each of its arms."""
+    arms = [list(on) for row in _carried().fold_over(len(edits), pairs, seed) for on in _carried().arms(row, edits)]
     new = New(experiment, report, 2 * pairs)
-    for row in _carried().fold_over(len(edits), pairs, seed):
-        for on in _carried().arms(row, edits):
-            new.add({e.part: e.value for e in on}, "+".join(e.label for e in on))
-    return new
+    for on in arms:
+        new.add({e.part: e.value for e in on}, "+".join(e.label for e in on))
+    return new, arms
 
 
-def _switches(found: list[Edit], experiment: Experiment, options: Mapping[str, Any]) \
-        -> tuple[list[Edit], list[dict[str, Any]]]:
-    """The edits that can be on and off in any mix, and a warning for each other one. A part has one value beside the
-    base's, the first that is listed. Of two allowed edits of a flow that do not go together, the first stays."""
+def _switches(found: list[Edit], experiment: Experiment, flow: Any) -> tuple[list[Edit], list[dict[str, Any]]]:
+    """The edits that go together two by two, and a warning for each other one. A part has one value beside the base's,
+    the first that is listed. Of two allowed edits of a flow that do not go together, the first stays."""
     base = experiment.candidate(experiment.base).parts
-    flow = flow_of(options["flow"]) if options.get("flow") is not None else None
     most = _carried().SIZES[-1] - 1  # in the largest design in which no edit leans on another
     out: list[Edit] = []
     said: list[dict[str, Any]] = []
@@ -112,16 +124,53 @@ def _switches(found: list[Edit], experiment: Experiment, options: Mapping[str, A
 
 def _together(flow: Any, one: Edit, two: Edit) -> bool:
     """Whether two edits can be on at once: the workflow with both is a good one, and not that of one of them alone.
-    Edits that are not from a flow always can. A piece is dropped last, as in an arm of `flows.plan`."""
-    from ..flows import edits as carried
-
-    if one.step is None or two.step is None:
+    Edits that are not from a flow always can. An edit at a piece never goes with dropping the piece: in `flows.plan` it
+    counts for nothing there, and what a width puts behind its piece would stay."""
+    if one.arm is None or two.arm is None:
         return True
-    first, last = sorted((one.step, two.step), key=lambda step: step.kind == "drop")
+    first, second = one.arm.edits[0], two.arm.edits[0]
+    if first.piece == second.piece and "drop" in (first.kind, second.kind):
+        return False
     try:
-        both = carried.apply(carried.apply(flow.configuration, first, flow), last, flow)
-        alone = [carried.apply(flow.configuration, step, flow) for step in (first, last)]
+        both = _workflow(flow, [one, two])
     except ValueError:
         return False
-    good = not any(finding.level == "error" for finding in carried.validate(both))
-    return good and both["id"] not in {held["id"] for held in alone}
+    return both["id"] not in (one.arm.configuration["id"], two.arm.configuration["id"])
+
+
+def _broken(flow: Any, arms: list[list[Edit]]) -> tuple[Edit, str] | None:
+    """The edit to leave out for an arm whose workflow cannot be run, and why. Edits that go together two by two may not
+    all go together. Of the fewest that do not, it is the last."""
+    for on in arms if flow is not None else ():
+        if _wrong(flow, on) is None:
+            continue
+        fewest = on
+        for edit in reversed(on):
+            rest = [e for e in fewest if e is not edit]
+            fewest = rest if _wrong(flow, rest) is not None else fewest
+        *others, last = fewest
+        return last, f"with {', '.join(e.label for e in others)} it gives no good workflow ({_wrong(flow, fewest)})"
+    return None
+
+
+def _wrong(flow: Any, on: list[Edit]) -> str | None:
+    """What is wrong with the workflow with these edits on, or None."""
+    try:
+        _workflow(flow, on)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _workflow(flow: Any, on: list[Edit]) -> dict[str, Any]:
+    """The configuration with the allowed edits among these on. A piece is dropped last, as in an arm of `flows.plan`.
+    Raises ValueError for one that cannot be made or is not valid."""
+    from ..flows import edits as carried
+
+    made = flow.configuration
+    for step in sorted((e.arm.edits[0] for e in on if e.arm is not None), key=lambda step: step.kind == "drop"):
+        made = carried.apply(made, step, flow)
+    errors = [f"{f.code} at {f.path}" for f in carried.validate(made) if f.level == "error"]
+    if errors:
+        raise ValueError("; ".join(errors))
+    return made
