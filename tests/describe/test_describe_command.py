@@ -1,7 +1,6 @@
 """The command `describe`, as text and as JSON, on the fakes with the describer alone real."""
 
 import json
-import re
 
 import pytest
 
@@ -92,7 +91,8 @@ def test_the_text_and_the_json_hold_the_same_numbers(full):
         name = one["name"]
         assert dict(held)[f"{name} quality"] == ranged(one["quality"], num)
         assert dict(held)[f"{name} cost"] == ranged(one["cost_usd"], usd)
-        assert dict(held)[f"{name} sure"] == num(one["sure"])
+        assert dict(held)[f"{name} sure"] == \
+            ("the base, which the others are held against" if one["base"] else num(one["sure"]))
     assert [rest for label, rest in held if label == "task"] == [
         f"{t['task']}: " + ("held back, no numbers" if t["means"] is None else
                             ", ".join(f"{n} {num(m)}" for n, m in sorted(t["means"].items()))) for t in report["tasks"]]
@@ -148,7 +148,8 @@ def test_with_no_experiment_it_is_about_everything(full):
     for one in report["numbers"]["experiments"]:
         assert f"holds       experiment {one['id']}: {one['runs']} runs" in text.splitlines()
     assert [e["id"] for e in report["numbers"]["experiments"]] == ["exp-1", "exp-2"]
-    assert re.search(rf"name no experiment: {report['numbers']['runs']};", text) and report["numbers"]["runs"] == 1
+    assert f"holds       {report['numbers']['runs']} runs that name no experiment;" in text
+    assert report["numbers"]["runs"] == 1
     assert "score 'waits' is waiting for run 'no-run'" in text
 
 

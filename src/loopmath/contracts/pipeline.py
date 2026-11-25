@@ -56,13 +56,8 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
     if scores.cut:
         state.warnings.append(warnings.make("quality_cut", count=len(scores.cut)))
     state.warnings = warnings.unique([*state.warnings, *(dict(w) for w in (*design.warnings, *scores.warnings)),
-                                      *_about(app.store.report(), found.id)])
+                                      *warnings.about(app.store.report(), found.id)])
     return Look(found, state, design, scores, engine)
-
-
-def _about(report: list[dict[str, Any]], experiment: str) -> list[dict[str, Any]]:
-    """What the store reports, without what is plainly another experiment's."""
-    return [w for w in report if w.get("experiment") in (None, experiment)]
 
 
 def belief(app: Any, experiment: str) -> Engine:

@@ -37,7 +37,8 @@ class ScoreInput:
 @dataclass(frozen=True)
 class ScoreResult:
     """What a scorer gives: each scored run's quality on 0 to 1 with its sd, the runs whose quality was cut to that
-    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings."""
+    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings. A
+    judge's bias and noise are None when the scorer refused the fit and so learned nothing about the judge."""
 
     quality: Mapping[str, tuple[float, float]]
     cut: tuple[str, ...] = ()
@@ -114,6 +115,10 @@ class Store(Protocol):
     def refresh(self, log: Log, prices: Any) -> dict[str, Any]:
         """Fold the log again when its stamp or the price table's digest changed. Gives `as_of`."""
 
+    def rebuild(self, log: Log, prices: Any) -> dict[str, Any]:
+        """Throw away what was folded and fold the log again, whatever the stamps say. The kept answers stay. Gives
+        `as_of`. It is what `self rebuild` calls."""
+
     def experiment(self, id: str) -> Experiment:
         """One experiment. KeyError when the log has none of that id."""
 
@@ -153,7 +158,13 @@ class Scorer(Protocol):
     """Readings to quality."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
-        """A quality on 0 to 1, with its sd, for every run with at least one reading."""
+        """A quality on 0 to 1, with its sd, for every run with at least one reading.
+
+        The sd is how far the quality may be from what the run was worth, by the judges alone. The spread between runs
+        of one candidate is not in it: the engine learns that itself, from what is left after the sd. A scorer cannot
+        always tell the two apart. With one judge per run only their sum is in the readings, and the sd then holds a
+        part of both. The engine's learned spread takes up the rest, so the sum is right, and an engine that is told
+        the spread between runs must not add such an sd to it."""
 
 
 @runtime_checkable

@@ -6,7 +6,7 @@ here is added by the station itself, once, with `register`.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 _REGISTRY: dict[str, tuple[str, str]] = {}
 
@@ -39,6 +39,12 @@ def make(code: str, **fields: Any) -> dict[str, Any]:
     return out
 
 
+def about(report: Iterable[Mapping[str, Any]], experiment: str) -> list[dict[str, Any]]:
+    """What a store reports, without what is plainly another experiment's. The one rule of which of the store's
+    warnings an answer about an experiment holds."""
+    return [dict(w) for w in report if w.get("experiment") in (None, experiment)]
+
+
 def unique(warnings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The warnings without repeats, sorted by code then text."""
     seen = {(w["code"], w["text"]): w for w in warnings}
@@ -58,7 +64,7 @@ register("prior_only", "what is said about candidate {candidate} rests on a prio
          "Run it. A prior never gives a verdict.")
 register("engine_note", "{text}", "Nothing to do unless you expected otherwise.")
 # The runs.
-register("run_not_asked", "{count} runs of {experiment} were not asked for; the belief uses {used} of them",
+register("run_not_asked", "runs of {experiment} that were not asked for: {count}; the belief uses {used} of them",
          "Copy `chosen` from the answer of `next` onto the row of each run it hands out.")
 register("candidate_not_listed", "run {run} is of candidate {candidate}, which {experiment} does not list",
          "Add the candidate to the experiment, or fix the row's arm.")
@@ -76,7 +82,8 @@ register("harness_text", "run {run} names its harness as text, {harness!r}; its 
          "Give the harness as an object with a digest and factors.")
 # The log.
 register("torn_line", "the last line of {file} is cut; the rest is read",
-         "`loopmath record repair` cuts it, then send that record again.")
+         "On the machine that writes this file, `loopmath record repair` cuts it; a file of another writer is mended "
+         "where it is written. Then send that record again.")
 register("line_refused", "{place}: {why}", "Write a corrected line with a new id.")
 register("duplicate_id", "two lines have id {id!r} with different content; the one kept is {kept}",
          "Write the other one again under a new id.")

@@ -58,7 +58,7 @@ def test_the_goal_in_one_sentence_with_the_numbers_as_written(given, words):
 @pytest.mark.parametrize("given, words", SENTENCES)
 def test_what_a_goal_means_is_said_in_one_place(monkeypatch, given, words):
     """The sentence is the one of `contracts.goals`, with other numbers in it."""
-    monkeypatch.setattr(goals, "describe_goal", lambda found: "what the contracts say")
+    monkeypatch.setattr(goals, "describe_goal", lambda found, written=None: "what the contracts say")
     assert show.goal_text(an(*given)).startswith("The goal is what the contracts say")
 
 

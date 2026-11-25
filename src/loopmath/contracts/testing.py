@@ -577,6 +577,18 @@ class StoreContract:
         other.refresh(log, table())
         assert canonical(other.runs(None)) == canonical(store.runs(None)) and other.as_of == store.as_of
 
+    def test_a_rebuild_in_place_folds_again_and_keeps_the_answers(self, tmp_path: Path) -> None:
+        _, log, store = self._filled(tmp_path)
+        answer = answers.seal({"schema": "loopmath.next/1", "experiment": "exp-1"})
+        store.cache("key_1", answer)
+        before, said, as_of = store.runs(None), store.report(), store.as_of
+        assert store.rebuild(log, table()) == as_of == store.as_of
+        assert canonical(store.runs(None)) == canonical(before) and store.report() == said
+        assert store.cached("key_1") == answer == store.answer(answer["id"])
+        log.append([a_row("another")])
+        assert store.rebuild(log, table()) != as_of and len(store.runs(None)) == len(before) + 1
+        assert store.answer(answer["id"]) == answer
+
     def test_a_new_price_table_changes_worked_out_dollars_alone(self, tmp_path: Path) -> None:
         tokens = {"tokens": {"input": 1000000, "output": 1000}}
         log, store = fakes.FakeLog(), self.make(tmp_path / "home")

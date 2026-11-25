@@ -209,11 +209,53 @@ def test_the_warning_about_runs_nobody_asked_for_says_how_many_the_belief_uses()
     for answer in (pipeline.next_answer(app, "exp-1"), pipeline.describe_answer(app, "exp-1")):
         warning, = (w for w in answer["warnings"] if w["code"] == "run_not_asked")
         assert (warning["count"], warning["used"]) == (5, 3)
-        assert warning["text"] == "5 runs of exp-1 were not asked for; the belief uses 3 of them"
+        assert warning["text"] == "runs of exp-1 that were not asked for: 5; the belief uses 3 of them"
         assert f"warning     {warning['text']}" in printing.render(answer).splitlines()
     assert handed is None or len(handed) == 3
     before, = (w for w in st.loop_state(app.store, seen.experiment).warnings if w["code"] == "run_not_asked")
     assert (before["count"], before["used"]) == (5, 3)
+
+
+def test_the_text_of_describe_says_in_plain_words_what_is_no_fault():
+    """Asked for by lane `describe`: `sure unknown` under the base and `misfit not checked` under every candidate read
+    as faults, and the runs that name no experiment were in the JSON alone."""
+    app, _ = looked(*a_run("g-1", "new", 0.2), a_row("alone-1"), a_row("alone-2"))
+    report = pipeline.describe_answer(app, "exp-1")
+    text = printing.render(report).splitlines()
+    base = text[text.index("candidate   old (base)") + 1:text.index("candidate   new")]
+    assert "  sure      the base, which the others are held against" in base
+    assert all(c["misfit"] == "not checked" for c in report["candidates"])
+    assert not [x for x in text if x.startswith("  misfit")]
+    assert text.count("misfit      this engine does not check how well a candidate fits") == 1
+    odd = {**report, "candidates": [{**report["candidates"][0], "misfit": None},
+                                    {**report["candidates"][1], "misfit": "its runs disagree"}]}
+    assert [x for x in printing.render(odd).splitlines() if "misfit" in x] == ["  misfit    its runs disagree"]
+    assert not [x for x in text if "name no experiment" in x]
+    everything = pipeline.describe_answer(app, None)
+    assert everything["numbers"]["runs"] == 2
+    assert not [w for w in everything["warnings"] if "no experiment" in w["text"]]  # a count, and no warning
+    assert "holds       2 runs that name no experiment; the belief of an experiment uses none of them" in \
+        printing.render(everything).splitlines()
+
+
+def test_what_the_engine_has_to_say_is_the_same_in_next_and_in_describe():
+    exp = an_experiment()
+
+    class Says(Hand):
+        def notes(self):
+            return ["one part could not be fitted"]
+
+        def misfit(self, key):
+            return {"new": "its runs disagree", "old": "not checked"}[key]
+
+        def support(self, key):
+            return {**super().support(key), "prior_only": key == "old"}
+
+    said = answers.engine_says(Says({"old": [0.5], "new": [0.7]}), exp.names)
+    assert exp.names == ("old", "new")
+    assert [(w["code"], w.get("candidate")) for w in said] == \
+        [("engine_note", None), ("prior_only", "old"), ("misfit", "new")]
+    assert answers.engine_says(Says({"old": [0.5], "new": [0.7]}), []) == said[:1]
 
 
 def test_the_text_of_an_answer_names_its_fit_and_the_runs_of_a_candidate_that_is_not_listed():
