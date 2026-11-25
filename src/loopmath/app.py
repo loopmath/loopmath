@@ -195,7 +195,7 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
 
 # The real stations, each added when its lane was merged (plans/02-thin-path.md section 6.4). They stand at the
 # end of the module, so that a station may import this one. Each of them imports the contracts and little else.
-from .decide import ThinPolicy  # noqa: E402
+from .decide import Policy  # noqa: E402
 from .describe import FullDescriber  # noqa: E402
 from .engines.frontier import FrontierEngine  # noqa: E402
 from .experiment import PartsDesigner  # noqa: E402
@@ -206,7 +206,7 @@ from .plugin import load_plugins  # noqa: E402
 from .prior import Priors  # noqa: E402
 from .score import JudgeScorer  # noqa: E402
 
-REAL.update(designer=PartsDesigner, policy=ThinPolicy, describer=FullDescriber, scorer=JudgeScorer, log=FolderLog,
+REAL.update(designer=PartsDesigner, policy=Policy, describer=FullDescriber, scorer=JudgeScorer, log=FolderLog,
             store=LogStore, engine=FrontierEngine)
 # Stage 3 (plans/03-widen.md section 6.2). The generator of the application makes the base with one edit, for each
 # edit of a list; the commands `generate grid` and `generate screen` make their own.
