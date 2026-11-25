@@ -6,7 +6,9 @@ Dollars are log normal, as `frontier.cost` fits them, around the typical dollars
 
 A run of pass or fail counts as today, and as 0.25 / (0.25 + sd^2) of a run where its score has an sd. A score from 0 to
 1 counts as 0.25 / (v + sd^2) runs, where v is the spread of a run around its mean. Scores show their own spread, so v
-is learned (`AdaptiveBelief.run_spread`); a fixed 0.25 would read a steady score as a coin toss.
+is learned (`AdaptiveBelief.run_spreads`); a fixed 0.25 would read a steady score as a coin toss. Each candidate has a v
+of its own, and all its runs have the same: by the share of its evidence that is exactly 0 or 1, v is the 0.25 of a pass
+or fail run, and by the rest the one that is learned.
 
 The belief is made from all runs at once, in the order of their ids, with a full refit at the end. So it depends on
 which runs there are, and not on the order they came in.
@@ -33,6 +35,7 @@ from ..frontier.model import N_EFFORT, ModelConfig, build_prior, family
 
 ROUNDS = 10  # at most that many fits to learn the spread of a run ...
 CLOSE = 0.01  # ... and no more once it moves by less than that share
+SD_MOST = 1e6  # a larger sd of a score from 0 to 1 says no less than this one
 
 
 @cache
@@ -95,27 +98,30 @@ class FrontierEngine:
         return self._fitted
 
     def _fit(self, rows: list[RunRow]) -> AdaptiveBelief:
-        """The belief of some runs. Scores are read with the spread of a run that their own fit shows."""
-        if all(r.quality in (0.0, 1.0) for r in rows):
-            return self._fed(rows, RUN_VARIANCE)
-        s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows]).T
-        y, sd = np.array([(r.quality, r.quality_sd) for r in rows]).T
-        spread = SPREAD_START
+        """The belief of some runs. Scores are read with the spreads of a run that their own fit shows."""
+        s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows], int).reshape(-1, 2).T
+        y, sd = np.array([(r.quality, min(r.quality_sd, SD_MOST)) for r in rows]).reshape(-1, 2).T
+        says, ends = run_weight(sd), (y == 0) | (y == 1)
+        of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
+        toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
+        learned = np.full(len(self.keys), SPREAD_START)
         for _ in range(ROUNDS):
-            belief, used = self._fed(rows, spread), spread
-            spread = belief.run_spread(s, t, y, sd, run_weight(sd, used))
-            if abs(spread / used - 1) < CLOSE:
+            spread = toss * RUN_VARIANCE + (1 - toss) * learned
+            belief = self._fed(rows, run_weight(sd, spread[s]))
+            if np.all(toss == 1):
+                break
+            learned, before = belief.run_spreads(s, t, y, sd, spread), learned
+            if np.all(np.abs(learned / before - 1) < CLOSE):
                 break
         return belief
 
-    def _fed(self, rows: list[RunRow], spread: float) -> AdaptiveBelief:
+    def _fed(self, rows: list[RunRow], weights: Sequence[float]) -> AdaptiveBelief:
         paid = [r.usd for r in rows if r.usd]
         anchor = math.exp(math.fsum(map(math.log, paid)) / len(paid)) if paid else 1.0  # 1.0 is never read: no evidence
         size = len(self.keys)
         belief = AdaptiveBelief(_prior(size), self._weights(None), _cost_head(size, anchor), self.keys)
-        for r in rows:
-            belief.add(self._at[r.key], self._column[r.task], r.quality, r.usd or None,
-                       weight=run_weight(r.quality_sd, spread))
+        for r, weight in zip(rows, weights):
+            belief.add(self._at[r.key], self._column[r.task], r.quality, r.usd or None, weight=float(weight))
         belief.refit()
         return belief
 

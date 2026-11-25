@@ -13,9 +13,10 @@ task difficulties) with an inert cost head, so that it stands alone. Read as:
              Var(e) = E[p](1 - E[p]) - (a_t E[p(1-p)])^2 Var(d), so one run has the predictive variance p(1-p).
 
 Scores. A run's outcome is a pass or fail, or a score from 0 to 1. Around its mean p a score has the variance p(1-p) of
-a pass or fail run times a dispersion of 4 (spread + sd^2), where sd is its own and `run_spread` learns the spread of a
-run from the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail run counts as
-one, and everything above then holds to the bit. (The lookaheads still take the next run for a pass or fail one.)
+a pass or fail run times a dispersion of 4 (spread + sd^2), where sd is its own and `run_spreads` learns the spread of a
+run of each setting from the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail
+run counts as one, and everything above then holds to the bit. (The lookaheads still take the next run for a pass or
+fail one.)
 
 Cost model (`frontier-separate`): `FrontierCost` from `commands.frontier_cost`, fed and refitted apart from the
 success model. c() is the posterior expected mean cost per run; c_interval is exact for the lognormal mean.
@@ -140,18 +141,33 @@ class AdaptiveBelief:
         self.last_full = self.n_runs
         self._cache = {}
 
-    def run_spread(self, s, t, y, sd, weight):
-        """The spread of a run, from the residuals of the runs taken in (arrays): their settings, tasks, scores, the sds
-        of these, and their weights. Each residual counts for the share of it that the fit has not taken up, and a score
-        with a large sd for little: it says little of the spread, and a wrong sd would say much."""
-        post, j = self.post, self.S + t
+    def run_spreads(self, s, t, y, sd, spread):
+        """The spread of a run of each setting, from the residuals of the runs taken in (arrays): their settings, tasks,
+        scores and the sds of these, and by setting the spread they were weighed with.
+
+        A spread that is too small makes a wrong verdict, and one that is too large only costs runs. So a setting has
+        the spread its own runs show (with the one that all runs show together, as one run more), and never less than
+        that of all. Each is the mean of a variance that is not known: the sum of squares by two degrees of freedom
+        fewer. With too few runs for that it is the largest there is.
+
+        Each residual counts for the share of it that the fit has not taken up, and a score with a large sd for little:
+        it says little of the spread, and a wrong sd would say much."""
+        post, j, weight = self.post, self.S + t, run_weight(sd, spread[s])
         p = post._p(post.z)[s, t]
         var = np.maximum(p * (1 - p), 1e-9)
         taken = weight * var * post.a[t] ** 2 * (post.Cz[s, s] + post.Cz[j, j] - 2 * post.Cz[s, j])
         left = 1 - np.minimum(taken, 1.0)
-        says = (weight / weight.max()) ** 2
-        seen = np.sum(says * ((y - p) ** 2 / (4 * var) - left * sd ** 2))
-        return min((SPREAD_START * SPREAD_RUNS + max(seen, 0.0)) / (SPREAD_RUNS + np.sum(says * left)), RUN_VARIANCE)
+        over = (y - p) ** 2 / (4 * var) - left * sd ** 2
+        part = weight * spread[s]  # of the variance of a score, the part that is the spread of a run (times 4)
+
+        def shown(runs, start):
+            says = (part[runs] / part[runs].max(initial=1e-300)) ** 2
+            seen = start * SPREAD_RUNS + max(np.sum(says * over[runs]), 0.0)
+            freedom = SPREAD_RUNS + np.sum(says * left[runs]) - 2
+            return seen / max(freedom, seen / RUN_VARIANCE)
+
+        shared = shown(s >= 0, SPREAD_START)
+        return np.maximum([shown(s == i, shared) for i in range(self.S)], shared)
 
     # ---- reading the success model
 

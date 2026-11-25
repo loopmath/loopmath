@@ -590,6 +590,8 @@ class TaskPosterior(PoolMixin, Posterior):
     m and Sq expose a delta-method Gaussian view of logit q_s for the KG lookahead.
     """
 
+    k1 = n1 = None  # kst and nst with at most one pass or fail run per draw, from the first draw that is worth more on
+
     def __init__(self, prior, weights, tau=1.5, slope=None, cost=None):
         self.W = np.asarray(weights, float)                       # S x T, rows sum to 1
         self.S_, self.T = self.W.shape
@@ -601,8 +603,6 @@ class TaskPosterior(PoolMixin, Posterior):
         self.z0 = np.concatenate([self.th0, np.zeros(T)])
         self.kst = np.zeros((S, T))
         self.nst = np.zeros((S, T))
-        self.k1 = np.zeros((S, T))                                # the same, with at most one pass or fail run per draw
-        self.n1 = np.zeros((S, T))
         self.z = self.z0.copy()
         self.csum = np.zeros(S)
         super().__init__(prior, cost=cost)
@@ -630,17 +630,21 @@ class TaskPosterior(PoolMixin, Posterior):
     def refit(self, model="2pl", min_runs=100):
         """Plug in slopes and tau from loopmath.tasks.fit.fit_bank on the drawn runs. Returns its summary or None.
 
-        Where scores are worth more than a pass or fail run each, the slopes take each as one run only, and tau comes
-        from all they are worth, at equal slopes: plugged in without an uncertainty, the slopes would use them twice."""
+        Where scores are worth more than a pass or fail run each, the slopes take each as one run only: plugged in
+        without an uncertainty, they would use them twice. By the share that this leaves out, tau comes from all they
+        are worth, at equal slopes."""
         seen = self.nst.sum(1) > 0
         if seen.sum() < 2 or self.nst.sum() < min_runs:
             return None
         lm = task_fit
         settings, tasks = [str(s) for s in np.flatnonzero(seen)], [str(t) for t in range(self.T)]
-        f = lm.fit_bank(lm.Bank(settings, tasks, self.k1[seen], self.n1[seen]), model=model)
+        k, n = (self.kst, self.nst) if self.k1 is None else (self.k1, self.n1)
+        f = lm.fit_bank(lm.Bank(settings, tasks, k[seen], n[seen]), model=model)
         tau = f.tau
-        if (self.nst > self.n1).any():
-            tau = lm.fit_bank(lm.Bank(settings, tasks, self.kst[seen], self.nst[seen]), model="rasch").tau
+        if n is not self.nst:
+            part = n.sum() / self.nst.sum()
+            flat = lm.fit_bank(lm.Bank(settings, tasks, self.kst[seen], self.nst[seen]), model="rasch").tau
+            tau = part * tau + (1 - part) * flat
         self._set_hyper(tau, f.a)
         self.fit()
         return dict(f.summary(), tau=round(tau, 3))
@@ -649,10 +653,13 @@ class TaskPosterior(PoolMixin, Posterior):
         Posterior.add(self, s, y, cost, weight)
         self._pending[-1] = (s, t, weight)
         self.csum[s] += cost
+        if self.k1 is None and weight > 1.0:
+            self.k1, self.n1 = self.kst.copy(), self.nst.copy()
         self.kst[s, t] += weight * y
         self.nst[s, t] += weight
-        self.k1[s, t] += min(weight, 1.0) * y
-        self.n1[s, t] += min(weight, 1.0)
+        if self.k1 is not None:
+            self.k1[s, t] += min(weight, 1.0) * y
+            self.n1[s, t] += min(weight, 1.0)
 
     def _p(self, z):
         S = self.S_
