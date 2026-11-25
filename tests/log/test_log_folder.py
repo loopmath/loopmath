@@ -380,12 +380,11 @@ def take_the_file_away(place):  # what a link in the folder points at
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
-@pytest.mark.parametrize("hide", [hide_file, hide_folder, hide_files, take_away, take_the_file_away])
-@pytest.mark.parametrize("place", ["a", "b"])
-def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, hide, place):
+@pytest.mark.parametrize("place, hide", [("a", hide_file), ("a", take_the_file_away), ("b", hide_file),
+                                         ("b", hide_folder), ("b", hide_files), ("b", take_away),
+                                         ("b", take_the_file_away)])
+def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, place, hide):
     """The id that is sent may be in it, with another cost."""
-    if place == "a" and hide in (hide_folder, hide_files, take_away):
-        pytest.skip("nothing can be written there, or nothing was")
     paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
     put(tmp_path / place / "theirs.jsonl", paid)
     log = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine")
@@ -546,7 +545,7 @@ def test_an_attached_file_whose_content_is_not_its_name_is_not_there(tmp_path):
     assert (tmp_path / "a" / "docs" / f"{sha}.json").read_bytes() == data
 
 
-@pytest.mark.parametrize("name", ["", "x", "../1", "a" * 63, "A" * 64, None, 5])
+@pytest.mark.parametrize("name", ["", "x", "x\0", "../1", "a" * 63, "A" * 64, None, 5])
 def test_only_a_digest_names_an_attached_file(tmp_path, name):
     put(tmp_path / "1.json", a_row())
     assert FolderLog([tmp_path / "log"]).attached(name) is None
