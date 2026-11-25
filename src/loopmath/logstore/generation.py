@@ -41,8 +41,8 @@ def _hashed(run: str) -> str:
     return "_" + sha256(run.encode("utf-8", "surrogatepass"))
 
 
-def _bytes(value: Any) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+def _bytes(value: Any, sort: bool) -> bytes:
+    return json.dumps(value, sort_keys=sort, separators=(",", ":")).encode("ascii")
 
 
 def pack(snapshot: Snapshot, attached: Attached, prices: Any) -> dict[str, bytes]:
@@ -56,7 +56,8 @@ def pack(snapshot: Snapshot, attached: Attached, prices: Any) -> dict[str, bytes
 
     made = fold(snapshot, once, prices)
     names = file_names(made.documents)
-    files = {f"{RUNS}/{names[run]}": _bytes(document) for run, document in made.documents.items()}
+    # A line may be there twice with its members in another order, and which is read first depends on the files' names.
+    files = {f"{RUNS}/{names[run]}": _bytes(document, sort=True) for run, document in made.documents.items()}
     refused = {ident for found in made.experiments.values() for ident in found.refused}
     files[STATE] = _bytes({
         "layout": LAYOUT, "as_of": made.as_of,
@@ -64,7 +65,7 @@ def pack(snapshot: Snapshot, attached: Attached, prices: Any) -> dict[str, bytes
                  for run in made.documents],
         "of": made.of, "decisions": made.decisions, "setup": made.setup, "report": made.report,
         "refused": [line for line in snapshot.of(["experiment"]) if line_id(line) in refused],
-        "experiments": {ident: _document(ident, made, once) for ident in made.experiments}})
+        "experiments": {ident: _document(ident, made, once) for ident in made.experiments}}, sort=False)
     return files
 
 

@@ -1,0 +1,352 @@
+"""The generations: one at a time, switched when complete, and never a half of one."""
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from logstore_helpers import TABLE, filled, files_of, generation, held, log_of, rich_log, run_files
+from loopmath.contracts import builders, fakes
+from loopmath.contracts import prices as price_tables
+from loopmath.contracts.testing import a_row, a_score, a_truth, dearer
+from loopmath.logstore import LogStore
+from loopmath.logstore import generation as generations
+from loopmath.store import lock
+
+SRC = Path(generations.__file__).resolve().parents[2]
+
+
+def small_log():
+    return log_of(builders.build_log(a_truth(), builders.Plan(blocks=2), 1))
+
+
+def generation_names(home):
+    return sorted(p.name for p in (home / "store").glob("gen-*"))
+
+
+def test_what_is_in_the_folder(tmp_path):
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    store.cache("key_1", {"id": "ans_1"})
+    inside = {p.name for p in (tmp_path / "store").iterdir()}
+    assert inside == {"lock", "current", "answers", generation(tmp_path).name}
+    assert {p.name for p in generation(tmp_path).iterdir()} == {"runs", "state.json"}
+    names = {f"{d['run']['ext']['dev.loopmath.log']['run']}.ocp.json" for d in store.runs(None)}
+    assert set(run_files(tmp_path)) == names and len(names) == 12
+    state = json.loads((generation(tmp_path) / "state.json").read_text())
+    assert state["as_of"] == store.as_of and set(store.as_of) == {"log", "prices", "software", "files"}
+
+
+def test_nothing_changed_reads_and_writes_nothing(tmp_path, monkeypatch):
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    was = {p: p.stat().st_mtime_ns for p in (tmp_path / "store").rglob("*")}
+    monkeypatch.setattr(LogStore, "_current", lambda self: 1 / 0)
+    assert store.refresh(log, TABLE) == store.as_of and store.folds == 1
+    assert {p: p.stat().st_mtime_ns for p in (tmp_path / "store").rglob("*")} == was
+
+
+def test_a_line_or_a_price_table_makes_a_new_generation_and_the_old_one_goes(tmp_path):
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    names = [generation(tmp_path).name]
+    log.append([a_row("another")])
+    store.refresh(log, TABLE)
+    names.append(generation(tmp_path).name)
+    store.refresh(log, price_tables.load(dearer(tmp_path / "prices")))
+    names.append(generation(tmp_path).name)
+    assert len(set(names)) == 3 and store.folds == 3
+    assert generation_names(tmp_path) == [names[-1]]
+
+
+def test_another_version_of_the_software_folds_again(tmp_path, monkeypatch):
+    log = small_log()
+    filled(tmp_path, log, LogStore)
+    old = generation(tmp_path).name
+    monkeypatch.setattr(generations, "SOFTWARE", "loopmath-of-tomorrow")
+    assert filled(tmp_path, log, LogStore).folds == 1
+    assert generation_names(tmp_path) == [generation(tmp_path).name] != [old]
+
+
+def test_a_reader_that_started_on_the_old_generation_finishes_on_it(tmp_path):
+    log = small_log()
+    reader = filled(tmp_path, log, LogStore)
+    was = held(reader)
+    log.append([a_row("another")])
+    writer = filled(tmp_path, log, LogStore)
+    assert len(writer.runs(None)) == 13
+    assert held(reader) == was and len(reader.runs("exp-1")) == 12
+    reader.refresh(log, TABLE)
+    assert reader.folds == 1 and held(reader) == held(writer)  # it took the one the writer made
+
+
+def test_a_reader_whose_generation_goes_while_it_is_read_takes_the_next(tmp_path, monkeypatch):
+    log = small_log()
+    filled(tmp_path, log, LogStore)
+    reading, whole = [], generations.unpack
+
+    def unpack(get):
+        def slow(file):
+            if reading == ["state.json"]:  # the state is read and no run is, and another process makes the next one
+                reading.append("gone")
+                log.append([a_row("another")])
+                filled(tmp_path, log, LogStore)
+            reading.append(file)
+            return get(file)
+
+        return whole(slow if not reading else get)
+
+    monkeypatch.setattr("loopmath.logstore.store.unpack", unpack)
+    reader = filled(tmp_path, log, LogStore)
+    assert reading[:2] == ["state.json", "gone"] and len(reader.runs(None)) == 13
+    assert reader.as_of["log"] == log.stamp()
+
+
+KILLED = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {tests!r})
+from logstore_helpers import TABLE, log_of
+from loopmath.contracts import builders, fakes
+from loopmath.contracts.testing import a_row, a_truth
+from loopmath.logstore import LogStore, store as module
+
+log = log_of(builders.build_log(a_truth(), builders.Plan(blocks=2), 1))
+store = LogStore({home!r})
+store.refresh(log, TABLE)
+log.append([a_row("another"), a_row("and-another")])
+write, left = Path.write_bytes, [{files}]
+
+def dies(self, data):
+    if left[0] == 0:
+        write(self, data[:len(data) // 2])
+        os._exit(7)
+    left[0] -= 1
+    return write(self, data)
+
+def dies_at_the_switch(*given, **more):
+    os._exit(7)
+
+if {files} >= 0:
+    Path.write_bytes = dies
+elif {files} == -1:
+    module.atomic_write_text = dies_at_the_switch
+else:
+    module._delete = dies_at_the_switch
+store.{door}(log, TABLE)
+"""
+
+
+def kill(home, files, door="refresh"):
+    code = KILLED.format(tests=str(Path(__file__).parent), home=str(home), files=files, door=door)
+    env = {**os.environ, "PYTHONPATH": str(SRC)}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 7, done.stderr
+
+
+@pytest.mark.parametrize("files", [0, 1, 7, 14, -1])  # so many files written, or at the switch
+def test_a_process_killed_during_a_fold_leaves_the_old_generation_in_use(files, tmp_path):
+    log = small_log()
+    filled(tmp_path / "fine", log, LogStore)
+    kill(tmp_path / "home", files)
+    cold = filled(tmp_path / "home", log, LogStore)
+    assert cold.folds == 0 and generation(tmp_path / "home").name == generation(tmp_path / "fine").name
+    assert held(cold) == held(filled(None, log, fakes.FakeStore))
+    assert run_files(tmp_path / "home") == run_files(tmp_path / "fine")
+    log.append([a_row("another"), a_row("and-another")])  # the same log that was being folded, over what is left of it
+    after = filled(tmp_path / "home", log, LogStore)
+    assert after.folds == 1 and held(after) == held(filled(None, log, fakes.FakeStore))
+    assert generation_names(tmp_path / "home") == [generation(tmp_path / "home").name]
+    assert len(run_files(tmp_path / "home")) == 14
+
+
+def test_a_process_killed_after_the_switch_leaves_the_new_one_in_use(tmp_path):
+    kill(tmp_path, -2)
+    log = small_log()
+    log.append([a_row("another"), a_row("and-another")])
+    assert len(generation_names(tmp_path)) == 2
+    assert filled(tmp_path, log, LogStore).folds == 0
+    log.append([a_row("a-third")])
+    assert filled(tmp_path, log, LogStore).folds == 1
+    assert generation_names(tmp_path) == [generation(tmp_path).name]
+
+
+def test_a_process_killed_during_a_rebuild_leaves_nothing_that_is_used(tmp_path):
+    kill(tmp_path, 3, "rebuild")
+    log = small_log()
+    log.append([a_row("another"), a_row("and-another")])
+    assert not (tmp_path / "store" / "current").exists()
+    store = filled(tmp_path, log, LogStore)
+    assert store.folds == 1 and held(store) == held(filled(None, log, fakes.FakeStore))
+
+
+def cut(path):
+    path.write_bytes(path.read_bytes()[:-20])
+
+
+DAMAGE = {
+    "a run is cut": lambda g: cut(sorted((g / "runs").iterdir())[3]),
+    "a run is another": lambda g: sorted((g / "runs").iterdir())[3].write_text("{}"),
+    "a run is gone": lambda g: sorted((g / "runs").iterdir())[3].unlink(),
+    "the state is cut": lambda g: cut(g / "state.json"),
+    "the state is empty": lambda g: (g / "state.json").write_text("{}"),
+    "the state is a list": lambda g: (g / "state.json").write_text("[]"),
+    "the state is another layout": lambda g: (g / "state.json").write_text('{"layout": 0}'),
+    "the state is gone": lambda g: (g / "state.json").unlink(),
+    "the pointer is empty": lambda g: (g.parent / "current").write_text(""),
+    "the pointer is not text": lambda g: (g.parent / "current").write_bytes(b"\xff\xfe"),
+    "the pointer is gone": lambda g: (g.parent / "current").unlink(),
+    "the pointer names nothing": lambda g: (g.parent / "current").write_text("gen-nothing"),
+    "a file is too many": lambda g: (g / "runs" / "more.ocp.json").write_text("{}") and cut(g / "state.json"),
+}
+
+
+@pytest.mark.parametrize("name", DAMAGE)
+def test_a_damaged_generation_is_made_again(name, tmp_path):
+    log = rich_log()
+    filled(tmp_path / "fine", log, LogStore)
+    filled(tmp_path / "home", log, LogStore)
+    DAMAGE[name](generation(tmp_path / "home"))
+    again = filled(tmp_path / "home", log, LogStore)
+    assert again.folds == 1 and held(again) == held(filled(None, log, fakes.FakeStore))
+    assert files_of(generation(tmp_path / "home")) == files_of(generation(tmp_path / "fine"))
+    assert filled(tmp_path / "home", log, LogStore).folds == 0
+
+
+IDS = ["a:b", "A", "a", "B-1", "b-1", "B-1 ", "_x", ".x", "-x", "", "r" * 300, "é", "é" * 60, "run/../../x", "a%3Ab", "a\tb",
+       "CON", "..", "x.ocp.json"]
+
+
+def test_any_id_of_a_run_is_found_warm_and_cold(tmp_path):
+    ids = [i for i in IDS if i]
+    log = fakes.FakeLog()
+    report = log.append([line for i in ids for line in (a_row(i, task_id=f"task {i[:20]!r}"), a_score(f"s {i[:40]}", i))])
+    taken = [i.id for i in report.items if i.status == "written" and i.kind == "run"]
+    assert {"a:b", "A", "a", "_x", "run/../../x"} <= set(taken)
+    for store in (filled(tmp_path, log, LogStore), filled(tmp_path, log, LogStore)):
+        for ident in taken:
+            doc = store.run(ident)
+            assert doc["run"]["ext"]["dev.loopmath.log"]["run"] == ident
+    assert store.folds == 0 and len(run_files(tmp_path)) == len(taken)
+    assert all(p.resolve().parent.name == "runs" for p in (generation(tmp_path) / "runs").iterdir())
+
+
+def test_a_file_name_depends_on_the_ids_alone():
+    names = generations.file_names(["A", "a", "b", "_c", "r" * 300])
+    assert names == {**generations.file_names(["r" * 300, "_c", "b", "a", "A"])}
+    assert names["b"] == "b.ocp.json" and len({n.lower() for n in names.values()}) == 5
+    assert all(n.startswith("_") for i, n in names.items() if i != "b")
+    assert generations.file_names(["A"]) == {"A": "A.ocp.json"}
+
+
+def test_two_readers_of_a_moved_log_fold_it_once(tmp_path):
+    log = small_log()
+    filled(tmp_path, log, LogStore)
+    log.append([a_row("another")])
+    stores = [LogStore(tmp_path) for _ in range(4)]
+    threads = [threading.Thread(target=s.refresh, args=(log, TABLE)) for s in stores]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sum(s.folds for s in stores) == 1 and len({held(s) for s in stores}) == 1
+    assert generation_names(tmp_path) == [generation(tmp_path).name]
+
+
+def test_the_last_to_write_has_the_newest_log(tmp_path, monkeypatch):
+    """A process that waited for the lock looks at the log again when it has it."""
+    log = small_log()
+    store, read = LogStore(tmp_path), LogStore._read
+
+    def moved_meanwhile(self, snapshot, prices):
+        if len(log.read(["run"])) == 12:
+            log.append([a_row("another")])
+        return read(self, snapshot, prices)
+
+    monkeypatch.setattr(LogStore, "_read", moved_meanwhile)
+    store.refresh(log, TABLE)
+    assert len(store.runs(None)) == 13 and store.as_of["log"] == log.stamp()
+
+
+def held_lock(folder):
+    """Hold the lock in another thread until it is told to let go."""
+    has, go = threading.Event(), threading.Event()
+
+    def hold():
+        with lock.store_lock(folder):
+            has.set()
+            go.wait(60)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    assert has.wait(10)
+    return lambda: (go.set(), thread.join())
+
+
+def test_a_lock_that_is_held_too_long_keeps_nobody_from_an_answer(tmp_path, monkeypatch):
+    log = small_log()
+    filled(tmp_path, log, LogStore)
+    old = generation(tmp_path).name
+    log.append([a_row("another")])
+    monkeypatch.setattr(lock, "LOCK_TIMEOUT_S", 0.1)
+    let_go = held_lock(tmp_path / "store")
+    try:
+        store = filled(tmp_path, log, LogStore)
+        assert len(store.runs(None)) == 13 and held(store) == held(filled(None, log, fakes.FakeStore))
+        assert generation(tmp_path).name == old
+        with pytest.raises(lock.StoreLocked):
+            store.rebuild(log, TABLE)
+    finally:
+        let_go()
+    assert filled(tmp_path, log, LogStore).folds == 1 and generation(tmp_path).name != old
+
+
+def test_a_folder_that_cannot_be_written_to_keeps_nobody_from_an_answer(tmp_path):
+    (tmp_path / "store").write_text("in the way")
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    assert held(store) == held(filled(None, log, fakes.FakeStore))
+    store.cache("key_1", {"id": "ans_1"})
+    assert store.cached("key_1") is None and store.answer("ans_1") is None
+    with pytest.raises(OSError):
+        store.rebuild(log, TABLE)
+    assert (tmp_path / "store").read_text() == "in the way"
+
+
+def test_a_disk_that_is_full_leaves_the_old_generation(tmp_path, monkeypatch):
+    log = small_log()
+    filled(tmp_path, log, LogStore)
+    old = generation(tmp_path).name
+    log.append([a_row("another")])
+    write = Path.write_bytes
+
+    def full(self, data):
+        if self.name == "state.json":
+            raise OSError(28, "No space left on device")
+        return write(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    store = filled(tmp_path, log, LogStore)
+    assert store.folds == 1 and len(store.runs(None)) == 13 and generation(tmp_path).name == old
+    monkeypatch.undo()
+    assert len(filled(tmp_path, log, LogStore).runs(None)) == 13 and generation(tmp_path).name != old
+
+
+def test_a_log_that_cannot_be_read_is_an_error(tmp_path):
+    log = small_log()
+    log.snapshot = lambda: (_ for _ in ()).throw(PermissionError("the log"))
+    with pytest.raises(PermissionError):
+        LogStore(tmp_path).refresh(log, TABLE)
+    assert not (tmp_path / "store").exists()
+
+
+def test_two_homes_and_two_logs_do_not_meet(tmp_path):
+    one, two = small_log(), rich_log()
+    a, b = filled(tmp_path / "a", one, LogStore), filled(tmp_path / "b", two, LogStore)
+    assert held(a) != held(b) and len(filled(tmp_path / "a", one, LogStore).runs(None)) == 12
+    shared = filled(tmp_path / "a", two, LogStore)  # another log under the same home: the store is of that one then
+    assert held(shared) == held(b) and held(a) == held(filled(tmp_path / "c", one, LogStore))

@@ -12,7 +12,7 @@ generation it works on, so it finishes on it when another process makes the next
 
 from __future__ import annotations
 
-import shutil
+import os
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -58,7 +58,7 @@ class LogStore:
         with store_lock(self.folder):
             (self.folder / CURRENT).unlink(missing_ok=True)
             for old in self._generations():
-                shutil.rmtree(old)
+                _delete(old)
             snapshot = log.snapshot()
             files = self._fold(snapshot, log, prices)
             self._write(snapshot, prices, files)
@@ -158,15 +158,27 @@ class LogStore:
         if (self.folder / name).exists():  # it was cut short, or is damaged
             if self._current() == name:
                 (self.folder / CURRENT).unlink()
-            shutil.rmtree(self.folder / name)
+            _delete(self.folder / name)
         (self.folder / name / RUNS).mkdir(parents=True)
         for file, data in files.items():
             (self.folder / name / file).write_bytes(data)
         atomic_write_text(self.folder / CURRENT, name + "\n")
         for old in self._generations():
             if old.name != name:
-                shutil.rmtree(old, ignore_errors=True)
+                _delete(old)
 
 
 def _state(snapshot: Snapshot, prices: Any) -> tuple[str, str]:
     return snapshot.stamp, price_tables.digest(prices)
+
+
+def _delete(folder: Path) -> None:
+    """Delete a folder. `shutil.rmtree` names the files inside one by their last part alone, which the kit's watch on
+    what is written, and anything else that listens, takes for files of the working folder."""
+    for place, folders, files in os.walk(folder, topdown=False):
+        for name in files:
+            os.unlink(os.path.join(place, name))
+        for name in folders:
+            path = os.path.join(place, name)
+            (os.unlink if os.path.islink(path) else os.rmdir)(path)
+    os.rmdir(folder)
