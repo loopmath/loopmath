@@ -10,8 +10,8 @@ import pytest
 from loopmath.contracts import builders
 from loopmath.contracts.interfaces import NotBuilt
 from loopmath.contracts.testing import EngineThinContract, a_truth
-from loopmath.engines.frontier import FrontierEngine
-from loopmath.frontier.belief import run_weight
+from loopmath.engines.frontier import FrontierEngine, _prior
+from loopmath.frontier.belief import AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
 
 
@@ -136,6 +136,34 @@ def test_an_uncertain_score_says_less():
     assert np.all(np.diag(far.normal(near.keys)[1]) > 3 * np.diag(near.normal(near.keys)[1]))
 
 
+def test_a_candidate_that_often_scores_one_is_not_underrated():
+    """The runs of a candidate all weigh the same, whatever they scored."""
+    engine, _, _ = filled(change=lambda r, i: replace(r, quality=1.0 if r.key == "new" and r.run[-1] in "02468" else 0.6,
+                                                      quality_sd=0.0), blocks=20)
+    rows = [r.quality for r in engine._rows.values() if r.key == "new"]
+    assert 0.7 < np.mean(rows) < 0.9 and engine.q(["new"])[0] == pytest.approx(np.mean(rows), abs=0.03)
+
+
+def test_a_candidate_that_crashes_is_not_steady():
+    """The runs at 0 show the spread as well as the others do."""
+    engine, _, rows = filled(change=lambda r, i: replace(r, quality=0.0 if i % 10 < 2 and r.key == "new" else 0.9,
+                                                         quality_sd=0.0), blocks=20)
+    own = np.array([r.quality for r in rows if r.key == "new"])
+    assert 0.05 < np.mean(own == 0) < 0.4
+    assert math.sqrt(engine.normal(["new"])[1][0, 0]) > 0.8 * own.std() / math.sqrt(len(own))
+
+
+def test_a_huge_sd_is_read():
+    """Two scores with sds of 1e155 and 0 (a score line with a tiny range can say that)."""
+    engine, _, rows = filled(change=lambda r, i: replace(r, quality_sd=0.0 if i else 1e155))
+    plain, _, _ = filled(change=lambda r, i: replace(r, quality_sd=0.0))
+    assert np.isfinite(engine.normal(engine.keys)[1]).all()
+    far, _, _ = filled(change=lambda r, i: replace(r, quality_sd=1e155))
+    nothing = FrontierEngine(far.experiment, far.design)
+    assert np.allclose(far.q(far.keys), nothing.q(far.keys), atol=1e-6)
+    assert np.allclose(far.normal(far.keys)[1], nothing.normal(far.keys)[1], atol=1e-6)
+
+
 @pytest.mark.parametrize("qualities", [(0.7, 0.7), (1.0, 0.0), (0.9999, 0.0001), (1.0, 1.0), (0.0, 0.999)])
 def test_scores_at_the_ends_or_all_alike_are_read(qualities):
     engine, _, _ = filled(change=lambda r, i: replace(r, quality=qualities[r.key == "new"], quality_sd=0.0))
@@ -239,3 +267,22 @@ def test_what_is_given_and_not_used_is_said():
     stated = [{"about": "quality", "candidate": "new", "value": 0.7, "sd": 0.1}]
     said = FrontierEngine(experiment, design, stated).notes()
     assert len(said) == 2 and "priors were not used" in said[0] and "parts of the candidates" in said[1]
+
+
+# The frontier command, which shares the model.
+
+
+def test_a_snapshot_of_before_takes_the_next_run():
+    """A posterior that an earlier version saved has the counts of passes and of runs, and nothing else of them."""
+    posts = []
+    for before in (False, True):
+        post = AdaptiveBelief(_prior(3), np.full((3, 4), 0.25), InertCost(3), ["a", "b", "c"]).post
+        for i in range(60):
+            if i == 30 and before:
+                for later in ("k1", "n1"):
+                    post.__dict__.pop(later, None)
+            post.add(i % 3, float(i % 5 > 1), 1.0, i % 4)
+            post.fit()
+        post.refit(min_runs=0)
+        posts.append(post)
+    assert np.array_equal(posts[0].z, posts[1].z) and np.array_equal(posts[0].Cz, posts[1].Cz)
