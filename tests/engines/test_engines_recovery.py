@@ -13,15 +13,24 @@ the exact engine's own spread on the same worlds, measured first (50 seeds, 5 wo
 A later change of a tolerance is a change of what the test says, and needs its reason in the report of the lane.
 """
 
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
+import pandas as pd
 import pytest
 from scipy.stats import norm
 
+from loopmath import frontier
 from loopmath.app import build
 from loopmath.contracts import builders, goals, pipeline
 from loopmath.contracts import state as st
 from loopmath.contracts.fakes import FakeEngine
 from loopmath.engines.frontier import FrontierEngine
+from loopmath.frontier.belief import AdaptiveBelief
+from loopmath.frontier.cost import FrontierCost
+from loopmath.frontier.model import ModelConfig, build_prior
 
 SEEDS = 50
 MEANS_RMS = 1.25  # the errors of the means, in the exact engine's sd: a quarter over the 1.0 that is its due
@@ -121,3 +130,55 @@ def test_it_finds_what_was_planted(name):
     assert abs(got["cover"] - 0.8) <= COVER and abs(got["cover_c"] - 0.8) <= COVER, said
     assert got["sure"] <= max(SURE_FLOOR, SURE * got["sure_own"]), said
     assert got["same_side"] >= SAME_SIDE, said
+
+
+# Pass or fail. `TODAY` is what the code of 7c35f69, before any change, says of these runs: read by its
+# `AdaptiveBelief` with the prior of four unknown models, at equal task weights, after a full refit.
+
+TODAY_Q = [0.38627030230114073, 0.46171227254132235, 0.49752075532270823, 0.6096686942225835]
+TODAY_COV = [[0.008539535895566124, 0.0005526212938275869, 0.0005528848495986499, 0.0005508703333874613],
+             [0.0005526212938275869, 0.008949726538241847, 0.0005550011546514473, 0.0005529782706147704],
+             [0.0005528848495986499, 0.0005550011546514473, 0.009001500083240549, 0.000553242580632598],
+             [0.0005508703333874613, 0.0005529782706147704, 0.000553242580632598, 0.008571097445680196]]
+TODAY_BASE = [0.3930772402471142, 0.3930772402471142, 0.3930772402471142, 0.35477301399798433, 0.4264340504423664,
+              0.3497987123149938, 0.4264340504423664, 0.3497987123149938, 0.4264340504423664, 0.3497987123149938]
+ACROSS = 1e-7  # for numbers of another run of the fit, which ends within about 1e-8 of the mode
+
+
+def tosses():
+    """Two blocks of pass or fail runs, of four candidates on ten tasks."""
+    experiment, design, rows = rows_of(world([0.50, 0.45, 0.52, 0.56], 10, 2)[0](0), 0, blocks=2)
+    seen, out = {}, []
+    for row in rows:
+        s, t = design.listed.index(row.key), experiment.tasks.index(row.task)
+        rep = seen[row.key, row.task] = seen.get((row.key, row.task), -1) + 1
+        out.append(replace(row, quality=float((7 * s + 3 * t + 5 * rep) % 11 < 4 + s), quality_sd=0.0))
+    return experiment, design, out
+
+
+def test_with_pass_or_fail_runs_it_is_the_belief_of_today():
+    experiment, design, rows = tosses()
+    engine = FrontierEngine(experiment, design)
+    engine.add(rows)
+    assert engine.keys == list(design.listed) and sum(r.quality for r in rows) == 39
+    mean, cov = engine.normal(engine.keys)
+    assert np.allclose(mean, TODAY_Q, rtol=0, atol=ACROSS) and np.allclose(cov, TODAY_COV, rtol=0, atol=ACROSS)
+    assert np.allclose(engine.by_task(engine.keys[:1], experiment.tasks)[0], [TODAY_BASE], rtol=0, atol=ACROSS)
+
+    # The same runs, fed as `frontier.commands` feeds them, in this tree.
+    size, count = len(engine.keys), len(experiment.tasks)
+    models = [f"unknown {i}" for i in range(size)]
+    tb = pd.read_csv(Path(frontier.__file__).with_name("tb_prior.csv"), dtype={"bench": str},
+                     float_precision="round_trip")
+    pool = SimpleNamespace(S=size, model=models, fam=["other"] * size, effort=np.full(size, 4))
+    today = AdaptiveBelief(build_prior(pool, tb, ModelConfig(effort_prior="learned")),
+                           np.full((size, count), 1 / count), FrontierCost(np.full(size, 1.0)), models)
+    for row in sorted(rows, key=lambda r: r.run):
+        today.add(design.listed.index(row.key), experiment.tasks.index(row.task), int(row.quality), row.usd)
+    today.refit()
+    for mine, theirs in zip((mean, cov), today.normal()):
+        assert np.allclose(mine, theirs, rtol=0, atol=PASS_FAIL)
+    q, _ = engine.draws(engine.keys, 500, np.random.default_rng(3))
+    world_today = today.worlds()
+    theirs, _ = world_today.to_qc(*world_today.sample_latent(500, np.random.default_rng(3)))
+    assert np.allclose(q, theirs, rtol=0, atol=PASS_FAIL)
