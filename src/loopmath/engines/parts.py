@@ -63,8 +63,10 @@ def read(design: Design, experiment: Experiment, keys: Sequence[str]) -> Terms:
     """The terms of the keys of a design.
 
     With columns, the keys whose parts name no model have one model together, which no prior knows: their columns say how
-    they differ. A base with no parts is one of them, since the parts of the others differ from its own. Without columns
-    each has a model of its own, and so does every key with no parts, which nothing but its name tells from another."""
+    they differ. A base with no parts is one of them, since the parts of the others differ from its own, and its row is
+    theirs to be set against. Without columns each has a model of its own, and so does every key with no parts, which
+    nothing but its name tells from another. Where some have parts, one with none is on its own (`alone`), also the
+    base."""
     parts = filled(design, experiment, keys)
     some = any(parts.values())
     base = design.keys.get(experiment.base) if experiment.base is not None else None
@@ -90,7 +92,7 @@ def read(design: Design, experiment: Experiment, keys: Sequence[str]) -> Terms:
     own = rows.any(0) & ~np.array(tuned_column, bool)
     return Terms(models, [MODEL in p for p in parts.values()], effort, rows[:, own],
                  [] if design.columns else _unused([p for p, is_one in zip(parts.values(), described) if is_one]),
-                 [some and not is_one for is_one in described])
+                 [some and not parts[k] for k in keys])
 
 
 def is_tuned(part: str, value: Any) -> bool:
@@ -154,15 +156,24 @@ def _benchmarks() -> Any:
 # Effects.
 
 
-def gap(models: Sequence[str], levels: Sequence[int], fitted: np.ndarray | None) -> float:
+def own_steps(terms: Terms, prior: Mapping[str, Any], fitted: np.ndarray | None) -> dict[str, float]:
+    """How many times as large as usual the effort steps of a model are fitted to be, by model, where that is fitted."""
+    models = sorted(set(terms.models))
+    return {} if fitted is None else {models[m]: float(r) for m, r in zip(prior["steps"]["q"]["ladder"], fitted[3:])}
+
+
+def gap(models: Sequence[str], levels: Sequence[int], fitted: np.ndarray | None, own: Mapping[str, float]) -> float:
     """The prior variance of how far apart two settings are in ability, less that of their own terms, on the scale of a
     setting's own term: of two models at one effort, or of two efforts of one model. `fitted` has the spreads of the
-    effort steps, when they were refitted."""
+    effort steps, when they were refitted, and `own` what they are for a model (`own_steps`)."""
     pool = SimpleNamespace(S=2, model=list(models), fam=[family(m) for m in models], effort=np.array(levels, int))
     cfg = ModelConfig(effort_prior="learned")
     steps = build_prior(pool, _benchmarks(), cfg)["steps"]["q"]
     spread = steps["spread0"] if fitted is None else np.concatenate([fitted[:3], np.ones(len(steps["ladder"]))])
     S0 = step_prior(steps, spread)[1]
+    for model, times in own.items():
+        down = np.where(np.array(models) == model, steps["xs"], 0.0)
+        S0 = S0 + spread[2] ** 2 * (times ** 2 - 1) * np.outer(down, down)
     return max(float(S0[0, 0] + S0[1, 1] - 2 * S0[0, 1]) - 2 * cfg.tau_u ** 2, 0.0)
 
 

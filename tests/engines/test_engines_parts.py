@@ -240,11 +240,45 @@ def test_a_candidate_with_no_parts_tells_another_nothing():
     assert np.array_equal(covariance[:2, :2], free[:2, :2])  # the tuned prior of those with parts is not touched
 
 
+def test_a_base_with_no_parts_learns_nothing_of_another():
+    """A base and another candidate with no parts, and one with a prompt. Ten passes of that one on one task say nothing
+    of the base on a task that nobody has run. It still is what the others are set against."""
+    arms = {"old": Arm(0.5, base=True), "sib": Arm(0.5), "new": Arm(0.5, 1.0, {"prompt": "v2"})}
+    experiment, design, _ = planted(arms, {"t1": 0.0, "t2": 0.0}, blocks=1)
+    design = replace(design, columns=("prompt=v2",), terms=(({"prompt": "v2"},),),
+                     rows={k: (float(k == "new"),) for k in arms})
+    engine = FrontierEngine(experiment, design)
+    engine.add([RunRow(f"x{i}", "new", "t1", 1.0, 0.0, None, f"t1#{i + 1}", True) for i in range(10)])
+    old, sib, new = engine.by_task(list(arms), ["t2"])[0][:, 0]
+    assert (old, sib) == pytest.approx((0.5, 0.5), abs=1e-9) and new > 0.7
+    assert engine.support("old") == {"own_runs": 0, "own_priced_runs": 0, "part_runs": 0, "prior_only": True}
+    terms = parts.read(design, experiment, list(arms))
+    covariance = parts.prior(terms)["S0"]
+    assert list(terms.alone) == [True, True, False] and np.array_equal(covariance, np.diag(np.diag(covariance)))
+    (said,), q = engine.effects(), engine.q(list(arms))
+    assert (said["part"], said["value"]) == ("prompt", "v2")
+    assert said["effect"] == pytest.approx(q[2] - q[0], abs=1e-9)
+
+
+def test_a_base_with_no_parts_learns_nothing_of_settings_either():
+    """The same beside models and efforts, after the fit of the effort steps."""
+    arms = {"old": Arm(0.5, base=True), "a": Arm(0.8, 1.0, {"model": "claude-opus-4-7", "effort": "low"}),
+            "b": Arm(0.2, 1.0, {"model": "claude-opus-4-7", "effort": "max"})}
+    experiment, design, rows = planted(arms, {f"t{i:02d}": 0.0 for i in range(10)}, blocks=3)
+    engine = filled(experiment, design, [r for r in rows if r.key != "old"])
+    post = engine._belief().post
+    assert post.step_spread["q"] is not None and np.array_equal(post.prior["S0"][0, 1:], [0.0, 0.0])
+    assert post.z[0] == pytest.approx(post.th0[0], abs=1e-9)
+    assert abs(post.Cz[0, 1:3]).max() < 1e-9 < abs(post.Cz[1, 2])  # the other two are told of one another
+
+
 def test_a_design_of_names_alone_keeps_the_prior_it_had():
     arms = {"old": Arm(0.5, 1.0, base=True), "new": Arm(0.5, 1.0), "more": Arm(0.5)}
     experiment, design, _ = planted(arms, {"t1": 0.0}, blocks=1)
     terms = parts.read(design, experiment, list(design.keys.values()))
     assert not any(terms.alone) and parts.prior(terms)["S0"][0, 1] > 1  # they share a level
+    with_parts = read({n: Arm(0.5, 1.0, {"prompt": n}) for n in arms})
+    assert not any(with_parts.alone) and (parts.prior(with_parts)["S0"] > 1).all()  # so do all with parts
 
 
 @pytest.mark.parametrize("moved", ["box", "sibling"])
@@ -356,8 +390,8 @@ def test_an_effort_of_the_level_of_the_base_has_no_effect():
 
 
 def test_what_the_prior_can_tell_apart_is_split_by_it():
-    """A model and a prompt that always change together: the model's share of the effect is its share of what the prior
-    lets each do."""
+    """A model and a prompt that always change together: each does what the prior expects of it, nothing for the prompt,
+    and the model's share of the rest is its share of what the prior lets each do."""
     arms = {"a": Arm(0.6, 1.0, {"model": "claude-opus-4-7", "prompt": "v1"}, base=True),
             "b": Arm(0.4, 1.0, {"model": "gpt-6-sol", "prompt": "v2"})}
     experiment, design, rows = designed(arms, 20, blocks=2)
@@ -366,9 +400,66 @@ def test_what_the_prior_can_tell_apart_is_split_by_it():
     far = {p: engine._far({p: v}, 0) for p, v in (("model", "gpt-6-sol"), ("prompt", "v2"))}
     assert far["model"] > far["prompt"] == parts.SPREAD ** 2
     model, prompt = effects["model"]["effect"], effects["prompt"]["effect"]
-    assert model / prompt == pytest.approx(far["model"] / far["prompt"], rel=1e-9)
-    both = engine.q(["b"])[0] - engine.q(["a"])[0]
-    assert model + prompt == pytest.approx(both, abs=1e-9)
+    alone = designed({n: replace(a, parts={"model": a.parts["model"]}) for n, a in arms.items()}, 20, blocks=2)
+    a, b = FrontierEngine(*alone[:2]).q(["a", "b"])  # what the prior expects of the models
+    assert b - a > 0.1 > 0 > model + prompt  # and the runs say otherwise
+    assert (model - (b - a)) / prompt == pytest.approx(far["model"] / far["prompt"], rel=0.02)
+    assert model + prompt == pytest.approx(engine.q(["b"])[0] - engine.q(["a"])[0], abs=1e-9)
+
+
+@pytest.mark.parametrize("one, two, three", [
+    (("m-one", "low"), ("m-two", "max"), None), (("m-one", "max"), ("m-two", "low"), None),
+    (("claude-opus-4-7", "low"), ("gpt-6-sol", "max"), None),
+    (("m-one", "low"), ("m-two", "medium"), ("m-three", "max"))])
+def test_before_any_run_a_split_is_that_of_the_prior(one, two, three):
+    """Settings whose model and effort differ have the effects that their settings have when these are fully crossed,
+    with no run: there each effect is what the prior expects of it."""
+    some = [s for s in (one, two, three) if s is not None]
+
+    def effects(cells):
+        arms = {f"k{i}": Arm(0.5, 1.0, {"model": m, "effort": w}) for i, (m, w) in enumerate(cells)}
+        engine = FrontierEngine(*designed(arms, blocks=1)[:2])
+        return {(e["part"], e["value"]): e["effect"] for e in engine.effects()}, engine.q(list(arms))
+
+    said, q = effects(some)
+    crossed, _ = effects([*some, *(c for c in product(*map(dict.fromkeys, zip(*some))) if c not in some)])
+    assert said == pytest.approx(crossed, abs=1e-9) and len(said) == 2 * (len(some) - 1)
+    of_models = {v: e for (part, v), e in said.items() if part == "model"}
+    if one[0].startswith("m-"):  # models that the prior knows nothing of: it is all the effort's
+        assert all(abs(e) < 1e-9 for e in of_models.values()) and abs(said["effort", some[-1][1]]) > 0.04
+    assert len(some) > 2 or sum(said.values()) == pytest.approx(q[1] - q[0], abs=1e-9)
+
+
+def test_a_split_has_the_effort_steps_that_were_fitted_for_the_model():
+    """Model A is steep in its effort, which the fit learns of A alone. The effort's share of what it does together with
+    another model has that: what the prior lets an effort do is what the fitted prior of the settings has."""
+    arms = {"a": Arm(0.95, 1.0, {"model": "A", "effort": "max"}), "b": Arm(0.55, 1.0, {"model": "B", "effort": "high"}),
+            "c": Arm(0.05, 1.0, {"model": "A", "effort": "low"})}
+    engine = filled(*designed(arms, blocks=2))
+    post = engine._belief().post
+    fitted, S0 = post.step_spread["q"], post.prior["S0"]
+    own = S0[0, 0] + S0[2, 2] - 2 * S0[0, 2] - 2 * 0.3 ** 2  # of the two efforts of A, less their own terms
+    assert fitted[3] > 2 and engine._far({"effort": "low"}, 0) == pytest.approx(own, rel=1e-9)
+    far = {"model": engine._far({"model": "B"}, 0), "effort": engine._far({"effort": "high"}, 0)}
+    usual = parts.gap(("A", "A"), (4, 2), fitted, {})
+    assert far["effort"] - usual == pytest.approx(4 * fitted[2] ** 2 * (fitted[3] ** 2 - 1), rel=1e-9)
+    assert usual == parts.gap(("A", "A"), (4, 2), fitted, {"A": 1.0, "B": 5.0})  # 1, or of another, is nothing
+    said = {(e["part"], e["value"]): e["effect"] for e in engine.effects()}
+    rest = {p: said[p, v] - engine._ahead({p: v}, list(arms), [k == "b" for k in arms])
+            for p, v in (("model", "B"), ("effort", "high"))}
+    assert rest["effort"] / rest["model"] == pytest.approx(far["effort"] / far["model"], rel=1e-6)
+    assert far["effort"] / sum(far.values()) == pytest.approx(0.718, abs=0.01)
+
+
+def test_the_steps_of_both_models_are_in_what_a_model_may_do():
+    """Two models with runs at two efforts each, set against one another at the low one: the steps of both count."""
+    arms = {"a": Arm(0.05, 1.0, {"model": "A", "effort": "low"}), "b": Arm(0.95, 1.0, {"model": "A", "effort": "max"}),
+            "c": Arm(0.5, 1.0, {"model": "B", "effort": "low"}), "d": Arm(0.6, 1.0, {"model": "B", "effort": "max"})}
+    engine = filled(*designed(arms, blocks=2))
+    post = engine._belief().post
+    S0, (r_a, r_b) = post.prior["S0"], post.step_spread["q"][3:]
+    assert r_a > 2 > 1 > r_b
+    assert engine._far({"model": "B"}, 0) == pytest.approx(S0[0, 0] + S0[2, 2] - 2 * S0[0, 2] - 2 * 0.3 ** 2, rel=1e-9)
 
 
 def test_effects_where_some_do_not_have_the_part():

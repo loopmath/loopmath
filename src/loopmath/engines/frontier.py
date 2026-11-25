@@ -18,6 +18,7 @@ which runs there are, and not on the order they came in.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -302,17 +303,16 @@ class FrontierEngine:
 
     def _monitor(self) -> Monitor:
         """The misfit test with every such run. The runs of one block were predicted together, so a block is an epoch.
-        The blocks come in the order that they were recorded in (`RunRow.at`), and where a run has no time in the order
-        of their repeats."""
+        The blocks come in the order that they were recorded in: by the earliest time that a run of theirs has
+        (`RunRow.at`). Those with no time at all come first, as `order` has it, in the order of their repeats."""
         if self._watched is None:
             blocks: dict[tuple[Any, ...], list[RunRow]] = {}
-            probes = [row for _, row in sorted(self._rows.items()) if self._probe(row)]
-            timed = all(instant(getattr(row, "at", None)) is not None for row in probes)
-            for row in probes:
+            for row in (row for _, row in sorted(self._rows.items()) if self._probe(row)):
                 task, _, repeat = (row.block or "").rpartition("#")
                 place = (int(repeat), task) if repeat.isdecimal() else (len(self._rows), row.run)
                 blocks.setdefault(place, []).append(row)
-            first = {place: min(order(r.at, r.run) for r in some) if timed else () for place, some in blocks.items()}
+            first = {place: min((order(r.at, r.run) for r in some if instant(getattr(r, "at", None)) is not None),
+                                default=()) for place, some in blocks.items()}
             self._watched = Monitor(self._terms.models, len(self.tasks))
             for _, some in sorted(blocks.items(), key=lambda b: (first[b[0]], b[0])):
                 for r in some:
@@ -358,8 +358,9 @@ class FrontierEngine:
         each is set against not having the part where some do not, else against the first value. A candidate with no
         parts says nothing here, unless it is the base. The range holds nine of ten.
 
-        Columns that candidates cannot tell apart share what they do by how much the prior lets each do, so that an
-        effort of the level of the base's has none of it. The range says that part of the split that is the prior's."""
+        Columns that candidates cannot tell apart each do what the prior expects of them, and share the rest of what
+        they do by how much it lets each do, so that an effort of the level of the base's has none of it. The range says
+        that part of the split that is the prior's."""
         base = self.design.keys.get(self.experiment.base) if self.experiment.base is not None else None
         held = parts.filled(self.design, self.experiment, self.keys)
         keys = [k for k in self.design.listed if held[k] or k == base]
@@ -368,22 +369,25 @@ class FrontierEngine:
         if not columns:
             return []
         mean, cov = self.normal(keys)
-        x = np.array([has for _, _, has, _ in columns], float).T
+        x = np.array([has for _, has, _ in columns], float).T
         x -= x.mean(0)
         scale = np.sqrt([far for *_, far in columns])  # how far a column can go by the prior, the sd
         read = scale[:, None] * np.linalg.pinv(x * scale)
-        apart = np.sum(read * (x * scale).T / scale[:, None], axis=1)  # the share of it that the candidates could tell
-        unknown = np.maximum(1 - apart, 0.0) * (scale * np.mean(mean * (1 - mean))) ** 2
+        untold = np.eye(len(columns)) - read @ x  # what of each column the candidates do not tell
+        unknown = np.maximum(np.diag(untold), 0.0) * (scale * np.mean(mean * (1 - mean))) ** 2
+        ahead = np.zeros(len(columns))
+        if not np.allclose(untold, 0.0, atol=1e-9):
+            ahead = np.array([self._ahead(term, keys, has) for term, has, _ in columns])
         out = []
-        for (part, value, *_), w, more in zip(columns, read, unknown):
-            effect, sd = float(w @ mean), math.sqrt(max(0.0, float(w @ cov @ w)) + more)
-            out.append({"part": part, "value": value, "effect": effect, "sd": sd, "lo": effect - RANGE * sd,
-                        "hi": effect + RANGE * sd})
+        for (term, *_), w, own, more in zip(columns, read, untold, unknown):
+            effect, sd = float(w @ mean + own @ ahead), math.sqrt(max(0.0, float(w @ cov @ w)) + more)
+            out.append({"part": " + ".join(term), "value": " + ".join(parts.text(v) for v in term.values()),
+                        "effect": effect, "sd": sd, "lo": effect - RANGE * sd, "hi": effect + RANGE * sd})
         return out
 
     def _columns(self, keys: Sequence[str], held: Mapping[str, Mapping[str, Any]]) -> list[tuple[Any, ...]]:
-        """The main effects there are: a part, its value as text, which keys have it, and the prior variance of how far
-        it can move the ability. Two values of one level of the prior are no difference, and are not among them."""
+        """The main effects there are: the parts and their values, which keys have them, and the prior variance of how
+        far they can move the ability. Two values of one level of the prior are no difference, and not among them."""
         out = []
         at = self._at[keys[0]] if keys else 0  # the one the others are set against
         if self.design.terms:
@@ -391,8 +395,7 @@ class FrontierEngine:
             for j, terms in enumerate(self.design.terms):
                 if len(terms) == 1:
                     has = [row[j] == 1.0 for row in rows]
-                    out.append((" + ".join(terms[0]), " + ".join(parts.text(v) for v in terms[0].values()), has,
-                                self._far(terms[0], at)))
+                    out.append((terms[0], has, self._far(terms[0], at)))
         else:
             values = {k: {p: canonical(v) for p, v in held[k].items()} for k in keys}
             for part in dict.fromkeys(p for k in keys for p in values[k]):
@@ -401,9 +404,9 @@ class FrontierEngine:
                 for v in each:
                     if v != against:
                         has = [values[k].get(part) == v for k in keys]
-                        shown = held[keys[has.index(True)]][part]
-                        out.append((part, parts.text(shown), has, self._far({part: shown}, at)))
-        return [c for c in out if c[3] > 0 and any(c[2]) and not all(c[2])]
+                        term = {part: held[keys[has.index(True)]][part]}
+                        out.append((term, has, self._far(term, at)))
+        return [c for c in out if c[2] > 0 and any(c[1]) and not all(c[1])]
 
     def _far(self, term: Mapping[str, Any], at: int) -> float:
         """The prior variance of what a term of the design does to the ability, against what key `at` has."""
@@ -411,7 +414,23 @@ class FrontierEngine:
         if not known:
             return parts.SPREAD ** 2
         (part, value), model, level = known[0], self._terms.models[at], int(self._terms.effort[at])
-        steps = getattr(self._belief().post, "step_spread", None) or {}
+        fitted = (getattr(self._belief().post, "step_spread", None) or {}).get("q")
+        own = parts.own_steps(self._terms, self._prior, fitted)
         if part == parts.MODEL:
-            return parts.gap((model, parts.text(value)), (level, level), steps.get("q"))
-        return parts.gap((model, model), (level, parts.LEVELS[value]), steps.get("q"))
+            return parts.gap((model, parts.text(value)), (level, level), fitted, own)
+        return parts.gap((model, model), (level, parts.LEVELS[value]), fitted, own)
+
+    def _ahead(self, term: Mapping[str, Any], keys: Sequence[str], has: Sequence[bool]) -> float:
+        """What a term of the design does to the mean quality before any run: with it against with what the first key
+        has, over these keys, each with what else it has. It is what the means of the tuned prior say, 0 for a term of
+        other parts."""
+        if not {parts.MODEL, parts.EFFORT} & set(term):
+            return 0.0
+
+        def quality(of: int) -> np.ndarray:
+            model, effort = [self._terms.models[of]] * len(self.keys), np.full(len(self.keys), self._terms.effort[of])
+            terms = replace(self._terms, models=model if parts.MODEL in term else self._terms.models,
+                            effort=effort if parts.EFFORT in term else self._terms.effort)
+            return AdaptiveBelief(parts.prior(terms), self._weights(None), None, terms.models).q()[self._index(keys)]
+
+        return float(np.mean(quality(self._at[keys[has.index(True)]]) - quality(self._at[keys[0]])))

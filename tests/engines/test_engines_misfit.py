@@ -132,25 +132,41 @@ class Timed(RunRow):
 def test_the_blocks_are_read_in_the_order_that_they_were_recorded_in():
     """The first block of each of 13 tasks, in the order 00, 12, 01 to 11; only 12 fails. The names of the tasks say
     nothing of that order: with the times it stays clear, as the monitor that reads them as they came does, and with no
-    times the blocks come in the order of their repeats and names, as they did."""
+    times the blocks come in the order of their repeats and names, as they did. A block has the earliest time that a run
+    of it has, so one run with no time changes nothing. Only a block that has none comes first, as `contracts.times` has
+    it."""
     arms = {"old": Arm(0.5, 1.0, {"prompt": "v1"}, base=True), "new": Arm(0.5, 1.0, {"prompt": "v2"})}
     experiment, design, _ = planted(arms, {f"t{t:02d}": 0.0 for t in range(13)}, blocks=1)
     order = [0, 12] + list(range(1, 12))
     rows = [RunRow(f"r{n:02d}", "new", f"t{t:02d}", float(t != 12), 0.0, 1.0, f"t{t:02d}#1", True,
                    {"by": "draw", "p": 0.5, "predicted": 0.5}) for n, t in enumerate(order)]
-    monitor = Monitor(["m0", "m1"], 13)
-    for r in rows:
-        monitor.probe(1, int(r.task[1:]), r.quality, 0.5)
-        monitor.tick()
-    timed = [Timed(**vars(r), at=f"2026-11-25T10:{n:02d}:00+00:00") for n, r in enumerate(rows)]
 
-    def said(some):
+    def timed(row, minute):
+        return Timed(**{**vars(row), "at": None if minute is None else f"2026-11-25T10:{minute:02d}:00+00:00"})
+
+    def read(some):
         engine = FrontierEngine(experiment, design)
         engine.add(list(reversed(some)))  # the order of the rows is nothing
         return engine
 
-    with_times = said(timed)
-    assert with_times.misfit("new") is None and np.array_equal(with_times._monitor().on, monitor.on)
-    assert said(rows).misfit("new") == "its runs score higher than was predicted of them"
-    mixed = [timed[0]] + rows[1:]
-    assert said(mixed).misfit("new") == said(rows).misfit("new")  # one row with no time, and the order is the old one
+    def same(engine, some):
+        """Whether the engine's monitor is the one that reads these as they came."""
+        monitor, blocks = Monitor(["m0", "m1"], 13), {}
+        for r in some:
+            blocks.setdefault(r.task, []).append(r)
+        for block in blocks.values():
+            for r in block:
+                monitor.probe(["old", "new"].index(r.key), int(r.task[1:]), r.quality, 0.5)
+            monitor.tick()
+        return np.array_equal(engine._monitor().on, monitor.on) and np.allclose(engine._monitor().sum, monitor.sum)
+
+    all_timed = [timed(r, n) for n, r in enumerate(rows)]
+    assert read(all_timed).misfit("new") is None and same(read(all_timed), rows)
+    in_names = sorted(rows, key=lambda r: r.task)
+    assert read(rows).misfit("new") == "its runs score higher than was predicted of them" and same(read(rows), in_names)
+    for at in (None, 59):  # a second run of a block, with no time and with a later one
+        second = RunRow("s00", "old", "t00", 0.5, 0.0, 1.0, "t00#1", True, rows[0].chosen)
+        engine = read([*all_timed, timed(second, at)])
+        assert engine.misfit("new") is None and same(engine, [rows[0], second, *rows[1:]])
+    later = [timed(r, None if r.task == "t05" else n) for n, r in enumerate(rows)]  # a block with no time at all
+    assert same(read(later), [r for r in rows if r.task == "t05"] + [r for r in rows if r.task != "t05"])
