@@ -4,10 +4,12 @@ What the customer wrote is shown as it was written; every count comes from the r
 from __future__ import annotations
 
 import json
+import shlex
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import answers, goals, warnings
 from ..contracts.experiment import Experiment, Scoring
+from ..contracts.interfaces import Design
 from ..contracts.state import LoopState, Overview
 from ..contracts.values import is_number
 from ..output import counted
@@ -20,6 +22,12 @@ FIRST = ("made", "scored", "waiting", "handed_out", "own_runs", "priced_runs")  
 OTHER = {"not_asked_runs": "not asked for"}
 NUMBERS = ("cost_cap_usd", "margin", "accept_at")  # the numbers of a goal
 ON_0_TO_1 = "(on 0 to 1)"  # how `goals.describe_goal` ends when a number of the goal is on 0 to 1
+
+
+def ask_next(ident: str) -> str:
+    """The command that says what to run, as a shell takes it."""
+    quoted = shlex.quote(ident)
+    return f"next --experiment={quoted}" if ident.startswith("-") else f"next --experiment {quoted}"
 
 
 # The goal.
@@ -50,7 +58,13 @@ def _range(scoring: Scoring) -> str:
 # One experiment.
 
 
-def shown(found: Experiment, state: LoopState, report: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
+def observed(state: LoopState) -> list[str]:
+    """The arms of the runs a belief uses, which is what `next` gives a designer."""
+    return sorted({state.runs[run].arm for run, c in state.counted.items() if c.used})
+
+
+def shown(found: Experiment, state: LoopState, design: Design,
+          report: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """One experiment, as `experiment show` prints it. `report` is what the store reports."""
     said = found.input
     each, over = divmod(found.budget["runs"], len(found.names))
@@ -66,12 +80,23 @@ def shown(found: Experiment, state: LoopState, report: Iterable[Mapping[str, Any
                   "held_back_use": found.held_back_use},
         "candidates": [{"name": c.name, "base": c.base, "parts": c.parts, "cost_hint_usd": c.cost_hint_usd,
                         "joined": c.joined, "own_runs": own.count(c.name)} for c in found.candidates],
+        "design": _design(design),
         "budget": dict(said.get("budget") or {}),
         "planned": {"runs": found.budget["runs"], "for_each": each, "over": over},
         "left": goals.left(found, state), "spent": answers.spent_of(state), "runs": _counts(found, state),
-        "warnings": warnings.unique([*state.warnings, *_prices_changed(found, state),
+        "warnings": warnings.unique([*state.warnings, *_prices_changed(found, state), *map(dict, design.warnings),
                                      *warnings.about(report, found.id)]),  # what `next` takes of it
         "input": said}
+
+
+def _design(design: Design) -> dict[str, Any]:
+    """How the candidates are fitted: the names whose runs are pooled, the arms that have runs and are not listed, the
+    columns for the parts, and what became one column and why."""
+    pools = [list(design.names_of(key)) for key in design.listed]
+    return {"pooled": [names for names in pools if len(names) > 1],
+            "not_listed": [name for name, key in design.keys.items() if key not in design.listed],
+            "columns": list(design.columns), "merged": [dict(m) for m in design.merged],
+            "known_spread": list(design.known_spread)}
 
 
 def _prices_changed(found: Experiment, state: LoopState) -> list[dict[str, Any]]:
@@ -101,7 +126,7 @@ def text(held: Mapping[str, Any]) -> str:
     if tasks["held_back"]:
         use = "the winner is checked on them last" if tasks["held_back_use"] == "last" else "they are not used"
         out.append(f"held back   {len(tasks['held_back'])}: {_some(tasks['held_back'])}; {use}")
-    out += [_candidate(c) for c in held["candidates"]]
+    out += [_candidate(c) for c in held["candidates"]] + _fitted(held["design"])
     out += [f"budget      {_budget(held['budget'])}",
             f"planned     {counted(planned['runs'], 'run')}, {planned['for_each']} for each of "
             f"{counted(len(held['candidates']), 'candidate')}"
@@ -116,6 +141,15 @@ def _candidate(held: Mapping[str, Any]) -> str:
         more.append(f"a run may cost {_value(held['cost_hint_usd'])} USD")
     return (f"candidate   {held['name']}{' (' + ', '.join(marks) + ')' if marks else ''}"
             + (f": {', '.join(more)}" if more else ""))
+
+
+def _fitted(design: Mapping[str, Any]) -> list[str]:
+    columns, more = design["columns"], len(design["merged"]) - SHOWN
+    out = [f"design      {counted(len(columns), 'column')} for the parts: {_some(columns)}" if columns else
+           "design      no part is fitted; each candidate stands for itself"]
+    out += [f"  pooled    {_some(names)}: they have the same parts" for names in design["pooled"]]
+    out += [f"  merged    {_some(m['parts'])}: {m['why']}" for m in design["merged"][:SHOWN]]
+    return out + ([f"  merged    and {more} more"] if more > 0 else [])
 
 
 def _budget(stated: Mapping[str, Any]) -> str:

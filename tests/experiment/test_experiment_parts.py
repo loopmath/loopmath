@@ -138,7 +138,7 @@ def test_the_pin_a_plain_grid_of_models_and_efforts_has_main_effects_only(base):
     assert set(design.columns) == {*(f"model={m}" for m in models), *(f"effort={e}" for e in efforts)}
     for m in models:
         assert marks(design)[f"model={m}"] == {k for k, held in design.parts.items() if held["model"] == m}
-    assert design.warnings == () and design.merged == () and design.known_spread == ("model", "effort")
+    assert design.warnings == () and design.merged == () and design.known_spread == ("effort", "model")
     assert design.listed == tuple(design.parts) and len(design.listed) == 12
 
 
@@ -178,7 +178,7 @@ def test_columns_that_are_identical_become_one_and_the_design_says_which():
     design = design_of({"p": 1, "t": 1, "o": 1}, a={"p": 2}, b={"p": 2, "t": 2}, c={"p": 2, "t": 2, "o": 2},
                        d={"o": 2}, e={"p": 2, "o": 2})
     assert marks(design) == {"p=2": {"a", "b", "c", "e"}, "t=2": {"b", "c"}, "o=2": {"c", "d", "e"},
-                             "p=2 & o=2": {"c", "e"}}
+                             "o=2 & p=2": {"c", "e"}}
     assert design.merged == ({"parts": ["t=2", "p=2 & t=2"], "why": "they mark the same candidates"},)
     assert design.warnings == ()
 
@@ -186,8 +186,8 @@ def test_columns_that_are_identical_become_one_and_the_design_says_which():
 def test_interactions_that_are_identical_to_each_other_become_one():
     design = design_of({"p": 1, "t": 1, "o": 1}, a={"p": 2}, b={"t": 2}, c={"o": 2}, d={"p": 2, "t": 2, "o": 2, "x": 1},
                        e={"p": 2, "t": 2, "o": 2})
-    assert [c for c in design.columns if "&" in c] == ["p=2 & t=2"]
-    assert design.merged == ({"parts": ["p=2 & t=2", "p=2 & o=2", "t=2 & o=2"],
+    assert [c for c in design.columns if "&" in c] == ["o=2 & p=2"]
+    assert design.merged == ({"parts": ["o=2 & p=2", "o=2 & t=2", "p=2 & t=2"],
                               "why": "they mark the same candidates"},)
 
 
@@ -243,22 +243,22 @@ def test_where_only_some_values_change_together_those_are_named():
 def test_two_parts_with_a_known_spread_are_both_kept():
     design = design_of({"model": "m1", "effort": "low"}, new={"model": "m2", "effort": "high"})
     assert marks(design) == {"model=m2": {"new"}, "effort=high": {"new"}} and design.merged == ()
-    assert said(design) == ["parts model and effort always change together and are told apart only by their priors"]
-    assert design.known_spread == ("model", "effort")
+    assert said(design) == ["parts effort and model always change together and are told apart only by their priors"]
+    assert design.known_spread == ("effort", "model")
 
 
 def test_one_part_with_a_known_spread_and_one_without_are_merged():
-    design = design_of({"prompt": "a", "model": "m1"}, new={"prompt": "b", "model": "m2"})
-    assert design.columns == ("model=m2 + prompt=b",), "the part with the known spread comes first"
-    assert said(design, "parts_merged") == ["model and prompt"] and said(design, "parts_split_by_prior") == []
+    design = design_of({"agent": "a", "model": "m1"}, new={"agent": "b", "model": "m2"})
+    assert design.columns == ("model=m2 + agent=b",), "the part with the known spread comes first"
+    assert said(design, "parts_merged") == ["model and agent"] and said(design, "parts_split_by_prior") == []
 
 
 def test_three_parts_of_which_two_have_a_known_spread():
     design = design_of({"model": "m1", "prompt": "a", "effort": "low"},
                        new={"model": "m2", "prompt": "b", "effort": "high"})
-    assert design.columns == ("model=m2 + prompt=b", "effort=high")
-    assert said(design, "parts_merged") == ["model and prompt"]
-    assert said(design, "parts_split_by_prior") == ["model and effort"]
+    assert design.columns == ("effort=high + prompt=b", "model=m2")
+    assert said(design, "parts_merged") == ["effort and prompt"]
+    assert said(design, "parts_split_by_prior") == ["effort and model"]
 
 
 def test_three_parts_that_always_change_together():
@@ -291,7 +291,7 @@ def test_a_stated_spread_that_is_removed_is_not_known():
 def test_an_interaction_of_parts_that_were_merged_is_one_column():
     design = design_of({"p": 1, "t": 1, "m": 1}, a={"p": 2, "t": 2}, b={"p": 2, "t": 2, "m": 2}, c={"m": 2},
                        d={"p": 2, "t": 2, "m": 2, "x": 1})
-    assert [c for c in design.columns if "&" in c] == ["p=2 + t=2 & m=2"]
+    assert [c for c in design.columns if "&" in c] == ["m=2 & p=2 + t=2"]
     assert design.merged == ({"parts": ["p=2", "t=2"], "why": "they always change together"},)
 
 
@@ -356,3 +356,10 @@ def test_with_no_parts_it_gives_what_the_plain_designer_gives():
     found = testing.an_experiment(candidates=[{"name": "old", "base": True}, {"name": "new", "cost_hint_usd": 1}])
     one, two = (made().design(found, ["stray"]) for made in (PartsDesigner, PlainDesigner))
     assert one == two
+
+
+def test_the_order_of_the_members_of_an_object_changes_nothing():
+    late = {"name": "late", "parts": {"z": 1, "p": 2, "t": 2, "a": {"x": 1, "y": 2}}}
+    turned = {"name": "late", "parts": {"a": {"y": 2, "x": 1}, "t": 2, "p": 2, "z": 1}}
+    one, two = (design_of({"p": 1, "t": 1}, joined=[held], new={"t": 2, "p": 2}) for held in (late, turned))
+    assert one == two and one.columns == ("p=2 + t=2", 'a={"x":1,"y":2} + z=1')

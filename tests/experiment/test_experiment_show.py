@@ -283,3 +283,77 @@ def test_list_says_what_was_refused_and_what_waits(shell):
     said = json.dumps(held["warnings"])
     assert "defined already" in said and waits["id"] in said
     assert shell("experiment", "list").count("warning     ") == 2
+
+
+# The design.
+
+
+PARTS = [{"name": "old", "base": True, "parts": {"model": "m1", "prompt": "a", "tools": "none", "check": 1}},
+         {"name": "new", "parts": {"prompt": "b", "tools": "web"}},
+         {"name": "twin", "parts": {"prompt": "b", "tools": "web"}},
+         {"name": "m2", "parts": {"model": "m2"}}, {"name": "both", "parts": {"model": "m2", "check": 2}},
+         {"name": "more", "parts": {"model": "m2", "check": 2, "prompt": "b", "tools": "web"}}, {"name": "box"}]
+
+
+def test_the_design_is_shown(shell):
+    shell.define(testing.an_input(candidates=PARTS))
+    rows = [testing.a_row(f"r-{arm}", experiment="exp-1", arm=arm, pair="t1#1") for arm in ("old", "stray", "failed")]
+    rows[2]["status"] = "failed"
+    assert shell.app.log.append(rows).ok
+    held = shell.json("experiment", "show", "exp-1")
+    assert held["design"] == {
+        "pooled": [["new", "twin"]], "not_listed": ["stray"],
+        "columns": ["check=2", "model=m2", "prompt=b + tools=web"],
+        "merged": [{"parts": ["prompt=b", "tools=web"], "why": "they always change together"},
+                   {"parts": ["check=2", "check=2 & model=m2"], "why": "they mark the same candidates"}],
+        "known_spread": ["model"]}
+    text = shell("experiment", "show", "exp-1").splitlines()
+    for line in ("design      3 columns for the parts: check=2, model=m2, prompt=b + tools=web",
+                 "  pooled    new, twin: they have the same parts",
+                 "  merged    prompt=b, tools=web: they always change together",
+                 "  merged    check=2, check=2 & model=m2: they mark the same candidates",
+                 "warning     candidates new and twin have the same parts, so their runs are pooled",
+                 "warning     parts prompt and tools always change together, so they are fitted as one term"):
+        assert line in text
+    assert "\n".join(text) == show.text(held)
+
+
+def test_the_design_that_is_shown_is_the_one_that_is_fitted(shell):
+    shell.define(testing.an_input(candidates=PARTS))
+    assert shell.app.log.append([testing.a_row("r-1", experiment="exp-1", arm="stray", pair="t1#1")]).ok
+    held, seen = shell.json("experiment", "show", "exp-1"), pipeline.look(shell.app, "exp-1")
+    assert held["design"]["columns"] == list(seen.design.columns)
+    assert held["design"]["not_listed"] == [k for k in seen.design.keys if k not in seen.experiment.names] == ["stray"]
+    assert {w["code"] for w in held["warnings"]} >= {w["code"] for w in seen.design.warnings} != set()
+
+
+def test_a_design_with_no_parts(shell):
+    shell.define(testing.an_input(candidates=BASE))
+    text = shell("experiment", "show", "exp-1").splitlines()
+    assert "design      no part is fitted; each candidate stands for itself" in text
+    assert not any(line.startswith(("  pooled", "  merged")) for line in text)
+    assert shell.json("experiment", "show", "exp-1")["design"] == {
+        "pooled": [], "not_listed": [], "columns": [], "merged": [], "known_spread": []}
+
+
+def test_much_that_was_merged_is_cut_in_the_text_alone(shell):
+    parts = {f"p{i:02}": 1 for i in range(12)}
+    late = [{"name": f"c{i}", "parts": {f"p{i:02}": 2, f"q{i:02}": 2}} for i in range(12)]
+    shell.define(testing.an_input(candidates=[{"name": "old", "base": True, "parts": parts}, *late]))
+    text = shell("experiment", "show", "exp-1").splitlines()
+    assert "design      12 columns for the parts: " + ", ".join(f"p{i:02}=2 + q{i:02}=2" for i in range(8)) + \
+        " and 4 more" in text
+    assert sum(line.startswith("  merged    p") for line in text) == 8 and "  merged    and 4 more" in text
+    held = shell.json("experiment", "show", "exp-1")
+    assert len(held["design"]["merged"]) == len(held["design"]["columns"]) == 12
+
+
+def test_held_back_tasks_are_in_no_count_of_the_search(shell):
+    """They are shown by name and by how they are used, whatever the design is."""
+    for use, words in (("last", "the winner is checked on them last"), ("none", "they are not used")):
+        ident = f"e-{use}"
+        shell.define(testing.an_input(id=ident, candidates=PARTS, held_back_use=use,
+                                      tasks={"ids": ["t1", "t2", "t3"], "held_back": ["t2", "t3"]}))
+        text = shell("experiment", "show", ident).splitlines()
+        assert "tasks       1: t1" in text and f"held back   2: t2, t3; {words}" in text
+        assert shell.json("experiment", "show", ident)["tasks"]["search"] == ["t1"]

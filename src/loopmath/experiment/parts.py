@@ -101,10 +101,10 @@ class PartsDesigner:
 
 
 def _resolved(candidate: Candidate, base: Candidate | None) -> dict[str, Any]:
-    """The parts of a candidate, with the base's value of each part it does not mention. None when it states none."""
+    """The parts of a candidate by name, with the base's value of each it does not mention. None when it states none."""
     if not candidate.parts:
         return {}
-    return copy.deepcopy({**(base.parts if base is not None else {}), **candidate.parts})
+    return copy.deepcopy(dict(sorted({**(base.parts if base is not None else {}), **candidate.parts}.items())))
 
 
 def _pools(experiment: Experiment, resolved: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
