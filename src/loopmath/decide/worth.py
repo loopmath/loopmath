@@ -10,8 +10,9 @@ pick of now. Every block of an answer is valued with the same normals.
   then all that counts is the difference of the two. The runs of several keys move three or more in several directions.
 - `cheapest_within_margin`: the rise of what the pick saves. A pick that breaks the margin saves nothing, so a candidate
   is worth its saving times the chance that it is inside. With no base the margin is below the best of the others.
-- `cost_per_accepted`: the fall of the pick's cost for each accepted result, which has no end for one that accepts
-  nothing. So that a gain is a number, no pick counts as dearer than `DEAR` times the best one of now.
+- `cost_per_accepted`: the fall of the pick's cost for each accepted result, as a verdict has it. One that accepts
+  nothing has no such cost. So that a gain is a number, it counts as dear as the dearest one that accepts something, and
+  as `DEAR` times the best one of now at least.
 
 The cost of a candidate is its own where there is evidence, and else the price that is planned. It is not moved.
 """
@@ -163,15 +164,19 @@ class Worth:
         return np.where(np.isnan(cost), 1.0, cost)
 
     def _per_accepted(self, quality: np.ndarray) -> np.ndarray:
-        """What each key costs for each accepted result, as a verdict has it, and at most `DEAR` times what the best one
-        of now does, by the optimistic end of the qualities when no mean is above zero."""
+        """What each key costs for each accepted result, as a verdict has it, row by row. One that accepts nothing is as
+        dear as the dearest of its row, and as `DEAR` times the best one of now at least, by the optimistic end of the
+        qualities when no mean is above zero."""
+        cost = self._known_cost()
+
         def per(at: np.ndarray) -> np.ndarray:
             with np.errstate(divide="ignore", invalid="ignore"):
                 return np.where(at > 0, cost / at, np.inf)
 
-        cost = self._known_cost()
+        found = per(quality)
         best = next((b for b in (per(self.mean).min(), per(self.high).min()) if np.isfinite(b)), 0.0)
-        return np.minimum(per(quality), DEAR * best)
+        dearest = np.where(np.isinf(found), DEAR * best, found).max(axis=1, keepdims=True)
+        return np.where(np.isinf(found), dearest, found)
 
     def _saved(self, mean: np.ndarray, cov: np.ndarray, power: int) -> np.ndarray:
         """What each key saves as a pick, for each row of means."""

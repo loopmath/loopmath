@@ -91,9 +91,11 @@ def picked(seen, means, cov):
         low = np.asarray(seen.engine.c_interval(keys, 0.6)[0], float)
         under = np.ones(len(keys), bool) if goal.cost_cap_usd is None else low <= goal.cost_cap_usd
         return np.where(under, means, -np.inf)
-    if goal.kind == "cost_per_accepted":  # as a verdict has it, and at most twenty times the best one of now
-        now = goals._per_accepted(np.asarray(seen.engine.normal(keys)[0], float), cost)
-        return -np.minimum(goals._per_accepted(means, cost), 20.0 * now.min())
+    if goal.kind == "cost_per_accepted":  # as a verdict has it; with nothing accepted the dearest, and twenty times the
+        now = goals._per_accepted(np.asarray(seen.engine.normal(keys)[0], float), cost)  # best of now at least
+        each = goals._per_accepted(means, cost)
+        finite = np.where(np.isfinite(each), each, 20.0 * now.min())
+        return -np.where(np.isfinite(each), each, np.maximum(finite.max(axis=1)[:, None], 20.0 * now.min()))
     from scipy.stats import multivariate_normal, norm
 
     n = len(keys)
@@ -212,14 +214,38 @@ def test_a_small_share_of_accepted_results_is_worth_what_the_shared_rule_says():
     assert worth.gain(pairs) == pytest.approx(0.9394, rel=0.02)
 
 
+def test_a_finite_cost_of_an_accepted_result_keeps_its_value_in_the_draws():
+    """Three candidates at 50, 2 and 60 dollars for an accepted result. The second, which is picked now, may turn out so
+    bad that the first one is better: below one accepted result in fifty."""
+    worth, pairs = given({"kind": "cost_per_accepted", "accept_at": 0.5}, [0.5, 0.5, 0.5], [0.0, 0.25, 0.0],
+                         [25.0, 1.0, 30.0])
+    new = worth.mean + normals(3, LAST) @ np.diag([0.0, 0.25, 0.0])
+    better, q = worth._better(worth.mean[None, :], new, np.zeros((3, 3)), LAST), new[:, 1]
+    some = (q > 0.005) & (q < 0.01)
+    assert len(q) == 65536 and some.sum() == 75 and better[some].sum() / 65536 == pytest.approx(0.101402, abs=1e-6)
+
+    def exact(low, high):
+        at = np.linspace(low, high, 200_001)
+        density = np.exp(-0.5 * ((at - 0.5) / 0.25) ** 2) / (0.25 * np.sqrt(2 * np.pi))
+        return float(((1 / at - 50.0) * density).sum() * (at[1] - at[0]))
+
+    for low, high in ((0.01, 0.02), (0.005, 0.01), (0.001, 0.005)):
+        band = (q > low) & (q < high)
+        assert better[band].sum() / 65536 == pytest.approx(exact(low, high), rel=0.05)
+    assert not better[q > 0.02].any() and (better[q <= 0.0] == 10.0).all()  # no accepted result: as dear as the dearest
+    assert worth.gain(pairs, LAST) > exact(0.001, 0.02) and worth.gain(pairs) > exact(0.005, 0.02)
+
+
 def test_the_cost_of_an_accepted_result_is_the_one_of_the_verdict():
-    """Also where nothing is accepted. A gain has an end all the same: no pick counts as dearer than twenty times the
-    best one of now, and with no hope of an accepted result no run is worth anything."""
+    """One that accepts nothing has none, and a gain is a number all the same: it counts as dear as the dearest one that
+    accepts something, and as twenty times the best one of now at least. With no hope of an accepted result no run is
+    worth anything."""
     goal = {"kind": "cost_per_accepted", "accept_at": 0.5}
     worth, pairs = given(goal, [0.5, 0.04, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 2.0])
     at = np.array([[0.5, 0.06, 0.07], [0.2, 0.11, 1.0]])
     assert np.array_equal(worth._per_accepted(at), goals._per_accepted(at, worth.cost))
-    assert list(worth._per_accepted(np.array([[0.01, 0.0, -0.1]]))[0]) == [40.0, 40.0, 40.0]
+    assert worth._per_accepted(np.array([[0.01, 0.0, -0.1], [0.5, 0.0, 0.5], [0.0, 0.0, 0.0]])).tolist() == [
+        [100.0, 100.0, 100.0], [2.0, 40.0, 4.0], [40.0, 40.0, 40.0]]
     worth, pairs = given(goal, [0.0, -0.1, -0.1], [0.1, 0.5, 0.1])  # one may still be accepted
     assert np.isfinite(worth.gain(pairs)) and worth.gain(pairs) > 0
     worth, pairs = given(goal, [-0.5, -0.5, -0.5], [0.0, 0.1, 0.1])
