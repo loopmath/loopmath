@@ -97,10 +97,22 @@ def emit(args: argparse.Namespace, payload: Mapping[str, Any], text: str) -> int
     return EXIT_OK
 
 
+def printable(line: Any) -> Any:
+    """A line, or its JSON text when its kind or its id has half a character in it and so cannot be printed. As text it
+    is refused by itself, like every line that is no object, and its refusal can be said."""
+    from ..contracts.lines import kind_of, line_id
+
+    try:
+        str(kind_of(line) and line_id(line)).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(line)
+    return line
+
+
 def append(args: argparse.Namespace, app: Any, lines: list[Any]) -> int:
     """Append lines, and print what was done with each. Exit 1 when a line was refused; the others are written."""
     try:
-        report = app.log.append(lines)
+        report = app.log.append([printable(line) for line in lines])
     except OSError as exc:
         where = f"{exc.filename}: " if exc.filename else ""
         raise Stop(f"the log cannot be written: {where}{exc.strerror or exc}", EXIT_USER,
