@@ -222,10 +222,11 @@ def test_an_offset_that_is_none_cannot_replace_an_outcome(shell, docs):
     assert doc["run"]["ext"][import_.EXT_KEY]["outcome"]["z"] == 1.0
 
 
-def joined(one, two):
+def joined(one, two, own_first=True):
     """The shell of the first home that reads the log of the second too."""
     both = copy.copy(one)
-    both.app = one.app.at(logs=[one.app.home / "log", two.app.home / "log"])
+    logs = [one.app.home / "log", two.app.home / "log"]
+    both.app = one.app.at(logs=logs if own_first else logs[::-1])
     return both
 
 
@@ -238,15 +239,16 @@ def exporting(capsys, folder, name):
     return shell, path
 
 
-def test_joining_logs_does_not_make_our_own_runs_active(tmp_path, capsys):
+@pytest.mark.parametrize("own_first", [True, False])
+def test_joining_logs_does_not_make_our_own_runs_active(tmp_path, capsys, own_first):
     """Another home imported what this one exported. Read together, its line must not give our runs a second time."""
     one, path = exporting(capsys, tmp_path, "one")
     (one.app.home / "config.toml").write_text('org = "renamed"\n')
     two = Shell(capsys, tmp_path, "two", log="real", store="real")
     assert two.json("prior", "import", path)["written"]  # in a home that does not have our salt nothing can tell
     assert len(two.app.prior_source.documents()) == len(one.app.store.runs(None)) > 0
-    both = joined(one, two)
-    for shell in (both, joined(Shell(capsys, tmp_path, "one", log="real", store="real"), two)):
+    both = joined(one, two, own_first)
+    for shell in (both, joined(Shell(capsys, tmp_path, "one", log="real", store="real"), two, own_first)):
         (held,) = active(shell)
         assert held.problem and held.runs == 0 and shell.app.prior_source.documents() == []
         assert "in the log already" in held.problem
@@ -254,6 +256,30 @@ def test_joining_logs_does_not_make_our_own_runs_active(tmp_path, capsys):
         assert shown["problem"] == held.problem and "not used" in shell("prior", "show")
     both.app.store.rebuild(both.app.log, prices.load(both.app.prices))
     assert both.app.prior_source.documents() == []
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+def test_the_runs_of_the_other_log_are_not_shared_with_us_too(tmp_path, capsys, own_first):
+    """We imported what the other home exported. Read with its log, its runs are in the log and are not shared too."""
+    one = Shell(capsys, tmp_path, "one", log="real", store="real")
+    two, path = exporting(capsys, tmp_path, "two")
+    assert one.json("prior", "import", path)["written"] and one.app.prior_source.documents()
+    both = joined(one, two, own_first)
+    assert active(both)[0].problem and both.app.prior_source.documents() == []
+    assert both.json("prior", "show")["shared"][0]["problem"]
+    assert one.app.prior_source.documents()  # alone, they are
+
+
+def test_two_homes_that_each_imported_the_other_have_nothing_shared_when_joined(tmp_path, capsys):
+    one, of_one = exporting(capsys, tmp_path, "one")
+    two, of_two = exporting(capsys, tmp_path, "two")
+    assert one.json("prior", "import", of_two)["written"] and two.json("prior", "import", of_one)["written"]
+    for home in (one.app.home, two.app.home):
+        (home / "config.toml").write_text('org = "renamed"\n')  # so each is known by its runs alone
+    for own_first in (True, False):
+        both = joined(one, two, own_first)
+        assert [bool(x.problem) for x in both.app.prior_source.shared()] == [True, True]
+        assert both.app.prior_source.documents() == []
 
 
 def test_a_salt_that_comes_later_is_seen(tmp_path, capsys):
@@ -264,12 +290,12 @@ def test_a_salt_that_comes_later_is_seen(tmp_path, capsys):
     two.define()
     both = joined(one, two)
     early = Priors(both.app.log)  # before there is a salt, and it is used after there is one
-    assert early.home is None and early.documents() == []
+    assert source.homes_of(both.app.log) == [] and early.documents() == []
     path = tmp_path / "one.json"
     one.json("prior", "export", "--out", path)
     (one.app.home / "config.toml").write_text('org = "renamed"\n')
     assert two.json("prior", "import", path)["written"]
-    assert early.home == one.app.home and early.documents() == [] and early.shared()[0].problem
+    assert source.homes_of(both.app.log) == [one.app.home] and early.documents() == [] and early.shared()[0].problem
 
 
 def test_the_ids_of_our_runs_are_those_of_their_documents(tmp_path, capsys):

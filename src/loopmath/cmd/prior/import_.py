@@ -25,7 +25,7 @@ def run(args: Any, app: Any) -> int:
     except shared.BadShare as exc:
         raise Stop(f"{args.file} is no shared prior: {exc}", hint="nothing was imported") from None
     pipeline.refresh(app)  # a log that cannot be read is told before a file is attached
-    if source.owner(app.home, (doc["run"]["id"] for doc in app.store.runs(None)))(held):
+    if source.owner(source.homes_of(app.log, app.home), (d["run"]["id"] for d in app.store.runs(None)))(held):
         raise Stop(f"{args.file} {source.OURS}", hint="nothing was imported, so no run counts twice")
     sha, at, made = app.log.attach(data), now(), {}
 

@@ -17,7 +17,7 @@ from ..share import import_ as share
 from . import state
 
 EARLIER = "scores"  # the kind of source of a statement that was made from earlier scores
-OURS = "holds the runs of this root folder, which are in the log already"
+OURS = "holds runs that are in the log already"
 
 
 @dataclass(frozen=True)
@@ -37,8 +37,8 @@ class Shared:
 
 class Priors:
     """Implements `PriorSource`, on a log. What counts of it is chosen in one place for each kind: `select` for the
-    statements, `_files` for the shared priors. `home` is the root folder, where the salt of what was exported is kept;
-    with none it is looked for where the log is kept, each time, since the salt may come later."""
+    statements, `_files` for the shared priors. `home` is the root folder, where the salt of what was exported is kept.
+    It is looked for above the folders of the log too, each time, since the salt may come later."""
 
     def __init__(self, log: Any, home: Path | None = None) -> None:
         self.log, self._home = log, home
@@ -73,17 +73,14 @@ class Priors:
         """The shared files that were imported, each with the share it holds, or with why it is not used: it holds none,
         or it holds our own runs, which logs that were joined can bring in."""
         imports = self._imports(experiment)
-        is_ours = owner(self.home, (x for line in self.log.read(("run",)) for x in run_ids(line))) if imports else None
+        if not imports:
+            return []
+        is_ours = owner(homes_of(self.log, self._home), (x for line in self.log.read(("run",)) for x in run_ids(line)))
         out = []
         for line in imports:
             held = self._file(line)
             out.append((line, OURS if isinstance(held, dict) and is_ours(held) else held))
         return out
-
-    @property
-    def home(self) -> Path | None:
-        """The root folder that the salt of what was exported is in."""
-        return home_of(self.log) if self._home is None else self._home
 
     def _imports(self, experiment: Experiment | None) -> list[Line]:
         if experiment is not None:
@@ -122,25 +119,29 @@ def run_ids(line: Line) -> set[str]:
     return {line_id(line), run_id_for(line), run_id_for(row)}
 
 
-def home_of(log: Any) -> Path | None:
-    """The root folder a log is kept in: the nearest folder above its own that holds the salt of what was exported. None
-    when there is none, so when nothing was exported from it."""
-    folder = getattr(log, "folder", None)
-    return None if folder is None else next((p for p in Path(folder).parents if export.salt_path(p).is_file()), None)
+def homes_of(log: Any, home: Path | None = None) -> list[Path]:
+    """The root folders with a salt of what was exported: `home`, and for each folder the log is read from the nearest one
+    above it. A home that never exported has none."""
+    found = [] if home is None else [home]
+    for folder in getattr(log, "folders", ()):
+        found += [p for p in Path(folder).parents if export.salt_path(p).is_file()][:1]
+    return [p for p in dict.fromkeys(found) if export.salt_path(p).is_file()]
 
 
-def owner(home: Path | None, runs: Iterable[str]) -> Callable[[dict[str, Any]], bool]:
-    """Whether a share is of this root folder, for a share at a time: it is of our organization, or one of its runs is one
-    of these by the id our salt gives it. The salt stays when the organization is set or renamed. Nothing is made, and
-    before the first export there is no salt and nothing is ours."""
-    if home is None or not export.salt_path(home).is_file():
-        return lambda held: False
-    try:
-        salt, org = export.load_salt(home), export.store_org(home)
-    except (OSError, ValueError):
-        return lambda held: False
-    mine, known = export.org_hash(salt, org), {export.hashed(salt, "run", run) for run in runs}
-    return lambda held: held["org_hash"] == mine or any(doc["run"]["id"] in known for doc in held["runs"])
+def owner(homes: Iterable[Path], runs: Iterable[str]) -> Callable[[dict[str, Any]], bool]:
+    """Whether a share is of one of these root folders, for a share at a time: it is of its organization, or one of its
+    runs is one of these by the id the salt there gives it. The salt stays when the organization is set or renamed.
+    Nothing is made, and where nothing was exported nothing is ours."""
+    marks, ids = [], None
+    for home in homes:
+        try:
+            salt, org = export.load_salt(home), export.store_org(home)
+        except (OSError, ValueError):
+            continue
+        ids = set(runs) if ids is None else ids
+        marks.append((export.org_hash(salt, org), {export.hashed(salt, "run", run) for run in ids}))
+    return lambda held: any(held["org_hash"] == mine or any(doc["run"]["id"] in known for doc in held["runs"])
+                            for mine, known in marks)
 
 
 def select(experiment: Experiment) -> tuple[list[Line], list[tuple[Line, Line, str]]]:
