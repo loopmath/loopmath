@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import pytest
-from plugin_helpers import ALL_FAKE, SAMPLE, point
+from plugin_helpers import ALL_FAKE, SAMPLE, WIRED, point
 
 from loopmath import cmd, kit
 from loopmath.app import build
@@ -67,13 +67,15 @@ def test_nothing_has_to_be_built_to_attach(sample, monkeypatch):
     assert ("record", "count") in {words for words, _ in commands(parser)}
 
 
-def test_attaching_imports_no_station_but_this_one():
+def test_attaching_loads_no_station_and_no_contracts():
+    """`tests/contracts` wants the same of `--help`, so it holds there too once `main` attaches."""
     found = subprocess.run(
         [sys.executable, "-c", "import sys; from loopmath.cmd import entry; from loopmath.cmd.self.plugins import attach; "
          "attach(entry.parser()); print(' '.join(m for m in sys.modules if m.startswith('loopmath.') or m == 'scipy'))"],
         capture_output=True, text=True, check=True).stdout.split()
     assert "loopmath.plugin.load" in found
-    assert not {"scipy", "loopmath.app", "loopmath.decide", "loopmath.engines", "loopmath.log"} & set(found)
+    assert not [m for m in found if m.startswith(("scipy", "loopmath.contracts", "loopmath.app", "loopmath.decide",
+                                                  "loopmath.engines", "loopmath.log"))]
 
 
 # A plugin that is broken.
@@ -191,7 +193,7 @@ def test_the_loop_runs_whatever_plugins_there_are(which, sample, module, tmp_pat
 
     def whole():
         made = plain()
-        attached.append(len(attach(made, app)))
+        attached.append(len(attach(made if not WIRED else plain(), app)))
         return made
 
     monkeypatch.setattr(entry, "parser", whole)

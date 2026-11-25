@@ -1,15 +1,17 @@
 """What the tests of plugins share."""
 
+import io
 import json
 import sys
+from contextlib import redirect_stdout, suppress
 from importlib.metadata import EntryPoint
 from pathlib import Path
 
 from loopmath import cmd
-from loopmath.app import INTERFACES
+from loopmath.app import INTERFACES, build
 from loopmath.cmd import entry
 from loopmath.cmd.self.plugins import attach
-from loopmath.plugin import GROUP
+from loopmath.plugin import GROUP, load_plugins
 
 SAMPLE = Path(__file__).parents[2] / "plugins" / "sample"
 ALL_FAKE = {name: "fake" for name in INTERFACES}
@@ -18,6 +20,18 @@ ALL_FAKE = {name: "fake" for name in INTERFACES}
 def point(value, name="sample"):
     """An entry point, as a package that is installed has one."""
     return EntryPoint(name, value, GROUP)
+
+
+def wired():
+    """Whether `cmd.main` puts the commands of plugins in by itself. It does when the integrator has added the lines."""
+    host, out = load_plugins([]), io.StringIO()
+    host.add_command("planted", "x", lambda parser: print)
+    with redirect_stdout(out), suppress(SystemExit):
+        cmd.main(["--help"], build({**ALL_FAKE, "plugins": lambda: host}))
+    return "planted" in out.getvalue()
+
+
+WIRED = wired()
 
 
 class Shell:
@@ -33,7 +47,7 @@ class Shell:
         def whole():
             self.monkeypatch.setattr(entry, "parser", plain)  # `main` asks first; a command gets the plain one
             made = plain()
-            for warning in attach(made, self.app):
+            for warning in attach(made, self.app) if not WIRED else ():
                 print(f"warning: {warning['text']}", file=sys.stderr)
             return made
 

@@ -8,7 +8,7 @@ from plugin_helpers import SAMPLE, point
 
 from loopmath.app import build
 from loopmath.contracts import testing, warnings
-from loopmath.plugin import GROUP, Host, install_command, load_plugins
+from loopmath.plugin import GROUP, Host, install_command, load_plugins, said
 from loopmath.plugin.known import KNOWN
 
 
@@ -206,7 +206,7 @@ def test_packages_that_cannot_be_looked_up(monkeypatch):
 
 
 def test_the_warnings_are_registered():
-    assert {"plugin_broken", "plugin_command", "plugin_unreadable"} <= set(warnings.codes())
+    assert {said.BROKEN, said.COMMAND, said.UNREADABLE} <= set(warnings.codes())
 
 
 def test_the_command_that_installs_one():

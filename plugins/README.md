@@ -46,7 +46,8 @@ def join(host):
 | `host.add_generator(name, factory)` | a way to propose candidates. `factory()` gives a `Generator`, see `loopmath.contracts.interfaces` |
 | `host.add_adapter(name, factory)` | a reader of another tool's logs. loopmath keeps it and calls none, so what it can do is yours to say |
 
-A name is lower case letters and digits, with single hyphens between. A name that is taken raises `ValueError`.
+A name starts with a lower case letter; lower case letters, digits and single hyphens follow. A name that is taken
+raises `ValueError`.
 
 **3. Write the command.** `add` gets the command's own `argparse` parser and gives the function to run. The first line
 of its docstring is the help. `--json`, `--home` and `--log` are there already; do not add them.
