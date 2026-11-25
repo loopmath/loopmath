@@ -9,7 +9,7 @@ import pytest
 
 from loopmath import cmd
 from loopmath.app import build
-from loopmath.contracts import builders, fakes, lines, testing
+from loopmath.contracts import builders, fakes, lines, prices, project, readings, state, testing
 from loopmath.contracts.testing import a_row, a_score
 from loopmath.log import FolderLog
 
@@ -93,6 +93,15 @@ def test_add_changes_no_byte_of_a_line(shell):
     assert [x["id"] for x in shell.app.log.read()] == ["r-é"]
 
 
+@pytest.mark.parametrize("end", [b"", b"\n"])
+@pytest.mark.parametrize("bad", [b"\xff", b"\xc3", b"\xed\xa0\x80"])
+def test_add_changes_no_byte_of_the_last_line_either(shell, bad, end):
+    last = lines.to_bytes(a_row("r-2", note="x")).replace(b'"x"', b'"' + bad + b'"').rstrip(b"\n") + end
+    found = shell.json("record", "add", shell.file(a_row(), last), code=1)
+    assert [x["status"] for x in found["lines"]] == ["written", "refused"]
+    assert (shell.folder / f"{shell.app.log.writer}.jsonl").read_bytes() == lines.to_bytes(a_row())
+
+
 def test_add_takes_a_last_line_with_no_newline_and_line_ends_of_any_kind(shell):
     given = lines.to_bytes(a_row()).replace(b"\n", b"\r\n") + b"\n  \n" + lines.to_bytes(a_row("r-2")).rstrip()
     assert shell.json("record", "add", shell.file(given))["written"] == 2
@@ -100,8 +109,8 @@ def test_add_takes_a_last_line_with_no_newline_and_line_ends_of_any_kind(shell):
 
 def test_add_refuses_what_is_nested_too_deep(shell):
     deep = lines.to_bytes(a_row()).rstrip(b"}\n") + b', "note": ' + b"[" * 300000 + b"]" * 300000 + b"}\n"
-    found = shell.json("record", "add", shell.file(deep, a_row("r-2")), code=1)
-    assert [x["status"] for x in found["lines"]] == ["refused", "written"]
+    found = shell.json("record", "add", shell.file(deep, a_row("r-2"), deep.rstrip()), code=1)
+    assert [x["status"] for x in found["lines"]] == ["refused", "written", "refused"]
     assert {lines.line_id(x) for x in shell.app.log.read()} == {"r-2"}
 
 
@@ -120,6 +129,16 @@ def test_add_to_a_log_that_cannot_be_written(shell):
             assert "the log cannot be written" in shell.said.err + shell.said.out
     finally:
         shell.folder.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_add_to_a_log_that_cannot_be_read_whole(shell):
+    shell.put("theirs.jsonl", a_row())
+    (shell.folder / "theirs.jsonl").chmod(0)
+    shell("record", "add", shell.file(a_row(cost={"usd": 2.0})), code=1)
+    assert str(shell.folder / "theirs.jsonl") in shell.said.err
+    (shell.folder / "theirs.jsonl").chmod(0o644)
+    assert shell.app.log.read() == [a_row()]
 
 
 def test_add_writes_to_the_first_log_that_is_named(shell):
@@ -199,6 +218,32 @@ def test_check_reads_the_scores_on_a_row_too(shell):
               a_run("r-3", task="t2", pair="t2#1", outcome={"accepted": True}))  # pass or fail is no score
     found = shell.json("record", "check", code=1)
     assert [(p["code"], p["run"], p["judge"]) for p in found["problems"]] == [("score_off_scale", "r-2", "j1")]
+
+
+def test_check_names_what_the_selector_does_not_take_for_its_scale(shell):
+    """A listed judge's pass or fail on a run whose score has a scale of its own, and a score in a run's document."""
+    shell.define(range=(1.0, 5.0))
+    store, table = shell.app.store, prices.load()
+    store.refresh(shell.app.log, table)
+    experiment, = store.experiments()
+    judge, name = experiment.judges[0].id, experiment.goal.score
+    on = {"run": "run_b", "judge": judge, "name": name, "better": "higher", "at": testing.AT}
+    document = project.project_run(a_run("run_b", arm="old"), experiment, [
+        {**on, "id": "in-doc", "value": 0.5, "scale": "fraction"},
+        {**on, "id": "good", "value": 3, "scale": "linear", "range": [1.0, 5.0]}], table)
+    document["run"]["id"] = "run_b"
+    sha = shell.app.log.attach(json.dumps(document).encode())
+    shell("record", "add", shell.file(
+        a_run(outcome={"accepted": True, "by": judge}), a_run("run_b", arm="old", document={"sha256": sha}),
+        a_run("r-3", task="t2", pair="t2#1", outcome={"accepted": True}),  # no judge of the experiment said it
+        a_run("r-4", arm="old", task="t2", pair="t2#1", outcome={"accepted": True, "by": "not-listed"})))
+    found = shell.json("record", "check", code=1)
+    assert {p["code"] for p in found["problems"]} == {"score_off_scale"}
+    named = {(p["run"], p["judge"], p["id"]) for p in found["problems"]}
+    assert len(named) == 2 and ("run_b", judge, "in-doc") in named
+    store.refresh(shell.app.log, table)
+    held = state.loop_state(store, experiment)
+    assert named == {(s["run"], s["judge"], s["id"]) for s in held.skipped if s["why"] == readings.SCALE}
 
 
 def test_check_holds_the_rows_against_each_other_as_rows_check_does(shell):

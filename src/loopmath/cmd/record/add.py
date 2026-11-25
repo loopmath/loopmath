@@ -30,9 +30,8 @@ def given(data: bytes) -> list[Any]:
     from ...contracts.lines import split
     from ...ocp import finite
 
-    numbered, rest = split(data)
     out: list[Any] = []
-    for text in [text for _, text in numbered] + ([rest.decode("utf-8", "replace")] if rest else []):
+    for _, text in split(data + b"\n")[0]:  # the last line of a file that is given whole is a line like the others
         try:
             out.append(finite.loads(text))
         except (ValueError, RecursionError):

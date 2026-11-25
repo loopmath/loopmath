@@ -6,8 +6,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..contracts import lines, readings, state, warnings
-from ..contracts.lines import Line, Linked, line_id
+from ..contracts.lines import Attached, Line, Linked, line_id
 from ..harness_runs.check import check_log
+from ..ocp import finite
 
 warnings.register("rows_disagree", "{text}", "Correct what is wrong under a new id; a line that is there is never changed.")
 warnings.register("score_off_scale", "score {id!r} of run {run} by judge {judge} is not used: {why}",
@@ -19,7 +20,7 @@ def check(log: Any) -> dict[str, Any]:
     held = log.snapshot()
     linked = lines.resolve(held.lines, log.attached)
     problems = warnings.unique([*held.problems, *linked.warnings(), *_rows(held.of(["run"]), linked),
-                                *_not_listed(linked), *_off_scale(linked)])
+                                *_not_listed(linked), *_off_scale(linked, log.attached)])
     return {"schema": "loopmath.record_check/1", "ok": not problems, "stamp": held.stamp, "files": held.files,
             "lines": {kind: len(held.of([kind])) for kind in lines.KINDS}, "waiting_for_a_file": len(held.held),
             "waiting": len(linked.waiting), "duplicates": held.duplicates, "unknown_members": held.unknown,
@@ -49,18 +50,31 @@ def _not_listed(linked: Linked) -> list[dict[str, Any]]:
     return out
 
 
-def _off_scale(linked: Linked) -> list[dict[str, Any]]:
-    """The scores whose scale or direction is not the experiment's. A row's `accepted` has a scale of its own."""
+def _off_scale(linked: Linked, attached: Attached) -> list[dict[str, Any]]:
+    """The scores whose scale or direction is not the experiment's. Pass or fail is a score when a judge of the
+    experiment says it."""
     out = []
     for run, row in linked.runs.items():
         experiment = linked.experiments.get(row.get("experiment") or "")
         if experiment is None:
             continue
-        if isinstance(row.get("outcome"), dict):
-            row = {**row, "outcome": {k: v for k, v in row["outcome"].items() if k != "accepted"}}
-        for reading in readings.of_run(row, experiment, linked.scores.get(run, ())):
+        found = [*readings.from_document(row, _document(row, attached), experiment),
+                 *readings.of_run(row, experiment, linked.scores.get(run, ()))]
+        told = row.get("outcome")
+        judge = told.get("by") or readings.OUTCOME if isinstance(told, dict) and "accepted" in told else None
+        if judge is not None and judge not in [j.id for j in experiment.judges]:
+            found = [r for r in found if r["id"] != lines.outcome_id(run, judge, experiment.goal.score)]
+        for reading in {r["id"]: r for r in found}.values():
             scoring = None if reading.get("study") else experiment.scoring_of(reading["name"])
             why = readings.scale_differs(reading, scoring) if scoring is not None else None
             if why is not None:
                 out.append(warnings.make("score_off_scale", id=reading["id"], run=run, judge=reading["judge"], why=why))
     return out
+
+
+def _document(row: Line, attached: Attached) -> Any:
+    """The document that a run's line names. `lines.read` has found it good."""
+    for sha in lines.named_files(row):
+        data = attached(sha)
+        return finite.loads(data.decode("utf-8")) if data is not None else None
+    return None
