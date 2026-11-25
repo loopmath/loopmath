@@ -460,6 +460,15 @@
     },
     "slate": {
       "description": "On a row naming a flow, the slate this rollout was run in ($defs/slate); on any other row an unknown member, kept."
+    },
+    "chosen": {
+      "description": "How the run was chosen (section 11); on a row with no experiment an unknown member, kept."
+    },
+    "document": {
+      "description": "The full OCP run document of this run (section 11); on a row with no experiment an unknown member, kept."
+    },
+    "replaces": {
+      "description": "The id of the failed run this run retries (section 11); on a row with no experiment an unknown member, kept."
     }
   },
   "allOf": [
@@ -566,6 +575,32 @@
         "properties": {
           "id": {
             "pattern": "^run_[A-Za-z0-9._:-]{1,181}(?![\\s\\S])"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "experiment"
+        ],
+        "properties": {
+          "experiment": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "chosen": {
+            "$ref": "#/$defs/chosen"
+          },
+          "document": {
+            "$ref": "#/$defs/document"
+          },
+          "replaces": {
+            "$ref": "#/$defs/replaces"
           }
         }
       }
@@ -933,6 +968,61 @@
           }
         }
       }
+    },
+    "chosen": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "by"
+      ],
+      "properties": {
+        "by": {
+          "enum": [
+            "plan",
+            "draw",
+            "person"
+          ]
+        },
+        "p": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 1
+        },
+        "predicted": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "document": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "sha256"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "replaces": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "\\S",
+      "maxLength": 1000
     }
   }
 }

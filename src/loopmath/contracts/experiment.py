@@ -363,7 +363,7 @@ def from_input(given: Mapping[str, Any]) -> dict[str, Any]:
     budget = dict(given.get("budget") or {})
     held = list(given["tasks"].get("held_back") or [])
     ext = {"goal": goal, "candidates": candidates, "scoring": scoring,
-           "usd_per_point": given.get("usd_per_point"), "usd_per_minute": given.get("usd_per_minute"),
+           "usd_per_point": _per_point(given, goal, by_name), "usd_per_minute": given.get("usd_per_minute"),
            "budget": {"usd": budget.get("usd"), "runs": budget.get("runs") or BLOCKS * len(candidates)},
            "sure": given.get("sure"), "min_runs": given.get("min_runs") or MIN_RUNS,
            "held_back_use": given.get("held_back_use") or ("last" if held else "none"),
@@ -396,6 +396,16 @@ def define_line(given: Mapping[str, Any], *, at: str, prices: Any) -> tuple[Line
     return {"schema": LOG_SCHEMA, "kind": "experiment", "event": "define", "experiment": given["id"],
             "id": short("e_", [given["id"], sha]), "document": {"sha256": sha}, "at": at,
             "as_of": {"prices": price_tables.digest(prices), "software": SOFTWARE}}, data
+
+
+def _per_point(given: Mapping[str, Any], goal: Mapping[str, Any], scoring: Mapping[str, Any]) -> float | None:
+    """Dollars for a gain of 1 in quality, from the dollars for one point of the customer's score. Under a goal that
+    counts accepted results, a point is one accepted result."""
+    stated = given.get("usd_per_point")
+    if stated is None or goal["kind"] == "cost_per_accepted":
+        return stated
+    lo, hi = _bounds(scoring[goal["score"]])
+    return stated * (hi - lo)
 
 
 def _goal(given: Mapping[str, Any], scoring: Mapping[str, Any], base: str | None) -> dict[str, Any]:

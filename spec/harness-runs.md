@@ -53,6 +53,9 @@ The JSON Schema is [`harness-runs-0.1.schema.json`](harness-runs-0.1.schema.json
 | `workflow` | no | workflow id or null | The id of the shape the stages ran, for example `plan-dev-review`. Needs `stages`. Section 9. |
 | `flow` | no | object or null | The flow the rollout is a run of: `id` and `version`, and optionally `arm`, `plan` and `split`. Needs `stages`. Only an object names a flow; any other value is an unknown field (section 10). |
 | `slate` | no | object or null | On a row with `flow`, the slate the rollout ran in, as OCP's `run.slate`: `id`, `members` (run ids, this row's among them), and optionally `base_commit`, `isolated`, `blinded` and `ext`. Section 10. On any other row it is an unknown field. |
+| `chosen` | no | object or null | On a row with `experiment`, how the run was chosen: `by`, `p` and `predicted`. Section 11. |
+| `document` | no | object or null | On a row with `experiment`, a full OCP run document of this run: `sha256`. Section 11. |
+| `replaces` | no | string or null | On a row with `experiment`, the id of the failed run that this run retries. Section 11. |
 
 Unknown top-level fields are kept, not refused: they land in the run's ext with the rest of the row.
 
@@ -348,3 +351,17 @@ Unknown members of `flow` are kept.
   agents and efforts are the configuration's). `lit-brief.run-1.ocp.json` is its twin without the send-back,
   scored by the person too. Checked together with the flow, the three give no finding.
 - **Unchanged.** A row without `flow` gives the same document as before rows could name a flow, byte for byte.
+
+## 11. Rows in a log
+
+A row that names an `experiment` may be a line of a log ([`log.md`](log.md)). Three optional members are for it:
+
+- **`chosen`**: `{"by": "plan" | "draw" | "person", "p": <number or null>, "predicted": <number or null>}`. `by` is `plan` for a run chosen by its value, `draw` for one drawn by chance as a probe, and `person`. `p` is the chance of that draw. `predicted` is the quality that was expected of the run when it was handed out. A runner copies the whole object from the answer that handed the run out.
+- **`document`**: `{"sha256": "<64 hex characters>"}`, the digest of an OCP run document in the log's `docs/` folder. The document's `run.id` equals the row's `id`.
+- **`replaces`**: the id of an earlier run with the same `experiment`, `arm`, `task_id` and `pair` that gave no result.
+
+The log refuses a row of an experiment where one of them has another shape. A reader of 0.4.6 keeps them as unknown fields, and so does every reader on a row with no `experiment`.
+
+```json
+{"schema": "loopmath.harness-runs/0.1", "id": "run_c41d7e0b6a52", "experiment": "tone-1", "task_id": "t1", "arm": "new", "pair": "t1#1", "chosen": {"by": "plan", "p": null, "predicted": 0.62}, "replaces": "run_5f0c1b2a9d3e", "cost": {"usd": 0.0231}}
+```

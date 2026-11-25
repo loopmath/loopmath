@@ -159,7 +159,8 @@ class Spent:
 
 def spent(documents: Iterable[Mapping[str, Any]], experiment: Experiment | None) -> Spent:
     """What some runs cost, and what judging them cost. Every reading with a price counts once, a replaced one and a
-    repeat too. A person's minutes cost what the experiment says a minute costs."""
+    repeat too, but not one of a judge study, which the study paid for. A person's minutes cost what the experiment says
+    a minute costs."""
     runs, judging, unknown = [], [], 0
     minute = (experiment.usd_per_minute if experiment is not None else None) or 0.0
     seen: set[str] = set()
@@ -169,7 +170,7 @@ def spent(documents: Iterable[Mapping[str, Any]], experiment: Experiment | None)
         runs.append(usd or 0.0)
         for reading in readings_of(document):
             price = reading.get("cost")
-            if reading["id"] in seen or not isinstance(price, Mapping):
+            if reading["id"] in seen or reading.get("study") or not isinstance(price, Mapping):
                 continue
             seen.add(reading["id"])
             judging.append(float(price.get("usd") or 0.0) + minute * float(price.get("minutes") or 0.0))
