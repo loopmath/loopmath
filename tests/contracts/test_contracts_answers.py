@@ -1,5 +1,6 @@
 """The answers: one object, the text printed from it, and what is recorded when somebody acts on one."""
 
+import dataclasses
 import json
 import math
 import random
@@ -178,6 +179,189 @@ def test_the_key_of_a_cached_answer():
     assert answers.key(*base[:4], {**as_of, "files": [{"name": "x", "lines": 1}]}) == answers.key(*base)
 
 
+def looked(*lines_):
+    """A look at an experiment on the fakes, with some lines in its log."""
+    app = build()
+    testing.define(app, testing.a_truth(criteria={"accuracy": 0.0}), builders.Plan())
+    assert app.log.append(list(lines_)).ok
+    return app, pipeline.look(app, "exp-1")
+
+
+def a_run(ident, arm, value=None, **more):
+    row = a_row(ident, experiment="exp-1", arm=arm, **more)
+    return [row] if value is None else [row, a_score(f"s-{ident}", ident, criterion="accuracy", value=value)]
+
+
+def test_the_mean_of_a_criterion_is_over_the_runs_the_belief_uses():
+    _, seen = looked(*a_run("good", "new", 0.8), *a_run("bad", "new", 0.0, status="failed"),
+                     *a_run("off", "new", 0.0, task_id="t9"), *a_run("x-1", "stray", 0.2), *a_run("x-2", "stray", 0.4),
+                     *a_run("a-1", "also", 1.0), *a_run("o-1", "old", 0.5))
+    means, = answers.criteria_means(seen.experiment, seen.state)
+    assert means["criterion"] == "accuracy"
+    assert list(means["means"].items()) == [("old", 0.5), ("new", 0.8), ("also", 1.0), ("stray", pytest.approx(0.3))]
+
+
+def test_the_warning_about_runs_nobody_asked_for_says_how_many_the_belief_uses():
+    lines_ = [*a_run("g-1", "new", 0.8), *a_run("g-2", "new", 0.6, pair="t1#2"), *a_run("bare", "new", pair="t1#3"),
+              *a_run("bad", "new", 0.0, status="failed", pair="t1#4"), *a_run("x-1", "stray", 0.2)]
+    app, seen = looked(*lines_)
+    handed = [r for r in seen.engine.rows if not r.asked] if hasattr(seen.engine, "rows") else None
+    for answer in (pipeline.next_answer(app, "exp-1"), pipeline.describe_answer(app, "exp-1")):
+        warning, = (w for w in answer["warnings"] if w["code"] == "run_not_asked")
+        assert (warning["count"], warning["used"]) == (5, 3)
+        assert warning["text"] == "5 runs of exp-1 were not asked for; the belief uses 3 of them"
+        assert f"warning     {warning['text']}" in printing.render(answer).splitlines()
+    assert handed is None or len(handed) == 3
+    before, = (w for w in st.loop_state(app.store, seen.experiment).warnings if w["code"] == "run_not_asked")
+    assert (before["count"], before["used"]) == (5, 3)
+
+
+def test_the_text_of_an_answer_names_its_fit_and_the_runs_of_a_candidate_that_is_not_listed():
+    app, _ = looked(*a_run("g-1", "new", 0.2))
+    report, answer = pipeline.describe_answer(app, "exp-1"), pipeline.next_answer(app, "exp-1")
+    for one in (report, answer):
+        assert f"fit         {one['fit']['engine']}, {one['fit']['kind']}" in printing.render(one).splitlines()
+    other = {**report["candidates"][-1], "base": False, "listed": False}  # as a describer gives one it found in the runs
+    more = [{**other, "name": "ghost", "not_asked_runs": 1}, {**other, "name": "stray", "not_asked_runs": 2},
+            {**other, "name": "bare"}]
+    text = printing.render({**report, "candidates": [*report["candidates"], *more]}).splitlines()
+    for name, runs in (("stray", 2), ("ghost", 1), ("bare", None)):
+        at = text.index(f"candidate   {name} (not listed)")
+        block = text[at + 1:next(i for i in range(at + 1, len(text)) if not text[i].startswith("  "))]
+        assert [x for x in block if x.startswith("  runs")] == \
+            ([] if runs is None else [f"  runs      {runs}, none of them asked for"])
+    listed = text[text.index("candidate   new") + 1:text.index("candidate   ghost (not listed)")]
+    assert not [x for x in listed if x.startswith("  runs")]
+    everything = pipeline.describe_answer(app, None)
+    assert everything["fit"] is None and not [x for x in printing.render(everything).splitlines() if x[:3] == "fit"]
+
+
+class Moving(fakes_.FakeStore):
+    """A store that another call on the same application moves at one chosen moment, as a second thread would."""
+
+    arm = None
+
+    def _now(self, window):
+        arm = type(self).arm
+        if arm and arm["window"] == window:
+            type(self).arm = None
+            return arm
+
+    def cached(self, key):
+        out = super().cached(key)
+        arm = self._now("an older refresh lands after the lookup")
+        if arm:
+            self._folded = arm["old"]
+        return out
+
+    def decisions(self, experiment):
+        out = super().decisions(experiment)
+        arm = self._now("a newer refresh lands between the runs and the stamp")
+        if arm:
+            arm["correct"]()
+            self.refresh(arm["app"].log, arm["table"])
+        return out
+
+    def runs(self, experiment):
+        arm = self._now("an older state for the runs alone")
+        if not arm:
+            return super().runs(experiment)
+        now, self._folded = self._folded, arm["old"]
+        out = super().runs(experiment)
+        self._folded = now
+        return out
+
+
+ASKED = {"next": pipeline.next_answer, "describe": pipeline.describe_answer}
+
+
+def moving(tmp_path):
+    """An application with a few scored runs, the state its store is at, and a correction of one score."""
+    app = build({"store": Moving, "log": "fake"}, home=tmp_path / "home")
+    testing.define(app, testing.a_truth(criteria={"accuracy": 0.0}), builders.Plan())
+    assert app.log.append([*a_run("g-1", "new", 0.2), *a_run("o-1", "old", 0.5)]).ok
+    table = pipeline.refresh(app)
+
+    def correct():
+        late = {**a_score("s-late", "g-1", criterion="accuracy", value=0.9, replaces="s-g-1"),
+                "at": "2026-12-01T00:00:00+00:00"}
+        assert app.log.append([late]).ok
+
+    return app, {"old": app.store._folded, "app": app, "table": table, "correct": correct}
+
+
+def fresh(app, what):
+    """The same question to an application of its own on the same log."""
+    return ASKED[what](build({"log": lambda folders: app.log}), "exp-1")
+
+
+@pytest.mark.parametrize("what", ["next", "describe"])
+@pytest.mark.parametrize("window, corrected", [
+    ("an older refresh lands after the lookup", True), ("a newer refresh lands between the runs and the stamp", False),
+    ("an older state for the runs alone", True)])
+def test_an_answer_is_of_the_state_of_its_key_though_the_store_moves_meanwhile(tmp_path, what, window, corrected):
+    """Found by the review of lane score: an answer of an older state was kept under the newer stamp, and served."""
+    app, arm = moving(tmp_path)
+    if corrected:
+        arm["correct"]()
+    Moving.arm = {**arm, "window": window}
+    try:
+        second = ASKED[what](app, "exp-1")
+        assert Moving.arm is None, "the window was not reached"
+    finally:
+        Moving.arm = None
+    third, new = ASKED[what](app, "exp-1"), fresh(app, what)
+    assert second["as_of"]["log"] == third["as_of"]["log"] == new["as_of"]["log"]
+    assert canonical(second) == canonical(third) == canonical(new)
+
+
+@pytest.mark.parametrize("what", ["next", "describe"])
+def test_a_kept_answer_of_another_state_is_not_served(tmp_path, what):
+    app, arm = moving(tmp_path)
+    old = ASKED[what](app, "exp-1")
+    arm["correct"]()
+    pipeline.refresh(app)
+    app.store.cache(pipeline.key_of(app, what, "exp-1"), old)
+    got = ASKED[what](app, "exp-1")
+    assert got["as_of"]["log"] != old["as_of"]["log"] and canonical(got) == canonical(fresh(app, what))
+
+
+@pytest.mark.parametrize("ask", [("next", "--experiment", "exp-1"), ("describe", "--experiment", "exp-1"),
+                                 ("describe",)])
+def test_a_store_that_never_stands_still_gives_no_answer_and_says_so(tmp_path, capsys, ask):
+    from loopmath import cmd
+
+    class Restless(fakes_.FakeStore):
+        moves = 0
+
+        def runs(self, experiment):
+            out = super().runs(experiment)
+            type(self).moves += 1
+            stamp = {**self._folded.as_of, "log": f"sha256:{type(self).moves:064d}"}
+            self._folded = dataclasses.replace(self._folded, as_of=stamp)
+            return out
+
+    app = build({"store": Restless, "log": "fake", "policy": "fake", "describer": "fake"}, home=tmp_path / "home")
+    testing.define(app, testing.a_truth(), builders.Plan())
+    with pytest.raises(pipeline.Moved):
+        (pipeline.next_answer if ask[0] == "next" else pipeline.describe_answer)(app, ask[-1] if ask[1:] else None)
+    assert cmd.main([*ask, "--json"], app=app) == 4
+    said = json.loads(capsys.readouterr().out)
+    assert said["schema"] == "loopmath.error/1" and "the log moved 3 times" in said["error"]
+    assert said["hint"] == "try again"
+    assert not [k for k in app.store._answers], "nothing is kept of a state that did not stand still"
+
+
+def test_the_pipeline_says_under_which_key_it_keeps_an_answer(tmp_path):
+    app = build({"log": fakes_.FakeLog, "store": fakes_.FakeStore}, home=tmp_path / "h")
+    testing.play(app, testing.a_truth(), builders.Plan(budget={"runs": 120}), 1)
+    asked = {"next": pipeline.next_answer(app, "exp-1"), "describe": pipeline.describe_answer(app, "exp-1")}
+    for what, answer in asked.items():
+        assert app.store.cached(pipeline.key_of(app, what, "exp-1")) == answer
+    assert pipeline.key_of(app, "next", "exp-1") != pipeline.key_of(app, "describe", "exp-1")
+    assert app.store.cached(pipeline.key_of(app, "next", "exp-1", {"check": True})) is None
+
+
 class Low(fakes_.FakeScorer):
     """Gives every run the same quality."""
 
@@ -207,8 +391,9 @@ def test_what_is_made_on_the_spot_has_a_name_of_its_own():
     assert first.name_of("policy") == first.name_of("policy") != second.name_of("policy")
     assert build({"policy": partial(fakes_.FakePolicy, 1)}).name_of("policy") != \
         build({"policy": partial(fakes_.FakePolicy, 2)}).name_of("policy")
-    assert build().name_of("policy") == build({"policy": "fake"}).name_of("policy") == \
-        "loopmath.contracts.fakes.FakePolicy"
+    assert build({"policy": "fake"}).name_of("policy") == "loopmath.contracts.fakes.FakePolicy"
+    made = type(build().policy)
+    assert build().name_of("policy") == f"{made.__module__}.{made.__qualname__}"
 
 
 def test_a_run_with_dollars_and_no_quality_is_no_evidence_of_a_price():

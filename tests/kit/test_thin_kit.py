@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 import shlex
+import os
+import shutil
 import socket
+import subprocess
 import sys
 from itertools import combinations
 from pathlib import Path
@@ -28,10 +31,10 @@ from loopmath.kit.thin import drill, matrix, run  # noqa: E402
 from loopmath.kit.thin import frame as frames  # noqa: E402
 from loopmath.kit.thin.customer import Customer  # noqa: E402
 from loopmath.kit.thin.guard import watch  # noqa: E402
-from loopmath.kit.thin.seam import Seam, build, core  # noqa: E402
+from loopmath.kit.thin.seam import Seam, Step, build, core  # noqa: E402
 
 Scenario = matrix.Scenario
-NOT_BUILT_IN_STAGE_1 = {"record check", "record repair", "self rebuild"}
+NOT_MERGED_YET = {"record check", "record repair", "self rebuild"}  # the commands of the lanes that are not merged
 
 
 def default_app(scratch: Path):
@@ -69,6 +72,49 @@ def test_the_full_tier_holds_every_pair_of_values():
     assert len(matrix.full(seeds=(1, 2))) == 2 * len(rows)
 
 
+def test_the_full_tier_plays_the_base_scenario_under_each_truth_on_ten_seeds():
+    full = drill.scenarios("full")
+    assert len(full) == len(set(full))
+    for truth in matrix.AXES["truth"]:
+        assert sum(s == Scenario(truth=truth, seed=s.seed) for s in full) == len(drill.SWEEP_SEEDS) == 10
+    assert not [s for s in drill.scenarios("quick") if s.seed != 1]
+
+
+def a_play(truth: str, seed: int, got: bool) -> run.Played:
+    """A play that ended, with or without the verdict for the candidate that was planted."""
+    one = run.Played(Scenario(truth=truth, seed=seed), frames.frame(Scenario(truth=truth, seed=seed)))
+    stop = {"verdict": one.frame.expects["verdict"], "candidate": one.frame.winner} if got else \
+        {"verdict": "undecided", "candidate": None}
+    one.final = Step(("next",), 0, "", "", {"action": "stop", "stop": stop})
+    return one
+
+
+def plays(none: int, small: int, of: int = 10) -> list[run.Played]:
+    """`of` plays of no gain and of a gain of 0.10, with the verdict in `none` and in `small` of them."""
+    return [a_play(truth, seed, seed <= got) for truth, got in (("no_gain", none), ("gain_0.10", small))
+            for seed in range(1, of + 1)]
+
+
+def test_no_gain_must_get_the_verdict_less_often_than_a_small_gain():
+    assert run.rates(plays(none=1, small=9), compare=True)[1] == []
+    for none, small in ((3, 2), (5, 5), (0, 0)):  # the last one: a policy that never adopts a small gain
+        measured, problems = run.rates(plays(none, small))
+        assert [text.split(":")[0] for text in problems] == ["no gain got the verdict as often as a gain of 0.10"]
+        assert (measured["side +0.00"]["got"], measured["side +0.10"]["got"]) == (none, small)
+
+
+def test_a_tier_that_must_compare_the_rates_fails_when_it_has_too_few_plays_for_it():
+    few = plays(none=3, small=2, of=9)
+    assert run.rates(few)[1] == []  # nine plays say too little; the quick tier has one
+    measured, problems = run.rates(few, compare=True)
+    assert len(problems) == 1 and "was not held against" in problems[0] and "9 and 9 plays" in problems[0]
+    assert not run.Report(few, measured, problems).ok
+    report = run.Report(few, measured, [], compared=run.comparable(measured))
+    assert report.ok and "not compared here" in report.text() and report.data()["rates_compared"] is False
+    enough = run.rates(plays(none=1, small=9))[0]
+    assert "not compared here" not in run.Report(plays(1, 9), enough, [], compared=run.comparable(enough)).text()
+
+
 def test_a_scenario_refuses_a_value_that_is_not_on_its_axis():
     with pytest.raises(ValueError, match="goal"):
         Scenario(goal="fastest")
@@ -77,7 +123,9 @@ def test_a_scenario_refuses_a_value_that_is_not_on_its_axis():
 def test_a_tier_can_be_cut_down_to_the_scenarios_of_one_axis():
     faults = drill.scenarios("quick", only="fault=")
     assert len(faults) == len(matrix.AXES["fault"]) - 1 and all("fault=" in s.name for s in faults)
-    assert len(drill.scenarios("full")) == len(drill.FULL_SEEDS) * len(matrix.pairwise(matrix.AXES))
+    rows = matrix.full(drill.FULL_SEEDS)
+    assert len(rows) == len(drill.FULL_SEEDS) * len(matrix.pairwise(matrix.AXES))
+    assert drill.scenarios("full") == rows + [s for s in drill.sweep() if s not in rows]
     with pytest.raises(ValueError, match="tier"):
         drill.scenarios("slow")
 
@@ -167,6 +215,33 @@ def test_the_watch_sees_a_write_outside_the_folder_and_a_try_at_the_network(tmp_
     assert {p.split(":")[0] for p in seen.problems()} == {"wrote outside the scratch folder", "tried the network"}
 
 
+def test_the_watch_reads_a_path_that_is_relative_to_an_open_folder_against_that_folder(tmp_path, monkeypatch):
+    inside, outside, elsewhere = tmp_path / "in", tmp_path / "out", tmp_path / "cwd"
+    for folder in (inside / "tree" / "deep", outside / "tree" / "deep", elsewhere):
+        folder.mkdir(parents=True)
+        (folder / "f.txt").write_text("x")
+    monkeypatch.chdir(elsewhere)  # so a relative path read against the working folder would be outside
+    with watch(inside) as seen:
+        shutil.rmtree(inside / "tree")
+    assert seen.problems() == []
+    with watch(inside) as seen:
+        shutil.rmtree(outside / "tree")
+    assert seen.problems() and all(os.path.realpath(outside / "tree") in p for p in seen.problems())
+
+
+def test_the_watch_names_a_process_that_was_started_and_lets_the_kits_own_runner_through(tmp_path):
+    from loopmath.kit.thin.guard import own_process
+
+    with watch(tmp_path) as seen:
+        with own_process():
+            subprocess.run([sys.executable, "-c", "pass"], check=True)
+    assert seen.problems() == []
+    with watch(tmp_path) as seen:
+        subprocess.run([sys.executable, "-c", "pass"], check=True)
+    assert len(seen.problems()) == 1 and seen.problems()[0].startswith("started a process") and \
+        seen.problems()[0].endswith(sys.executable)
+
+
 def test_a_new_price_table_doubles_every_rate(tmp_path):
     app = default_app(tmp_path)
     Seam(app, tmp_path).raise_prices(2.0)
@@ -182,7 +257,7 @@ def test_the_quick_tier_passes(tmp_path):
     assert report.ok, report.text()
     assert not report.skipped
     assert sorted(report.stories) == kit.names() and len(report.stories) >= 3
-    assert set(report.unbuilt) <= NOT_BUILT_IN_STAGE_1
+    assert set(report.unbuilt) <= NOT_MERGED_YET
     assert report.rates["clear gain"]["rate"] == 1.0 and report.rates["clear loss"]["rate"] == 0.0
 
 
@@ -210,10 +285,89 @@ def test_the_quick_tier_passes(tmp_path):
     ("never_against", Scenario(fault="acts_against"), "next act"),
     ("describe_never_against", Scenario(fault="acts_against", candidates="2_no_base"), "next act"),
     ("good_retry_replaces", Scenario(fault="retry_of_good_run"), "fault retry_of_good_run"),
+    # stations with one thing wrong, as the review of the kit planted them
+    ("writes_twice", Scenario(), "one line for each run"),
+    ("writes_twice", Scenario(fault="adapter_twice"), "one line for each run"),
+    ("loses_a_member", Scenario(), "one line for each run"),
+    ("drops_stated_sd", Scenario(scores="stated_sd"), "one line for each run"),
+    ("written_but_refused", Scenario(), "receipts"),
+    ("receipt_without_id", Scenario(), "receipts"),
+    ("file_order_wins", Scenario(fault="same_id_two_files"), "fault same_id_two_files"),
+    ("cuts_every_file", Scenario(fault="torn_last_line"), "fault torn_last_line"),
+    ("keeps_its_cache", Scenario(), "rebuilt store, same answer"),
+    ("in_its_hands", Scenario(), "rebuilt store, same answer"),
+    ("rebuilds_wrong", Scenario(), "rebuilt store, same answer"),
+    ("leaves_out_unasked", Scenario(fault="unasked_run"), "fault unasked_run"),
+    ("scores_asked_only", Scenario(fault="unasked_run"), "fault unasked_run"),
+    ("free_when_unknown", Scenario(dollars="missing_all"), "missing cost"),
+    ("lists_what_it_sees", Scenario(fault="unlisted_candidate"), "verdict and evidence"),
+    ("first_name_wins", Scenario(candidates="2_no_base"), "verdict and evidence"),
+    ("first_name_wins", Scenario(candidates="4_no_base"), "end of scenario"),
+    ("other_grounds", Scenario(), "verdict and evidence"),
+    ("free_price", Scenario(dollars="missing_all"), "missing cost"),
+    ("one_priced_run", Scenario(dollars="missing_fifth"), "rests_on"),
+    ("best_with_no_prices", Scenario(goal="cost_cap", dollars="missing_all"), "end of scenario"),
+    ("best_with_no_prices", Scenario(goal="margin", dollars="missing_all"), "verdict and evidence"),
+    ("shy_of_small_gains", Scenario(truth="gain_0.10"), "verdict and evidence"),
+    ("shows_keep", Scenario(), "next act"),
+    ("clock_in_describe", Scenario(), "end of scenario"),
+    ("helper_process", Scenario(), "scratch and network"),
 ], ids=lambda v: v if isinstance(v, str) else v.name)
 def test_a_planted_bug_is_caught_by_its_check(bug, scenario, check, tmp_path):
     played = play(scenario, tmp_path, bug, kills=False)
     assert check in {p.check for p in played.problems}, [str(p) for p in played.problems]
+
+
+@pytest.mark.parametrize("bug, said", [
+    ("leaves_out_unasked", "the engine believes the same of new on the same scores with it and without it"),
+    ("scores_asked_only", "it is not among the runs the belief is handed")])
+def test_a_run_nobody_asked_for_that_the_belief_passes_by_is_seen_beside_any_scorer(bug, said, tmp_path, monkeypatch):
+    """The quality in `describe` moves with a scorer that fits all readings together, whether or not the engine took
+    the run. So the engine is asked itself, with the run and without it, on the same scores."""
+    from loopmath.kit.thin import faults
+
+    monkeypatch.setattr(faults, "_quality", lambda c, name, n=iter(range(10 ** 6)): 0.5 + next(n) / 1000)
+    played = play(Scenario(fault="unasked_run"), tmp_path, bug, kills=False)
+    assert [str(p) for p in played.problems if said in str(p)], [str(p) for p in played.problems]
+    honest = play(Scenario(fault="unasked_run"), tmp_path / "honest", kills=False)
+    assert honest.problems == []
+
+
+def test_a_log_that_keeps_its_lines_in_its_hands_does_not_survive_the_customers_restart(tmp_path):
+    planted = bugs.Bugged("in_its_hands")  # with no check after an answer, so only the restart can show it
+    played = run.play(Scenario(), planted.app, tmp_path, main=planted.main, kill_after=5, deep=0)
+    lost = [p.text for p in played.problems if p.check == "one line for each run"]
+    assert lost and "written down 0 times" in lost[0], [str(p) for p in played.problems]
+
+
+def test_a_store_built_again_wrongly_cannot_hide_behind_an_answer_it_kept(tmp_path):
+    played = play(Scenario(), tmp_path, "rebuilds_wrong", kills=False)
+    said = {p.text for p in played.problems if p.check == "rebuilt store, same answer"}
+    # the kept answer hid it from the question asked again, and a copy of the log builds no store a second time
+    assert said == {"after the store was deleted, `next` worked out with no kept answer is another answer"}
+
+
+def test_a_repair_that_cuts_its_own_file_and_leaves_another_writers_passes(tmp_path):
+    played = play(Scenario(fault="torn_last_line"), tmp_path, "repair", kills=False)
+    assert played.problems == [] and "record repair" not in played.unbuilt
+
+
+def test_a_scenario_that_could_not_be_played_fails_the_report(tmp_path):
+    played = play(Scenario(), tmp_path, kills=False)
+    assert run.Report([played], {}, []).ok
+    played.skipped = "the log has no files that another writer could add to"
+    report = run.Report([played], {}, [])
+    assert not report.ok and "[skipped] 1 scenarios could not be played" in report.text()
+
+
+def test_a_store_that_hides_how_the_fake_keeps_itself_is_still_played(tmp_path):
+    from loopmath.contracts.fakes import FakeStore
+
+    class Hidden(FakeStore):
+        _kept = None
+
+    played = run.run(Scenario(), lambda scratch: build({"store": Hidden}, scratch), tmp_path, kills=False)
+    assert played.skipped is None and played.problems == []
 
 
 def test_the_stories_are_played_too_and_what_does_not_hold_in_one_fails_the_report(tmp_path, monkeypatch):
@@ -240,8 +394,9 @@ def test_checking_every_fifth_answer_still_checks_the_stop(tmp_path):
 
 
 def test_a_problem_names_its_scenario_its_check_and_the_step(tmp_path):
-    first = play(Scenario(), tmp_path, "id_names_arm", kills=False).problems[0]
-    assert (first.scenario, first.check) == ("base.s1", "run ids")
+    found = play(Scenario(), tmp_path, "id_names_arm", kills=False).problems
+    first = next(p for p in found if p.check == "run ids")
+    assert first.scenario == "base.s1"
     assert str(first).startswith("base.s1 [run ids, after 2 commands] run id ")
     same = play(Scenario(), tmp_path / "again", "clock", kills=False).problems  # the same sentence at every answer
     assert [p.check for p in same].count("same snapshot, same bytes") == 1
@@ -312,9 +467,18 @@ def test_a_command_that_is_missing_after_its_lane_is_merged_fails_the_report(tmp
     from loopmath import app as application
     from loopmath.contracts.fakes import FakeLog
 
-    played = play(Scenario(), tmp_path, kills=False)
+    def main(argv, app):  # a command line with no `record check`
+        from loopmath import cmd
+
+        if argv[:2] == ["record", "check"]:
+            print("error: record check is not built yet", file=sys.stderr)
+            return 3
+        return cmd.main(argv, app=app)
+
+    played = run.run(Scenario(), default_app, tmp_path, main=main, kills=False)
+    monkeypatch.delitem(application.REAL, "log", raising=False)  # while lane `log` is out, the command may be missing
     assert "record check" in played.unbuilt and run.Report([played], {}, []).ok
-    monkeypatch.setitem(application.REAL, "log", FakeLog)  # as if lane `log` were merged, with no `record check`
+    monkeypatch.setitem(application.REAL, "log", FakeLog)  # once it is merged, it may not
     report = run.Report([played], {}, [])
     assert not report.ok and report.overdue == ["record check"]
     assert "not built, and their module is merged: record check" in report.text()

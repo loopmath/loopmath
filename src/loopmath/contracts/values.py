@@ -7,6 +7,7 @@ import math
 from typing import Any, Iterable, Mapping
 
 MAX_AMOUNT = 1e15  # the largest number of dollars or minutes
+MAX_DEPTH = 100  # how deep a JSON value may be nested: far more than a line needs, far less than Python can walk
 MAX_ID = 200  # the longest id and name the formats take, as OCP's
 WIDEST = 2 ** 53  # the widest bound of a score's range, as OCP's
 
@@ -46,9 +47,39 @@ def range_problem(value: Any) -> str | None:
     return None if value[0] < value[1] else "the lower bound first"
 
 
+def loads(text: str) -> Any:
+    """The JSON value of a text, read by `ocp.finite.loads`. A value nested deeper than `MAX_DEPTH` is refused with a
+    ValueError, like any other text that is not JSON. So one file reads the same on every version of Python, and no
+    reader meets a RecursionError."""
+    from ..ocp import finite
+
+    try:
+        value = finite.loads(text)
+    except RecursionError:
+        raise ValueError(f"nested deeper than {MAX_DEPTH}") from None
+    if too_deep(value, text):
+        raise ValueError(f"nested deeper than {MAX_DEPTH}")
+    return value
+
+
+def too_deep(value: Any, text: str | None = None) -> bool:
+    """Whether a JSON value is nested deeper than `MAX_DEPTH`. `text` is its JSON text when that is at hand: a text
+    with few brackets needs no walk."""
+    if text is not None and text.count("[") + text.count("{") <= MAX_DEPTH:
+        return False
+    stack = [(value, 1)]
+    while stack:  # no recursion: the value may be as deep as memory allows
+        here, depth = stack.pop()
+        if isinstance(here, (dict, list, tuple)):
+            if depth > MAX_DEPTH:
+                return True
+            stack.extend((v, depth + 1) for v in (here.values() if isinstance(here, dict) else here))
+    return False
+
+
 def near(word: str, known: Iterable[str]) -> str:
-    """` (did you mean 'x'?)` when a known word is close, else nothing."""
-    found = difflib.get_close_matches(str(word), sorted(known), n=1, cutoff=0.6)
+    """` (did you mean 'x'?)` when a known word is close, else nothing. What is known and is not text is passed by."""
+    found = difflib.get_close_matches(str(word), sorted(k for k in known if isinstance(k, str)), n=1, cutoff=0.6)
     return f" (did you mean {found[0]!r}?)" if found else ""
 
 

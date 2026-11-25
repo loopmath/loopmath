@@ -20,7 +20,8 @@ from ..ocp import finite
 from . import LOG_SCHEMA, warnings
 from .canon import canonical, digest, sha256, short
 from .times import instant, order
-from .values import MAX_ID, is_amount, is_name, is_number, is_sha256, range_problem, unknown
+from .values import (MAX_DEPTH, MAX_ID, is_amount, is_name, is_number, is_sha256, loads, range_problem, too_deep,
+                     unknown)
 
 Line = dict[str, Any]
 Attached = Callable[[str], "bytes | None"]  # the bytes of an attached file by its sha256, or None
@@ -125,9 +126,14 @@ def check_line(line: Any) -> list[str]:
             return [f"kind: one of {', '.join(KINDS[1:])}, got {line.get('kind')!r}"]
         return [f"schema: {rows.SCHEMA!r} for a run, {LOG_SCHEMA!r} for every other line, got {schema!r}"]
     try:
-        canonical(line).encode("utf-8")
+        text = canonical(line)
+        text.encode("utf-8")
+    except RecursionError:
+        return [f"line: nested deeper than {MAX_DEPTH}"]
     except (ValueError, UnicodeEncodeError) as exc:
         return [f"line: {exc}"]
+    if too_deep(line, text):
+        return [f"line: nested deeper than {MAX_DEPTH}"]
     if kind == "run":
         return _check_run(line)
     out: list[str] = []
@@ -363,7 +369,7 @@ def check_attached(line: Line, data: bytes) -> list[str]:
     if kind == "experiment" and line.get("event") != "define":
         return []
     try:
-        doc = finite.loads(data.decode("utf-8"))
+        doc = loads(data.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
         return [f"document: not JSON: {exc}"]
     if kind == "run":
@@ -409,11 +415,14 @@ class Snapshot:
 
 def split(data: bytes) -> tuple[list[tuple[int, str]], bytes]:
     """The numbered lines of a file's bytes, and the torn rest after its last newline, empty when there is none.
-    Text after the last newline that is whole JSON is a line, not a torn rest."""
+    Text after the last newline that is whole JSON is a line, not a torn rest. So is text nested too deep to tell: it is
+    a line that is refused, and nothing a repair may cut."""
     parts, rest = data.split(b"\n"), b""
     if parts[-1].strip():
         try:
             finite.loads(parts[-1].decode("utf-8"))
+        except RecursionError:
+            pass
         except (ValueError, UnicodeDecodeError):
             rest = parts.pop()
     out = []
@@ -458,7 +467,7 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
         for n, text in numbered:
             place = f"{name}:{n}"
             try:
-                line = finite.loads(text)
+                line = loads(text)
             except ValueError as exc:
                 refuse(place, f"not a JSON line: {exc}")
                 continue
@@ -772,7 +781,7 @@ def _read_experiments(out: Linked, attached: Attached, refuse: Any) -> None:
         if data is None:
             continue
         try:
-            doc = finite.loads(data.decode("utf-8"))
+            doc = loads(data.decode("utf-8"))
             found = experiments.read(doc, out.of(ident))
         except (ValueError, UnicodeDecodeError) as exc:
             refuse(line, f"document: {exc}")
@@ -882,7 +891,7 @@ def _own_readings(row: Line, out: Linked, attached: Attached | None) -> dict[str
 def _document(row: Line, attached: Attached | None) -> Any:
     data = [attached(sha) for sha in named_files(row)] if attached is not None else []
     try:
-        return finite.loads(data[0].decode("utf-8")) if data and data[0] is not None else None
+        return loads(data[0].decode("utf-8")) if data and data[0] is not None else None
     except (ValueError, UnicodeDecodeError):
         return None
 

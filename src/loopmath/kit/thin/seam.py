@@ -12,10 +12,11 @@ import contextlib
 import io
 import json
 import re
+import shutil
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 # What a command may exit with: the codes of `loopmath/output.py`. 1 is also what `record add` gives when a line
 # was refused, and 2 what a wrong command line gives.
@@ -60,6 +61,8 @@ class Seam:
     steps: list[Step] = field(default_factory=list)
     unbuilt: set[str] = field(default_factory=set)  # the commands the kit asked for that are not there yet
     _written: int = 0
+    _colds: int = 0
+    _can_forget: bool | None = None
 
     def cmd(self, *argv: str, as_json: bool = True, keep: bool = True) -> Step:
         """Run one public command in process and return what it printed. `keep=False` is for a question the
@@ -120,25 +123,123 @@ class Seam:
                       DEFAULT_PRICES.read_text(encoding="utf-8"))
         self.app.prices = self.file("prices.toml", text)
 
-    def forget_store(self) -> None:
-        """Throw the store away, so that the next command builds it again from the log. The door for it is the
-        command `self rebuild`. A store in memory has no such command; the kit drops what the process keeps
-        for it."""
+    def restart(self) -> None:
+        """A new process: a new application on the same root folder and the same log. Nothing that the old one
+        held in its hands is there any more; what it wrote is."""
+        from loopmath.app import App
+
+        old = self.app
+        self.app = App(dict(old.use), old.home, tuple(old.logs), old.prices, _own=old._own)
+        if hasattr(old, "forget_store"):  # a door a test put on the application
+            self.app.forget_store = old.forget_store
+
+    def can_forget(self) -> bool:
+        """Whether the store can be thrown away in place: by `self rebuild`, or because it is the fake one."""
+        from loopmath.contracts.fakes import FakeStore
+
+        if self._can_forget is None:
+            self._can_forget = hasattr(self.app, "forget_store") or isinstance(self.app.store, FakeStore) or \
+                not self.cmd("self", "rebuild", "--help", as_json=False, keep=False).unbuilt
+        return self._can_forget
+
+    def forget_store(self) -> bool:
+        """Throw the store away where it is, so that the next command builds it again from the log, and start
+        again as a new process. The door for it is the command `self rebuild`. The fake store is dropped from
+        the place where the fake keeps it. Says whether it could."""
+        from loopmath.contracts.fakes import FakeStore
+
         forget = getattr(self.app, "forget_store", None)
         if forget is not None:
             forget()
-            return
-        rebuild = self.cmd("self", "rebuild", keep=False)
-        if not rebuild.unbuilt:
-            if rebuild.code != 0:
-                raise AssertionError(f"`self rebuild` exited {rebuild.code}: {rebuild.said}")
-            return
-        kept = getattr(type(self.app.store), "_kept", None)
-        made = getattr(self.app, "_made", None)
-        if not isinstance(kept, dict) or not isinstance(made, dict):
-            raise Unwired("the application has no store the kit can throw away")
-        kept.pop(str(getattr(self.app, "home", None)), None)
-        made.pop("store", None)
+            return True
+        rebuild, fake = self.cmd("self", "rebuild", keep=False), isinstance(self.app.store, FakeStore)
+        if not rebuild.unbuilt and rebuild.code != 0:
+            raise AssertionError(f"`self rebuild` exited {rebuild.code}: {rebuild.said}")
+        if fake:  # also when the command is there: it is the door of the real store, and may not reach the fake
+            FakeStore._kept.pop(str(self.app.home), None)
+        elif rebuild.unbuilt:
+            return False
+        self.restart()
+        return True
+
+    def poison(self, what: str, experiment: str) -> bool:
+        """Change the cached answer of `next` or `describe` on the state of now, through the store's own door.
+        The fake store loses it when it is thrown away. The real one keeps its answers beside what it folds
+        (plans/02-thin-path.md section 3, rule 6), so it must see that this one no longer fits its id, and not
+        serve it. Says whether there was an answer to change."""
+        from loopmath.contracts import pipeline
+
+        try:
+            pipeline.refresh(self.app)
+            key = pipeline.key_of(self.app, what, experiment)
+            held = self.app.store.cached(key)
+            if held is None:
+                return False
+            self.app.store.cache(key, {**held, "numbers": {**(held.get("numbers") or {}), "kit_changed_this": True}})
+        except Exception:  # a store may refuse an answer that was changed; then there is nothing to lose
+            return False
+        return True
+
+    def uncached(self, what: str, experiment: str) -> Any:
+        """The answer of `next` or of `describe`, worked out now from what the store holds, with the answers it
+        kept passed by. As plain JSON, so it can be held against what a command printed."""
+        from loopmath.contracts import pipeline
+
+        seen = pipeline.look(self.app, experiment)
+        made = self.app.policy.next if what == "next" else self.app.describer.describe
+        return json.loads(json.dumps(made(seen.experiment, seen.engine, seen.state)))
+
+    def cold(self) -> "Seam":
+        """A new application that has a copy of the log and nothing else: no root folder, no store, and nothing
+        that this one kept. What it answers comes from the log alone."""
+        from loopmath.app import App
+
+        self._colds += 1
+        scratch = self.scratch / "cold" / f"{self._colds:04d}"
+        held, on_disk = self._files()
+        if not on_disk:
+            fresh = App(dict(self.app.use), None, (), self.app.prices, _own=self.app._own)
+            fresh.log.files.update(held)
+            fresh.log.docs.update(getattr(self.app.log, "docs", {}))
+            return Seam(fresh, scratch, self.main)
+        folder = scratch / "log"
+        folder.mkdir(parents=True)
+        for path in held.glob("*.jsonl"):
+            shutil.copy2(path, folder / path.name)
+        if (held / "docs").is_dir():
+            shutil.copytree(held / "docs", folder / "docs")
+        return Seam(App(dict(self.app.use), None, (folder,), self.app.prices, _own=self.app._own), scratch, self.main)
+
+    def drop(self) -> None:
+        """Remove the scratch folder of a cold copy, which nothing needs once it has answered."""
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def evidence(self, experiment: str) -> Any:
+        """Everything the application knows about one experiment now, by the one path `next` and `describe` take:
+        the experiment, the state, the design, the scores and the engine (`contracts.pipeline.look`)."""
+        from loopmath.contracts import pipeline
+
+        return pipeline.look(self.app, experiment)
+
+    def belief_with(self, experiment: str, run: str, name: str) -> str | None:
+        """What one run does to the belief about a candidate: "moves" it, leaves it the "same", or is "left out" of
+        the rows the belief is handed. It is the application's own engine on the rows of now, with that run and
+        without it. The scores are the same in both, so a scorer that fits all readings together cannot hide an
+        engine that passes the run by. None when no run of the candidate has a quality, so nothing can be said."""
+        from loopmath.contracts import goals, pipeline
+        from loopmath.contracts.state import run_rows
+
+        table = pipeline.refresh(self.app)
+        seen = pipeline.look_at(self.app, self.app.store.experiment(experiment), table)
+        key = goals.key_of(seen.engine, name)
+        rows = run_rows(seen.state, seen.scores, seen.design, seen.experiment)
+        if run not in {row.run for row in rows}:
+            return "left out" if any(row.key == key for row in rows) else None
+        other = self.app.engine(seen.experiment, seen.design, self.app.prior_source.statements(seen.experiment), table)
+        other.add([row for row in rows if row.run != run])
+        (mean, spread), (mean_other, spread_other) = (e.normal([key]) for e in (seen.engine, other))
+        same = float(mean[0]) == float(mean_other[0]) and float(spread[0][0]) == float(spread_other[0][0])
+        return "same" if same else "moves"
 
     def lines(self, kind: str) -> list[str]:
         """The lines of one kind in the log, each as canonical text, in the log's order. For the kit's own
@@ -150,10 +251,12 @@ class Seam:
 
     def _files(self) -> tuple[Any, bool]:
         log = self.app.log
-        if getattr(log, "folder", None) is not None:
-            return Path(log.folder), True
         if isinstance(getattr(log, "files", None), dict):
             return log.files, False
+        folders = self.app.folders()
+        if folders:
+            Path(folders[0]).mkdir(parents=True, exist_ok=True)
+            return Path(folders[0]), True
         raise Unwired("the log has no files that another writer could add to")
 
     def has_files(self) -> bool:
@@ -182,6 +285,23 @@ class Seam:
     def file_names(self) -> list[str]:
         held, on_disk = self._files()
         return sorted(p.name for p in held.glob("*.jsonl")) if on_disk else sorted(held)
+
+    def own_file(self) -> str:
+        """The name of the file that loopmath itself appends to on this machine."""
+        return f"{self.app.log.writer}.jsonl"
+
+    def files_text(self) -> dict[str, str]:
+        """Every file of the log as it is written down, by name."""
+        return {name: self.read_file(name) for name in self.file_names()}
+
+    def written(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Every whole JSON line that is written down in the log's files, with the name of its file. This is
+        what is there, before the log reads it: a line that is there twice comes twice."""
+        for name, text in self.files_text().items():
+            for line in text.splitlines():
+                found = _parse(line)
+                if isinstance(found, dict):
+                    yield name, found
 
 
 class Unwired(Exception):
@@ -249,6 +369,46 @@ def shape_problems(answer: Any, of: str = "next") -> list[str]:
     if not isinstance(answer, dict):
         return [f"`{of} --json` did not print one JSON object"]
     return (answers.next_problems if of == "next" else answers.describe_problems)(answer)
+
+
+SHARED = ("price_usd", "rests_on", "spent", "budget", "fit")  # what `contracts.answers.next_answer` fills in
+
+
+def shared_problems(seen: Any, answer: dict[str, Any]) -> list[str]:
+    """What an answer of `next` says that the shared rules, on the same evidence, do not say. A policy asks
+    `contracts.goals.verdict` for the verdict and builds its answer with `contracts.answers.next_answer`
+    (plans/02-thin-path.md section 5.1); the kit asks both again and compares. `seen` is `Seam.evidence`.
+
+    Stage 3: the line then depends on which look this is. Pass the looks here as the policy works them out."""
+    from loopmath.contracts import answers, goals
+
+    out = []
+    again = answers.next_answer(seen.experiment, seen.engine, seen.state, action=answer["action"],
+                                runs=answer["runs"], wait=answer["wait"], stop=answer["stop"],
+                                numbers=answer["numbers"])
+    for member in SHARED:
+        if again[member] != answer[member]:
+            out.append(f"`{member}` is {json.dumps(answer[member], sort_keys=True)[:160]}; the shared rules give "
+                       f"{json.dumps(again[member], sort_keys=True)[:160]}")
+    stop = answer["stop"]
+    if answer["action"] != "stop" or stop is None or decision_shown(answer):
+        return out
+    found = goals.verdict(seen.engine, seen.experiment, seen.state)
+    said = f"`next` says {stop['verdict']} {stop['candidate']}"
+    if found is None:  # the experiment could go on; a policy may end it, and then nothing is decided
+        if stop["verdict"] != "undecided":
+            out.append(f"{said}; on the same evidence the shared verdict gives none yet")
+        return out
+    if (found.verdict, found.candidate) != (stop["verdict"], stop["candidate"]):
+        out.append(f"{said}; on the same evidence the shared verdict is {found.verdict} {found.candidate}")
+        return out
+    theirs = {"sure": found.sure, "line": found.line, "claim": found.claim, "checked": list(found.checked),
+              "not_checked": list(found.not_checked)}
+    if found.verdict in DECIDED:  # the grounds of `undecided` start with the policy's own reason for ending
+        theirs["grounds"] = found.grounds
+    out += [f"{said} with `{member}` {stop[member]!r}; the shared verdict has {value!r}"
+            for member, value in theirs.items() if stop[member] != value]
+    return out
 
 
 def spent_on_runs(answer: dict[str, Any] | None) -> tuple[float | None, int]:

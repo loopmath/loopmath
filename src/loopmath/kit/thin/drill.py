@@ -14,12 +14,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .guard import watch
-from .matrix import Scenario, full, quick
+from .matrix import AXES, Scenario, full, quick
 from .run import MakeApp, Played, Report, run_tier
 from .seam import build
 
 TIERS = ("quick", "full")
 FULL_SEEDS = (1, 2, 3)
+SWEEP_SEEDS = tuple(range(1, 11))  # the base scenario with each truth on these seeds, for the rates
+
+
+def sweep() -> list[Scenario]:
+    """The base scenario under each planted truth, on ten seeds. Three seeds of a truth say little of a rate:
+    a policy that never adopts a small gain, or adopts a null half the time, passes them by luck."""
+    return [Scenario(truth=truth, seed=seed) for truth in AXES["truth"] for seed in SWEEP_SEEDS]
 
 
 def scenarios(tier: str, only: str | None = None) -> list[Scenario]:
@@ -27,6 +34,8 @@ def scenarios(tier: str, only: str | None = None) -> list[Scenario]:
     if tier not in TIERS:
         raise ValueError(f"tier: {tier!r} is not one of {', '.join(TIERS)}")
     found = quick() if tier == "quick" else full(FULL_SEEDS)
+    if tier == "full":
+        found += [s for s in sweep() if s not in found]
     return [s for s in found if only is None or only in s.name]
 
 
@@ -43,7 +52,8 @@ def drill(tier: str = "quick", *, use: dict[str, Any] | None = None, only: str |
         return build(dict(use or {}), scratch)
 
     try:
-        report = run_tier(scenarios(tier, only), make_app, root, kills=kills, deep=deep, runner=runner, said=said)
+        report = run_tier(scenarios(tier, only), make_app, root, kills=kills, deep=deep, runner=runner, said=said,
+                          compare=tier == "full" and only is None)
         if runner is None:  # a story's runs are made by its own truth, in process
             report.stories = stories(make_app, root, only)
         return report

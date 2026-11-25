@@ -275,10 +275,17 @@ def _in_force(decisions: Sequence[Line]) -> Line | None:
     return max(live, key=lambda d: order(d["at"], d["id"])) if live else None
 
 
+def not_asked_warning(state: LoopState, experiment: Experiment, used: int) -> dict[str, Any]:
+    """The warning about the runs nobody asked for: how many the log holds, and how many of them the belief uses. A
+    failed or replaced one, one on a task that is not listed and one with no quality are held and not used."""
+    return warnings.make("run_not_asked", count=state.count(NOT_ASKED), used=used, experiment=experiment.id)
+
+
 def _warnings(state: LoopState, experiment: Experiment) -> list[dict[str, Any]]:
     out = list(experiment.problems)
     if state.count(NOT_ASKED):
-        out.append(warnings.make("run_not_asked", count=state.count(NOT_ASKED), experiment=experiment.id))
+        scored = sum(c.used and NOT_ASKED in c.counts and r in state.scored for r, c in state.counted.items())
+        out.append(not_asked_warning(state, experiment, scored))
     for ident, counted in sorted(state.counted.items()):
         run = state.runs[ident]
         if UNDECLARED in counted.counts:
