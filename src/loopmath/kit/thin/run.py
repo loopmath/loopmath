@@ -22,7 +22,9 @@ from .runner import RunnerFailed, command
 from .seam import WON, Seam, Step, Unwired, decision_shown, owed
 
 MakeApp = Callable[[Path], Any]  # builds an application whose home and log are under the folder it is given
-KILLS = {"kill_restart": 3}  # how many kill points a scenario is played with; one for every other scenario
+# How many kill points a scenario is played with; one for every other scenario. A failed run and a kill in one batch
+# is where a retry and the runs that were handed out before it meet, so those scenarios get three too.
+KILLS = {"kill_restart": 3, "failed_run": 3}
 
 
 @dataclass
