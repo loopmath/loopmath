@@ -84,7 +84,8 @@ class PartsDesigner:
         # The base is compared with the others even when it states no part: its value of each is another one then.
         described = [k for k in pools if parts[k] or (base is not None and k == keys[base.name])]
         values = _values([parts[k] for k in described], None if base is None else parts[keys[base.name]])
-        known = [p for p in dict.fromkeys(p for k in described for p in parts[k]) if p in _known(experiment)]
+        sure = _known(experiment)
+        known = [p for p in dict.fromkeys(p for k in described for p in parts[k]) if p in sure]
         terms, merged, overlap = _guard(values, known)
         crossed, same = _crossed(terms)
         columns = [(t.name, t.mask) for t in terms] + crossed
@@ -260,4 +261,4 @@ def _plain(text: str) -> bool:
 
 
 def _and(names: Sequence[str]) -> str:
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    return f"{', '.join(names[:-1])} and {names[-1]}"
