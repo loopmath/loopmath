@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from loopmath.flows import edits
-from loopmath.flows.folder import load
 from loopmath.flows.records import ARM_ID, Edit, Flow, Plan, hypothesis_edits
 from loopmath.ocp.canonical import config_id
 from loopmath.ocp.conformance import catalog_resolver
@@ -30,7 +29,7 @@ RULES = "dev.loopmath.gate_rules"
 
 
 def _example() -> Flow:
-    return load(EXAMPLE).flow
+    return Flow.from_document(json.loads((EXAMPLE / "flow.ocp.json").read_text(encoding="utf-8")))
 
 
 def _flow(change) -> Flow:

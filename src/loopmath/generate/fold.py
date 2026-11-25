@@ -61,27 +61,23 @@ def seed_option(experiment: Experiment, options: Mapping[str, Any]) -> int:
     return seed
 
 
-def most_edits() -> int:
-    """The most edits of a design in which no edit leans on another."""
+def _carried() -> Any:
+    """Today's fold over design."""
     from ..screen import design
 
-    return design.SIZES[-1] - 1
+    return design
 
 
 def _pairs(edits: int) -> int:
     """The pairs of the smallest design in which no edit leans on another."""
-    from ..screen import design
-
-    return next(size for size in design.SIZES if size >= edits + 1)
+    return next(size for size in _carried().SIZES if size >= edits + 1)
 
 
 def _design(experiment: Experiment, report: Mapping[str, Any], edits: list[Edit], pairs: int, seed: int) -> New:
     """The candidates of a design that are new."""
-    from ..screen import design
-
     new = New(experiment, report, 2 * pairs)
-    for row in design.fold_over(len(edits), pairs, seed):
-        for on in design.arms(row, edits):
+    for row in _carried().fold_over(len(edits), pairs, seed):
+        for on in _carried().arms(row, edits):
             new.add({e.part: e.value for e in on}, "+".join(e.label for e in on))
     return new
 
@@ -92,6 +88,7 @@ def _switches(found: list[Edit], experiment: Experiment, options: Mapping[str, A
     base's, the first that is listed. Of two allowed edits of a flow that do not go together, the first stays."""
     base = experiment.candidate(experiment.base).parts
     flow = flow_of(options["flow"]) if options.get("flow") is not None else None
+    most = _carried().SIZES[-1] - 1  # in the largest design in which no edit leans on another
     out: list[Edit] = []
     said: list[dict[str, Any]] = []
     for edit in found:
@@ -104,8 +101,8 @@ def _switches(found: list[Edit], experiment: Experiment, options: Mapping[str, A
             why = f"{same.label} is in it, and changes the same part"
         elif other is not None:
             why = f"{other.label} is in it, and the two do not go together"
-        elif len(out) == most_edits():
-            why = f"a screen takes at most {most_edits()} edits"
+        elif len(out) == most:
+            why = f"a screen takes at most {most} edits"
         else:
             out.append(edit)
             continue

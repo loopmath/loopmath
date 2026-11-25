@@ -5,7 +5,7 @@ a command of its name under `generate`.
 |---|---|
 | `grid` | `Grid`: every mix of the listed values of parts |
 | `edits` | `Edits`: the base with one edit, for each edit of a list. The generator of an application |
-| `screen` | `Screen`: a fold over design, where each candidate has about half of the edits on |
+| `fold` | `Screen`: a fold over design, where each candidate has about half of the edits on |
 | `common` | what they share: the options, which candidates are new, and their names |
 
 Each gives a `Proposal` from `proposal`: the candidates, and the warnings that say what was left out and why. `propose`
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from .common import Proposal
 from .edits import Edits
+from .fold import Screen
 from .grid import Grid
-from .screen import Screen
 
 __all__ = ["Edits", "Grid", "Proposal", "Screen"]
