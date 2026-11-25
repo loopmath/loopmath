@@ -8,16 +8,22 @@ import numpy as np
 import pytest
 
 from loopmath.contracts import builders
-from loopmath.contracts.interfaces import NotBuilt
-from loopmath.contracts.testing import EngineThinContract, a_truth
-from loopmath.engines.frontier import FrontierEngine, _prior
+from loopmath.contracts.testing import EngineFullContract, EngineThinContract, a_truth
+from loopmath.engines import parts
+from loopmath.engines.frontier import FrontierEngine, FullFrontierEngine
 from loopmath.frontier.belief import RUN_VARIANCE, AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
+from loopmath.frontier.model import N_EFFORT
 
 
-class TestFrontierEngine(EngineThinContract):
+class TestFrontierEngine(EngineFullContract):
     def make(self, experiment, design, statements=(), prices=None):
         return FrontierEngine(experiment, design, statements, prices)
+
+
+class TestFullFrontierEngine(EngineFullContract):
+    def make(self, experiment, design, statements=(), prices=None):
+        return FullFrontierEngine(experiment, design, statements, prices)
 
 
 def filled(truth=None, change=None, seed=0, **plan):
@@ -265,25 +271,14 @@ def test_an_arm_that_is_not_listed_is_fitted_and_prices_nothing():
     assert engine.c(["stray"])[0] > 5 and engine.plan_price(["new"])[0] == engine.plan_price(["old"])[0]
 
 
-# What is not there yet.
-
-
-def test_the_full_part_is_not_built():
-    engine, experiment, _ = filled()
-    for call in (lambda: engine.c_by_task(["old"], ["t1"]), lambda: engine.lookahead("old", ["t1"]),
-                 lambda: engine.lookahead_pairs([("old", "t1")]),
-                 lambda: engine.lookahead_block([("old", "t1")], ["old", "new"]), engine.effects):
-        with pytest.raises(NotBuilt):
-            call()
-    assert engine.misfit("old") == "not checked" and engine.fit_kind == "quick"
+# What is not used.
 
 
 def test_what_is_given_and_not_used_is_said():
     experiment, design, _ = EngineThinContract().setup_one()
     assert FrontierEngine(experiment, replace(design, parts={})).notes() == []
-    stated = [{"about": "quality", "candidate": "new", "value": 0.7, "sd": 0.1}]
-    said = FrontierEngine(experiment, design, stated).notes()
-    assert len(said) == 2 and "priors were not used" in said[0] and "parts of the candidates" in said[1]
+    said = FrontierEngine(experiment, design).notes()
+    assert said == ["the parts prompt of the candidates were not used: the design has no columns for them"]
 
 
 # The frontier command, which shares the model.
@@ -291,7 +286,9 @@ def test_what_is_given_and_not_used_is_said():
 
 def posterior(weight=1.0, before=None):
     """A posterior of pass or fail runs after its refit. `before`: what an earlier version saved, from that run on."""
-    post = AdaptiveBelief(_prior(6), np.full((6, 12), 1 / 12), InertCost(6), list("abcdef")).post
+    prior = parts.prior(parts.Terms([f"candidate {i:03d}" for i in range(6)], [False] * 6, np.full(6, N_EFFORT - 1),
+                                    np.zeros((6, 0)), []))
+    post = AdaptiveBelief(prior, np.full((6, 12), 1 / 12), InertCost(6), list("abcdef")).post
     rng = np.random.default_rng(24)  # at equal slopes the tau of these runs is another
     chance = 1 / (1 + np.exp(-rng.uniform(0.2, 3, 12) * (rng.normal(size=(6, 1)) - rng.normal(size=12))))
     for i in range(216):

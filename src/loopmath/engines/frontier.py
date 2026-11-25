@@ -1,8 +1,9 @@
 """The engine for experiments: today's frontier model behind the `Engine` interface (D17).
 
 The quality of a key on a task is expit(a_t (ability of the key - difficulty of the task)), as `frontier.belief` fits
-it. The candidates here have only a name, so in the tuned prior each is one setting of an unknown model of its own.
-Dollars are log normal, as `frontier.cost` fits them, around the typical dollars of the experiment.
+it. `parts` says what the candidates' parts are to its prior. Dollars are log normal, as `frontier.cost` fits them, around
+what the model of a key costs by the price table, or around the typical dollars of the experiment. A run that was free
+says nothing of that: the share of a key's runs that cost something is kept beside it, and their product is its cost.
 
 A run of pass or fail counts as today, and as 0.25 / (0.25 + sd^2) of a run where its score has an sd. A score from 0 to
 1 counts as 0.25 / (v + sd^2) runs, where v is the spread of a run around its mean. Scores show their own spread, so v
@@ -17,48 +18,28 @@ which runs there are, and not on the order they came in.
 from __future__ import annotations
 
 import math
-from functools import cache
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from .. import frontier
+from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
-from ..contracts.interfaces import Design, NotBuilt
+from ..contracts.interfaces import Design
 from ..contracts.state import RunRow
-from ..contracts.values import same_json
+from ..contracts.values import is_number, same_json
 from ..frontier.belief import RUN_VARIANCE, SD_SQUARED, SPREAD_START, AdaptiveBelief, run_weight
-from ..frontier.cost import FrontierCost
-from ..frontier.model import N_EFFORT, ModelConfig, build_prior, family
+from ..frontier.misfit import Monitor
+from . import parts
 
 ROUNDS = 10  # at most that many fits to learn the spread of a run ...
 CLOSE = 0.01  # ... and no more once it moves by less than that share
-
-
-@cache
-def _prior(size: int) -> dict[str, Any]:
-    """The tuned prior of some candidates with a name only: each is one setting of an unknown model of its own."""
-    import pandas as pd
-
-    tb = pd.read_csv(Path(frontier.__file__).with_name("tb_prior.csv"), dtype={"bench": str},
-                     float_precision="round_trip")
-    models = [f"candidate {i:03d}" for i in range(size)]  # no name of the user: it might be a model the prior knows
-    pool = SimpleNamespace(S=size, model=models, fam=[family(m) for m in models], effort=np.full(size, N_EFFORT - 1))
-    return build_prior(pool, tb, ModelConfig(effort_prior="learned"))
-
-
-def _cost_head(size: int, anchor: float) -> FrontierCost:
-    """Today's cost head for settings that each have a model of their own with no measured cost, at one effort. `anchor`
-    is what a run is expected to cost before its own dollars are read."""
-    own, shared, steps = np.eye(size), np.ones((size, size)), N_EFFORT - 1
-    return FrontierCost(np.full(size, anchor), components={
-        "level": shared * 0.25, "transfer": own * 1.2 ** 2, "setting": own * 0.09, "steps": shared * steps * 0.04})
+STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
+RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
 
 
 class FrontierEngine:
-    """The belief of one experiment. The class is the factory."""
+    """The belief of one experiment. The class is the factory. `prices` is the price table; with None there is no price
+    by a model. Everything made from it is made again for every engine, so nothing outlives the table."""
 
     name = "frontier"
     fit_kind = "quick"
@@ -71,8 +52,19 @@ class FrontierEngine:
         self._at = {k: i for i, k in enumerate(self.keys)}
         self._column = {t: i for i, t in enumerate(self.tasks)}
         self._rows: dict[str, RunRow] = {}
-        self._statements = list(statements)
+        self._terms = parts.read(design, experiment, self.keys)
+        self._prior = parts.prior(self._terms)
+        self._by_model, self._measured = parts.model_prices(self._terms, prices)
+        self._stated: list[tuple[int, int | None, float, float]] = []  # quality: key, against, value, sd
+        self._stated_usd: dict[int, tuple[float, float]] = {}  # cost: the mean and the variance of its log
+        self._notes: list[str] = []
+        for statement in statements:
+            why = self._take(statement)
+            if why is not None:
+                about = statement.get("candidate") if statement.get("part") is None else statement["part"]
+                self._notes.append(f"a stated prior on {about} was not used: {why}")
         self._fitted: AdaptiveBelief | None = None
+        self._watched: Monitor | None = None
 
     def add(self, rows: Sequence[RunRow]) -> None:
         """Take more runs."""
@@ -87,7 +79,39 @@ class FrontierEngine:
                 raise ValueError(f"run {row.run!r}: {row.usd!r} is no amount of dollars")
         for row in rows:
             self._rows.setdefault(row.run, row)
-        self._fitted = None
+        self._fitted = self._watched = None
+
+    def _take(self, statement: Mapping[str, Any]) -> str | None:
+        """Take a stated prior on a candidate. Why not, when it cannot be taken. A quality is on 0 to 1, as one more look
+        at the candidate's mean quality, or at how far it is above another's. A cost is the mean dollars of a run and how
+        far that may be off. No statement is a run."""
+        name, versus = statement.get("candidate"), statement.get("versus")
+        value, sd = float(statement["value"]), float(statement["sd"])
+        if statement.get("part") is not None:
+            return "this engine takes priors on candidates"
+        unknown = [n for n in (name, versus) if n not in self.design.keys and not (n is None and n is versus)]
+        if unknown:
+            return f"{unknown[0]!r} is no candidate here"
+        s = self._at[self.design.key_of(name)]
+        r = None if versus is None else self._at[self.design.key_of(versus)]
+        if r == s:
+            return f"{versus!r} has the same parts"
+        if statement["about"] == "quality":
+            if not (0.0 if r is None else -1.0) <= value <= 1.0:
+                return f"a quality of {value:g} cannot be"
+            self._stated.append((s, r, value, max(sd, STATED_SD)))
+            return None
+        if r is not None:
+            return "this engine takes priors on the cost of one candidate"
+        if value <= 0:
+            return "a cost has to be above 0 dollars"
+        variance = math.log1p(min(sd / value, 1e6) ** 2)
+        mean, before = math.log(value) - variance / 2, self._stated_usd.get(s)
+        if before is not None:  # two statements on one key are taken together
+            both = 1 / (1 / variance + 1 / before[1])
+            mean, variance = both * (mean / variance + before[0] / before[1]), both
+        self._stated_usd[s] = mean, variance
+        return None
 
     # The fit.
 
@@ -104,27 +128,52 @@ class FrontierEngine:
         of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
-        for _ in range(ROUNDS):
+        for _ in range(self._rounds):
             spread = toss * RUN_VARIANCE + (1 - toss) * learned
             belief = self._fed(rows, spread)
             if np.all(toss == 1):
                 break
             learned, before = belief.run_spreads(s, t, y, sd, spread), learned
-            if np.all(np.abs(learned / before - 1) < CLOSE):
+            if np.all(np.abs(learned / before - 1) < self._close):
                 break
         return belief
 
+    _rounds, _close = ROUNDS, CLOSE
+
     def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
-        paid = [r.usd for r in rows if r.usd]
-        anchor = math.exp(math.fsum(map(math.log, paid)) / len(paid)) if paid else 1.0  # 1.0 is never read: no evidence
-        size = len(self.keys)
-        belief = AdaptiveBelief(_prior(size), self._weights(None), _cost_head(size, anchor), self.keys)
+        belief = AdaptiveBelief(self._prior, self._weights(None), self._cost_head(rows), self._terms.models,
+                                stated=self._stated)
+        worth = np.zeros((2, len(self.keys)))
         for r in rows:
             s = self._at[r.key]
             weight = float(run_weight(r.quality_sd, spread[s]))  # of one number: an array's square can be a bit off
             belief.add(s, self._column[r.task], r.quality, r.usd or None, weight=weight)
+            worth[:, s] += weight, 1.0
         belief.refit()
+        # The next run of a key is worth what its runs are on average, or with none what all runs are.
+        usual = worth[0].sum() / worth[1].sum() if rows else 1.0
+        belief.worth = np.divide(worth[0], worth[1], out=np.full(len(self.keys), usual), where=worth[1] > 0)
         return belief
+
+    def _cost_head(self, rows: list[RunRow]) -> Any:
+        """The cost head before any run is read. A key is expected to cost what is stated, what its model costs, or what a
+        run of the keys with neither typically does: that is read off their runs, or off all where they have none."""
+        known = self._priced_ahead()
+        for some in ([r for r in rows if r.usd and math.isnan(known[self._at[r.key]])], [r for r in rows if r.usd]):
+            if some:
+                typical = math.exp(math.fsum(math.log(r.usd) for r in some) / len(some))
+                break
+        else:
+            typical = 1.0  # never read: no key without a price of its own has cost evidence
+        return parts.cost_head(self._terms, np.where(known > 0, known, typical), self._measured,
+                               {s: variance for s, (_, variance) in self._stated_usd.items()})
+
+    def _priced_ahead(self) -> np.ndarray:
+        """What a run of each key is expected to cost before any run: as stated, or by its model. NaN with neither."""
+        out = self._by_model.copy()
+        for s, (mean, variance) in self._stated_usd.items():
+            out[s] = math.exp(mean + variance / 2)
+        return out
 
     def _weights(self, tasks: Sequence[str] | None) -> np.ndarray:
         """The weights of some tasks, scaled to sum to 1, for every key: (S, T)."""
@@ -184,15 +233,19 @@ class FrontierEngine:
         return (lo * share)[at], (hi * share)[at]
 
     def plan_price(self, keys: Sequence[str]) -> list[float | None]:
-        """What a run of each key is planned to cost."""
+        """What a run of each key is planned to cost: its own cost with cost evidence, else its hint, else what is stated
+        or its model costs by the price table, else the mean of those that are known."""
         known: dict[str, float] = {}
-        for key, mean in zip(self.keys, self.c(self.keys)):
+        ahead, expected = self._priced_ahead(), self._belief().c()
+        for i, (key, mean) in enumerate(zip(self.keys, self.c(self.keys))):
             hints = [self.design.cost_hints[n] for n in (key, *self.design.names_of(key))
                      if n in self.design.cost_hints]
             if not math.isnan(mean):
                 known[key] = float(mean)
             elif hints:
                 known[key] = float(hints[0])
+            elif not math.isnan(ahead[i]):  # as the dollars of the others have moved it
+                known[key] = float(expected[i]) if ahead[i] > 0 else 0.0
         listed = [known[k] for k in self.keys if k in known and k in self.design.listed]
         other = math.fsum(listed) / len(listed) if listed else None
         return [known.get(k, other) for k in keys]
@@ -214,36 +267,116 @@ class FrontierEngine:
                 "prior_only": not any(r.key == key for r in self._rows.values())}
 
     def misfit(self, key: str) -> str | None:
-        """The misfit test is not fed yet."""
-        return "not checked"
+        """What of a key's runs does not fit. The test (`frontier.misfit`) reads the runs whose task was drawn at random
+        before anything was known of their outcome, against what was predicted of them then. A key with no such run is
+        not checked."""
+        if not any(self._probe(r) and r.key == key for r in self._rows.values()):
+            return "not checked"
+        monitor, s, size = self._monitor(), self._at[key], len(self.keys)
+        out = []
+        if monitor.on[s]:
+            out.append(f"its runs score {'higher' if monitor.sum[s] > 0 else 'lower'} than was predicted of them")
+        if monitor.on[size + s]:
+            out.append("on some tasks it keeps scoring higher than was predicted, and on others lower")
+        if monitor.on[2 * size]:
+            out.append("over all candidates, some tasks keep scoring higher than was predicted, and others lower")
+        return "; ".join(out) or None
+
+    @staticmethod
+    def _probe(row: RunRow) -> bool:
+        """Whether a run was drawn at random, and what was predicted of it is known."""
+        chosen = row.chosen or {}
+        return chosen.get("by") == "draw" and is_number(chosen.get("p")) and 0 < chosen["p"] <= 1 and \
+            is_number(chosen.get("predicted")) and 0 <= chosen["predicted"] <= 1
+
+    def _monitor(self) -> Monitor:
+        """The misfit test with every such run. The runs of one block were predicted together, so a block is an epoch.
+        The blocks come in the order of their repeats."""
+        if self._watched is None:
+            blocks: dict[tuple[int, str], list[RunRow]] = {}
+            for _, row in sorted(self._rows.items()):
+                if self._probe(row):
+                    task, _, repeat = (row.block or "").rpartition("#")
+                    place = (int(repeat), task) if repeat.isdecimal() else (len(self._rows), row.run)
+                    blocks.setdefault(place, []).append(row)
+            self._watched = Monitor(self._terms.models, len(self.tasks))
+            for _, some in sorted(blocks.items()):
+                for r in some:
+                    self._watched.probe(self._at[r.key], self._column[r.task], r.quality, r.chosen["predicted"])
+                self._watched.tick()
+        return self._watched
 
     def notes(self) -> list[str]:
-        """What was given and is not used yet."""
-        out = []
-        if self._statements:
-            out.append(f"{len(self._statements)} stated priors were not used: this engine does not take them yet")
-        if any(self.design.parts.get(k) for k in self.design.listed):
-            out.append("the parts of the candidates were not used: this engine knows a candidate by its name only")
+        """What was given and is not used."""
+        out = list(self._notes)
+        if self._terms.unused:
+            out.append(f"the parts {', '.join(self._terms.unused)} of the candidates were not used: the design has no "
+                       "columns for them")
         return out
 
-    # The full part comes in stage 3.
+    # The full part.
 
     def c_by_task(self, keys: Sequence[str], tasks: Sequence[str]) -> np.ndarray:
-        """The mean cost of a run of each key on each task."""
-        raise NotBuilt("the frontier engine has no cost by task yet")
+        """The mean cost of a run of each key on each task. A task has no cost of its own in this model."""
+        return np.repeat(self.c(keys)[:, None], len(tasks), axis=1)
 
     def lookahead(self, key: str, tasks: Sequence[str]) -> tuple[np.ndarray, np.ndarray]:
         """One more run of a key on each of some tasks, all together."""
-        raise NotBuilt("the frontier engine has no lookahead yet")
+        return self._belief().lookahead(self._at[key], [self._column[t] for t in tasks])
 
     def lookahead_pairs(self, pairs: Sequence[tuple[str, str]]) -> tuple[np.ndarray, np.ndarray]:
         """The same for single runs."""
-        raise NotBuilt("the frontier engine has no lookahead yet")
+        shift, after = np.zeros((2, len(pairs), len(self.keys)))
+        for key in dict.fromkeys(k for k, _ in pairs):
+            at = [i for i, (k, _) in enumerate(pairs) if k == key]
+            shift[at], after[at] = self._belief().lookahead_pairs(self._at[key], [self._column[pairs[i][1]] for i in at])
+        return shift, after
 
     def lookahead_block(self, pairs: Sequence[tuple[str, str]], keys: Sequence[str]) -> np.ndarray:
         """The covariance of the keys' mean quality after one run on every pair of a block, together."""
-        raise NotBuilt("the frontier engine has no lookahead yet")
+        at = self._index(keys)
+        return self._belief().lookahead_block([(self._at[k], self._column[t]) for k, t in pairs])[np.ix_(at, at)]
 
     def effects(self) -> list[dict[str, Any]]:
-        """Each part's effect on quality."""
-        raise NotBuilt("the frontier engine has no effects of parts yet")
+        """How far a part's value moves the mean quality from that of the base's value, over the listed candidates and
+        with their other parts held. It is set against not having the part where some do not, and with no base against
+        the first value. A candidate with no parts says nothing here, unless it is the base. The range holds nine of
+        ten."""
+        base = self.design.keys.get(self.experiment.base) if self.experiment.base is not None else None
+        held = parts.filled(self.design, self.experiment, self.keys)
+        keys = [k for k in self.design.listed if held[k] or k == base]
+        keys.sort(key=lambda k: k != base)  # the base first: its values are those the others are set against
+        values = {k: {p: canonical(v) for p, v in held[k].items()} for k in keys}
+        columns = []
+        for part in dict.fromkeys(p for k in keys for p in values[k]):
+            each = list(dict.fromkeys(values[k].get(part) for k in keys))
+            against = None if None in each else each[0]  # not to have the part at all, where some do not
+            columns += [(part, [values[k].get(part) == v for k in keys]) for v in each if v != against]
+        if not columns:
+            return []
+        mean, cov = self.normal(keys)
+        read = np.linalg.pinv(np.array([[True] * len(keys), *(has for _, has in columns)], float).T)[1:]
+        out = []
+        for (part, has), w in zip(columns, read):
+            effect, sd = float(w @ mean), math.sqrt(max(0.0, float(w @ cov @ w)))
+            shown = parts.text(held[keys[has.index(True)]][part])
+            out.append({"part": part, "value": shown, "effect": effect, "sd": sd, "lo": effect - RANGE * sd,
+                        "hi": effect + RANGE * sd})
+        return out
+
+
+class FullFrontierEngine(FrontierEngine):
+    """The same model with every step of its fit done until nothing moves, for `self refit`. The class is the factory."""
+
+    fit_kind = "full"
+    _rounds, _close = 100, 1e-6
+
+    def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
+        belief = super()._fed(rows, spread)
+        for _ in range(20 if rows else 0):
+            before = np.vstack([*belief.normal(), belief.c()])
+            belief.last_full = -1  # so that it is done once more on the same runs
+            belief.refit()
+            if np.allclose(np.vstack([*belief.normal(), belief.c()]), before, rtol=1e-6, atol=1e-9):
+                break
+        return belief
