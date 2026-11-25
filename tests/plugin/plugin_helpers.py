@@ -43,7 +43,8 @@ def main(argv, app=None):
         entry.parser = plain  # `main` asks first; a command gets the plain one
         made = plain()
         for warning in attach(made, app) if not WIRED else ():
-            print(f"warning: {warning['text']}", file=sys.stderr)
+            if sys.stderr is not None:  # else `print` takes standard output
+                print(f"warning: {warning['text']}", file=sys.stderr)
         return made
 
     entry.parser = whole

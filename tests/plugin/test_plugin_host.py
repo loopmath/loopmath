@@ -120,9 +120,9 @@ def test_two_plugins_that_add_one_thing(module):
     assert host.owner(("adapter", "same")) == "plug-a" and "plug-b" in host.warnings[0]["text"]
 
 
-def test_what_a_plugin_prints_is_not_on_standard_output(module, capsys):
+def test_what_a_plugin_prints_is_not_on_standard_output(module, capfd):
     load_plugins([module("plug_loud", "print('at import')\ndef join(host):\n    print('in join')")])
-    out = capsys.readouterr()
+    out = capfd.readouterr()
     assert out.out == "" and "at import" in out.err and "in join" in out.err
 
 
@@ -256,3 +256,50 @@ def test_a_plugin_cannot_put_its_own_in_place_of_another_s(module):
 def test_a_name_that_is_put_past_the_calls_is_checked(module):
     host = load_plugins([module("plug_odd", "def join(host):\n    host.added['adapter', 'Not One'] = print")])
     assert host.added == {} and "lower case" in host.warnings[0]["text"]
+
+
+# One set up in a process, in whatever order, for whoever asks.
+
+
+ONCE = """
+calls = []
+def join(host):
+    calls.append('join')
+    if len(calls) > 1:
+        raise RuntimeError('already configured')
+    host.add_adapter(NAME, print)
+"""
+
+
+def test_the_order_that_discovery_gives_changes_nothing(module, monkeypatch):
+    points = [module("plug_a", ONCE.replace("NAME", "'a'")), module("plug_b", ONCE.replace("NAME", "'b'"))]
+    for given in (points, points[::-1], points):
+        monkeypatch.setattr("loopmath.plugin.load.find", lambda: (list(given), []))
+        host = load_plugins()
+        assert host.warnings == [] and set(host.added) == {("adapter", "a"), ("adapter", "b")}, given
+    for given in (points, points[::-1]):
+        assert set(load_plugins(given).added) == {("adapter", "a"), ("adapter", "b")}
+    assert sys.modules["plug_a"].calls == sys.modules["plug_b"].calls == ["join"]
+
+
+def test_a_failure_is_kept_and_not_tried_again(module):
+    made = module("plug_bad", ONCE.replace("host.add_adapter(NAME, print)", "raise KeyError('no')"))
+    for _ in range(2):
+        host = load_plugins([made])
+        assert host.added == {} and "KeyError" in host.warnings[0]["text"]
+    assert sys.modules["plug_bad"].calls == ["join"]
+
+
+def test_an_interrupted_set_up_is_not_kept(module):
+    made = module("plug_stop", "calls = []\ndef join(host):\n    calls.append(1)\n    if len(calls) == 1:\n"
+                               "        raise KeyboardInterrupt\n    host.add_adapter('a', print)")
+    with pytest.raises(KeyboardInterrupt):
+        load_plugins([made])
+    assert list(load_plugins([made]).added) == [("adapter", "a")]
+
+
+def test_a_plugin_keeps_no_hold_on_what_was_taken(module):
+    made = module("plug_hold", "kept = []\ndef join(host):\n    kept.append(host)\n    host.add_adapter('a', print)")
+    load_plugins([made])
+    sys.modules["plug_hold"].kept[0].added["adapter", "a"] = len
+    assert load_plugins([made]).added["adapter", "a"] is print

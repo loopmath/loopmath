@@ -45,14 +45,15 @@ def add(parser):
 @pytest.fixture
 def run(tmp_path, package):
     """Runs a command in a process of its own, where a module is the plugin of an installed package."""
-    def put(text, *argv, name="plug_run", path=()):
+    def put(text, *argv, name="plug_run", path=(), closed=(), driver=DRIVER):
         (tmp_path / "modules").mkdir(exist_ok=True)
         (tmp_path / "modules" / f"{name}.py").write_text(text)
         if not (tmp_path / "site").exists():
             package("loopmath-test-run", f"[{GROUP}]\n{name.replace('_', '-')} = {name}:join\n")
         paths = [SRC, HERE, tmp_path / "modules", tmp_path / "site", *path]
+        close = " ".join(f"{fd}>&-" for fd in closed)
         return subprocess.run(
-            [sys.executable, "-c", DRIVER, *argv], capture_output=True, text=True, timeout=120,
+            ["/bin/sh", "-c", f'exec "$@" {close}', "sh", sys.executable, "-c", driver, *argv], capture_output=True, text=True, timeout=120,
             env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths)), "LOOPMATH_HOME": str(tmp_path / "home"),
                  "SEEN": str(tmp_path / "seen")})
 
@@ -107,3 +108,30 @@ def test_the_list_of_a_process_names_the_sample(run):
     got = run(text, "self", "plugins", "list", "--json", path=[SAMPLE / "src"])
     (plugin,) = [p for p in json.loads(got.stdout)["plugins"] if p["package"] == "loopmath-test-run"]
     assert plugin["commands"] == ["record count"] and plugin["used"] is True
+
+
+@pytest.mark.parametrize("fine", ["", "raise RuntimeError('no good')", "host.add_command('Bad Name', 'x', add)"])
+def test_with_standard_error_closed_a_command_prints_json_alone(fine, run):
+    text = NOISE.replace("JOIN", fine or "pass").replace("ADD", "pass").replace("noise('at import')", "noise('at import')")
+    got = run(text, "record", "check", "--json", closed=(2,))
+    assert got.returncode == 0 and json.loads(got.stdout)["ok"] is True, got
+
+
+@pytest.mark.parametrize("app", ["kept", "None"])
+def test_two_lists_in_one_process_show_the_same(app, run, tmp_path):
+    """Both lists are of one application that is kept, or of the default one that is made each time, each with a host of
+    its own."""
+    driver = DRIVER.replace("sys.exit(main(sys.argv[1:]))", f"""
+from loopmath.app import build
+kept = build({{**ALL_FAKE, 'plugins': load_plugins}})
+for _ in range(2):
+    main(['self', 'plugins', 'list', '--json'], {app})
+main(['record', 'mine'], {app})
+""").replace("from plugin_helpers import main", "from plugin_helpers import ALL_FAKE, main")
+    got = run(ONCE, driver=driver)
+    *shown, ran = got.stdout.rsplit("\n}\n", 2)
+    assert (tmp_path / "seen").read_text() == "join\nadd\n", got
+    first, second = (json.loads(x + "\n}") for x in shown)
+    assert first == second and first["warnings"] == []
+    assert [p["commands"] for p in first["plugins"] if p["package"] == "loopmath-test-run"] == [["record mine"]]
+    assert ran == "[] [('command', 'record', 'mine')]\n"

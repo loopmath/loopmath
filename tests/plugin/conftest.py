@@ -12,7 +12,7 @@ from loopmath.plugin import load_plugins
 @pytest.fixture(autouse=True)
 def nothing_is_loaded(monkeypatch):
     """What a test installs is looked up and loaded anew."""
-    monkeypatch.setattr("loopmath.plugin.load._LOADED", {})
+    monkeypatch.setattr("loopmath.plugin.load._JOINED", {})
 
 
 @pytest.fixture
