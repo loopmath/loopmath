@@ -8,6 +8,7 @@ import multiprocessing
 import os
 import random
 import signal
+import stat
 import threading
 import time
 
@@ -167,6 +168,71 @@ def test_a_write_that_fails_is_cut_back(tmp_path, monkeypatch, breaks, torn):
     assert log.append([a_row("r-2")]).ok and ids(log) == {"r-1", "r-2"}  # the lock is free again
 
 
+def syncs(monkeypatch, fails=None, code=errno.EIO):
+    """Note what is synced, as (device, inode). `fails` says of which files it fails."""
+    real, seen = os.fsync, set()
+
+    def one(fd):
+        held = os.fstat(fd)
+        if fails is not None and fails(held):
+            raise OSError(code, os.strerror(code))
+        real(fd)
+        seen.add((held.st_dev, held.st_ino))
+
+    monkeypatch.setattr(module.os, "fsync", one)
+    return seen
+
+
+def is_folder(held):
+    return stat.S_ISDIR(held.st_mode)
+
+
+def at(*paths):
+    return {(p.stat().st_dev, p.stat().st_ino) for p in paths}
+
+
+def test_a_name_that_may_not_last_is_not_acknowledged(tmp_path, monkeypatch):
+    """A crash can lose a name whose folder was not synced. Sent again, it is synced before it is acknowledged."""
+    folder = tmp_path / "new" / "log"
+    log = FolderLog([folder])
+    with monkeypatch.context() as broken:
+        syncs(broken, is_folder)
+        for _ in range(2):
+            with pytest.raises(OSError):
+                log.append([a_row()])
+            with pytest.raises(OSError):
+                log.attach(b"1")
+    assert not ids(FolderLog([folder]))
+    seen = syncs(monkeypatch)
+    assert log.append([a_row()]).count("written") == 1
+    assert at(folder / f"{log.writer}.jsonl", folder, folder.parent, tmp_path) <= seen
+    seen.clear()
+    log.attach(b"1")
+    assert at(folder / "docs", folder, folder.parent, tmp_path) <= seen
+
+
+def test_a_line_that_may_not_last_is_synced_before_it_is_acknowledged(tmp_path, monkeypatch):
+    """The sync and the cut both failed, or the process was killed between the two: the line is there all the same."""
+    log = FolderLog([tmp_path])
+    log.append([a_row()])
+    with monkeypatch.context() as broken:
+        syncs(broken, lambda held: not is_folder(held))
+        broken.setattr(module.os, "ftruncate", lambda fd, size: os.fsync(fd))
+        for _ in range(2):
+            with pytest.raises(OSError):
+                FolderLog([tmp_path]).append([a_row("r-2")])
+    seen = syncs(monkeypatch)
+    assert FolderLog([tmp_path]).append([a_row("r-2")]).count("unchanged") == 1
+    assert at(tmp_path / f"{log.writer}.jsonl") <= seen
+
+
+@pytest.mark.parametrize("code", [errno.EINVAL, errno.EBADF, errno.ENOTSUP])
+def test_a_disk_that_cannot_sync_a_folder_is_taken_as_it_is(tmp_path, monkeypatch, code):
+    syncs(monkeypatch, is_folder, code)
+    log = FolderLog([tmp_path])
+    assert log.append([a_row()]).ok and log.attached(log.attach(b"1")) == b"1"
+
+
 def test_another_program_may_hold_the_lock_of_a_file_as_today(tmp_path):
     """`harness_runs.append` locks the file it writes. A cut waits for it."""
     from loopmath.harness_runs import rows
@@ -253,13 +319,20 @@ def test_a_folder_named_twice_is_one_folder(tmp_path):
 
 def test_only_files_of_lines_are_read(tmp_path):
     put(tmp_path / "1.jsonl", a_row())
-    put(tmp_path / "._1.jsonl", a_row("r-2"))
     put(tmp_path / "notes.txt", a_row("r-3"))
     put(tmp_path / "deeper" / "1.jsonl", a_row("r-4"))
     (tmp_path / "folder.jsonl").mkdir()
-    (tmp_path / "gone.jsonl").symlink_to(tmp_path / "nowhere")
     log = FolderLog([tmp_path])
     assert ids(log) == {"r-1"} and not log.diagnostics()
+
+
+def test_a_file_whose_name_begins_with_a_dot_is_one_of_the_log(tmp_path):
+    paid = a_row("paid", cost={"usd": 7.0})
+    put(tmp_path / "a" / ".runner.jsonl", paid)
+    put(tmp_path / "b" / ".jsonl", a_row("r-2"))
+    log = FolderLog([tmp_path / "a", tmp_path / "b"])
+    assert log.append([a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")]).count("refused") == 1
+    assert [x for x in log.read() if x["id"] == "paid"] == [paid] and ids(log) == {"paid", "r-2"}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
@@ -278,6 +351,89 @@ def test_what_cannot_be_read_is_said_and_the_rest_is_read(tmp_path):
 
 
 # The lines an append takes.
+
+
+def hide_file(place):
+    (place / "theirs.jsonl").chmod(0)
+    return place / "theirs.jsonl", lambda: (place / "theirs.jsonl").chmod(0o644)
+
+
+def hide_folder(place):
+    place.chmod(0)
+    return place, lambda: place.chmod(0o755)
+
+
+def hide_files(place):  # their names can be read, and nothing else
+    place.chmod(0o444)
+    return place / "theirs.jsonl", lambda: place.chmod(0o755)
+
+
+def take_away(place):
+    place.rename(place.with_name("away"))
+    return place, lambda: place.with_name("away").rename(place)
+
+
+def take_the_file_away(place):  # what a link in the folder points at
+    (place / "theirs.jsonl").rename(place / "away")
+    (place / "theirs.jsonl").symlink_to(place / "away.jsonl")
+    return place / "theirs.jsonl", lambda: (place / "away").rename(place / "theirs.jsonl")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+@pytest.mark.parametrize("hide", [hide_file, hide_folder, hide_files, take_away, take_the_file_away])
+@pytest.mark.parametrize("place", ["a", "b"])
+def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, hide, place):
+    """The id that is sent may be in it, with another cost."""
+    if place == "a" and hide in (hide_folder, hide_files, take_away):
+        pytest.skip("nothing can be written there, or nothing was")
+    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
+    put(tmp_path / place / "theirs.jsonl", paid)
+    log = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine")
+    (tmp_path / "b").mkdir(exist_ok=True)
+    assert log.append([a_row()]).ok
+    stamp = log.stamp()
+    path, show = hide(tmp_path / place)
+    try:
+        for given in ([other], [a_row("r-2")]):
+            for expect in (None, log.stamp(), stamp):
+                with pytest.raises(OSError) as said:
+                    log.append(given, expect)
+                assert str(path) in str(said.value)
+        assert ids(log) == {"r-1"} and "log_unreadable" in codes(log)  # what can be read is read
+    finally:
+        show()
+    assert log.stamp() == stamp and [x for x in log.read() if x["id"] == "paid"] == [paid]
+    assert [i.status for i in log.append([other, a_row("r-2")]).items] == ["refused", "written"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_nothing_is_written_while_a_file_that_a_line_names_cannot_be_read(tmp_path):
+    line, data = builders.define_line(an_input())
+    log = FolderLog([tmp_path / "a", tmp_path / "b"])
+    (tmp_path / "b").mkdir()
+    path = tmp_path / "a" / "docs" / f"{log.attach(data)}.json"
+    log.append([line])
+    path.chmod(0)
+    with pytest.raises(OSError) as said:
+        log.append([a_row()])
+    assert str(path) in str(said.value) and codes(log) == ["waiting_document"]
+    FolderLog([tmp_path / "b"]).attach(data)  # it can be read elsewhere
+    assert log.append([a_row()]).ok and not log.diagnostics()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_what_an_append_need_not_read_does_not_stop_it(tmp_path):
+    log = FolderLog([tmp_path / "a" / "log", tmp_path / "b"])  # the first is not there yet
+    put(tmp_path / "b" / "notes.txt", a_row())
+    (tmp_path / "b" / "notes.txt").chmod(0)
+    (tmp_path / "b" / "deeper.jsonl").mkdir()
+    (tmp_path / "b" / "deeper.jsonl").chmod(0)
+    try:
+        assert log.append([a_row()]).ok
+    finally:
+        (tmp_path / "b" / "deeper.jsonl").chmod(0o755)
+    (tmp_path / "a" / "log" / "docs" / f"{log.attach(b'1')}.json").chmod(0)  # no line names it
+    assert log.append([a_row("r-2")]).ok and ids(log) == {"r-1", "r-2"}
 
 
 def test_a_line_that_names_a_missing_file(tmp_path):
@@ -420,13 +576,58 @@ def test_the_writer(tmp_path):
     (tmp_path / "config.toml").write_text('[log]\nwriter = "ana / laptop"\n')
     log = FolderLog([tmp_path / "log"])
     log.append([a_row()])
-    assert log.writer == "ana-laptop" and (tmp_path / "log" / "ana-laptop.jsonl").is_file()
-    assert FolderLog([tmp_path / "log"], writer="ci").writer == "ci"
+    assert log.writer.startswith("ana-laptop~") and (tmp_path / "log" / f"{log.writer}.jsonl").is_file()
     for text in ("not toml [", "log = 3", "[log]\nwriter = 3\n", "[other]\n"):
         (tmp_path / "config.toml").write_text(text)
         assert FolderLog([tmp_path / "log"]).writer == module.file_name(os.uname().nodename)
-    assert [module.file_name(x) for x in ("a.b_c-1", "../x", ".hidden", "é", "x" * 200)] == \
-        ["a.b_c-1", "x", "hidden", "writer", "x" * 100]
+
+
+def test_the_writer_that_is_given_comes_before_the_config_and_the_machine(tmp_path):
+    (tmp_path / "config.toml").write_text('[log]\nwriter = "beside"\n')
+    log = FolderLog([tmp_path / "log"], writer="given")
+    log.append([a_row()])
+    assert log.writer == "given" and [p.name for p in (tmp_path / "log").glob("*.jsonl")] == ["given.jsonl"]
+    for name in ("given", "beside"):
+        (tmp_path / "log" / f"{name}.jsonl").write_bytes(b"{torn")
+    assert log.repair() == ["given.jsonl"]
+    assert FolderLog([tmp_path / "log"]).writer == "beside"
+
+
+@pytest.mark.parametrize("name", ["a", "a.b_c-1", "Anas-MacBook-Pro.local", "ip-10-0-0-1", "x" * 100])
+def test_a_writer_whose_name_is_safe_has_the_file_of_that_name(tmp_path, name):
+    log = FolderLog([tmp_path], writer=name)
+    log.append([a_row()])
+    assert log.writer == name and (tmp_path / f"{name}.jsonl").is_file()
+
+
+def test_two_writers_have_two_files(tmp_path):
+    names = ["rack-1", "rack 1", "rack  1", "rack/1", "rack--1", "-rack-1", "rack-1-", ".rack-1", "rack-1.", "../rack-1",
+             "rack\n1", "é", "è", "writer", "-", "..", "x" * 100, "x" * 101, "x" * 200, "x" * 100 + "y", "\udcff",
+             *(module.file_name(x) for x in ("rack 1", "é"))]
+    files = {name: FolderLog([tmp_path], writer=name).writer for name in names}
+    assert len({f.lower() for f in files.values()}) == len(files) == len(names)
+    assert files["rack-1"] == "rack-1" and files["writer"] == "writer"
+    for i, name in enumerate(("rack 1", "rack-1")):
+        assert FolderLog([tmp_path], writer=name).append([a_row(f"r-{i}")]).ok
+        (tmp_path / f"{files[name]}.jsonl").write_bytes((tmp_path / f"{files[name]}.jsonl").read_bytes() + b"{torn")
+    assert FolderLog([tmp_path], writer="rack 1").repair() == [f"{files['rack 1']}.jsonl"]
+    assert (tmp_path / "rack-1.jsonl").read_bytes() == lines.to_bytes(a_row("r-1")) + b"{torn"
+
+
+def test_two_writers_whose_names_differ_only_in_case(tmp_path):
+    """Where the disk takes the two names for one, the second writer is told, and the file of the first is left alone."""
+    assert FolderLog([tmp_path], writer="rack").append([a_row()]).ok
+    other, path = FolderLog([tmp_path], writer="Rack"), tmp_path / "rack.jsonl"
+    if not (tmp_path / "Rack.jsonl").exists():
+        assert other.append([a_row("r-2")]).ok and path.read_bytes() == lines.to_bytes(a_row())
+        return
+    path.write_bytes(lines.to_bytes(a_row()) + b"{torn")
+    before = path.read_bytes()
+    for what in (lambda: other.append([a_row("r-2")]), lambda: other.append([a_row()]), other.repair):
+        with pytest.raises(OSError, match="it is rack.jsonl.*Rack.jsonl"):
+            what()
+    assert path.read_bytes() == before
+    assert FolderLog([tmp_path], writer="rack").repair() == ["rack.jsonl"]
 
 
 def test_repair_cuts_this_machines_file_and_no_other(tmp_path):

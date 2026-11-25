@@ -32,7 +32,8 @@ DOCS, LOCK, SUFFIX = "docs", ".lock", ".jsonl"
 KINDS = (".json", ".bin")  # what an attached file ends in: one that is JSON, and any other
 
 warnings.register("log_unreadable", "{place} is not read: {why}",
-                  "Check the folders of the log in config.toml or --log, and who may read them.")
+                  "Check the folders of the log in config.toml or --log, and who may read them. Nothing is written "
+                  "meanwhile.")
 
 
 class FolderLog:
@@ -79,12 +80,16 @@ class FolderLog:
 
     def attached(self, sha: str) -> bytes | None:
         """The bytes of an attached file. One whose content is not what its name says is not there."""
-        if not is_sha256(sha):
-            return None
-        for folder in self.folders:
-            data = _held(folder, sha)
+        return self._find(sha, [])
+
+    def _find(self, sha: str, problems: list[dict[str, Any]]) -> bytes | None:
+        """The bytes of an attached file. When it is not found, `problems` gets the files that cannot be read."""
+        found: list[dict[str, Any]] = []
+        for folder in self.folders if is_sha256(sha) else ():
+            data = _held(folder, sha, found)
             if data is not None:
                 return data
+        problems += found
         return None
 
     def _read(self, attached: Attached) -> Snapshot:
@@ -108,12 +113,20 @@ class FolderLog:
         out, problems = [], []
         for folder in self.folders:
             try:
-                names = sorted(n for n in os.listdir(folder) if n.endswith(SUFFIX) and not n.startswith("."))
+                names = sorted(n for n in os.listdir(folder) if n.endswith(SUFFIX))
             except OSError as exc:
                 if folder != self.folder or not isinstance(exc, FileNotFoundError):
                     problems.append(_unreadable(folder, exc))
                 continue
-            out += [(path, held) for path, held in map(_stat, (folder / n for n in names)) if held is not None]
+            for path in (folder / n for n in names):
+                try:
+                    held = path.stat()
+                except OSError as exc:
+                    if path.is_symlink() or not isinstance(exc, FileNotFoundError):  # else it went away just now
+                        problems.append(_unreadable(path, exc))
+                    continue
+                if stat.S_ISREG(held.st_mode):
+                    out.append((path, held))
         return out, problems
 
     def _looks(self) -> Any:
@@ -128,20 +141,28 @@ class FolderLog:
     # Writing.
 
     def append(self, new: Sequence[Line], expect: str | None = None) -> AppendReport:
-        """Append lines, all under one lock."""
+        """Append lines, all under one lock. Nothing is written while a part of the log cannot be read: what is sent may
+        be there with other content. That is an OSError which names the part."""
         with self._writing():
             seen: dict[str, bytes | None] = {}
+            hidden: list[dict[str, Any]] = []
 
             def once(sha: str) -> bytes | None:
                 if sha not in seen:
-                    seen[sha] = self.attached(sha)
+                    seen[sha] = self._find(sha, hidden)
                 return seen[sha]
 
             before = self._read(once)
+            for part in [*before.problems, *hidden]:
+                if part["code"] == "log_unreadable":
+                    raise OSError(errno.EIO, f"nothing was written, since a part of the log cannot be read "
+                                             f"({part['why']})", part["place"])
             if expect is not None and expect != before.stamp:
                 return AppendReport(moved=True, stamp=before.stamp)
             write, items = lines.plan_append(before, new, once)
             if not write:
+                if any(item.status == "unchanged" for item in items):  # an append that was killed may not have synced
+                    _sync(self._own(), self.folder, *self.folder.parents)
                 return AppendReport(items, False, before.stamp)
             self._add(b"".join(map(lines.to_bytes, write)))
             return AppendReport(items, False, self._read(self.attached).stamp)
@@ -150,10 +171,11 @@ class FolderLog:
         """Keep a file."""
         sha = sha256(data)
         with self._writing():
+            docs = self.folder / DOCS
             if _held(self.folder, sha) is None:
-                docs = self.folder / DOCS
                 docs.mkdir(exist_ok=True)
                 _put(docs / f"{sha}{KINDS[0] if _is_json(data) else KINDS[1]}", data)
+            _sync(docs, self.folder, *self.folder.parents)  # also when it is there: the attach before may have failed
         return sha
 
     def repair(self) -> list[str]:
@@ -168,15 +190,21 @@ class FolderLog:
         return list(self.cuts)
 
     def _own(self) -> Path:
-        """This machine's file."""
-        return self.folder / f"{self.writer}{SUFFIX}"
+        """This machine's file. Some disks give the file of `rack` for `Rack` too, and that one is another writer's."""
+        path = self.folder / f"{self.writer}{SUFFIX}"
+        same = [n for n in os.listdir(self.folder) if n.lower() == path.name.lower()] if path.exists() else []
+        if same and path.name not in same:
+            raise OSError(errno.EEXIST, f"on this disk it is {same[0]}, the file of another writer; set another `writer` "
+                                        "under [log]", str(path))
+        return path
 
     def _add(self, data: bytes) -> None:
-        """Write lines at the end of this writer's file, with one write that is cut back when it stops short."""
+        """Write lines at the end of this writer's file, with one write that is cut back when it stops short. The file's
+        name lasts before a line is in it."""
         path = self._own()
-        made = not path.exists()
         with _locked(path, os.O_RDWR | os.O_APPEND | os.O_CREAT) as fd:  # `harness_runs.rows.append` takes it too
             start, done = os.fstat(fd).st_size, 0
+            _sync(self.folder, *(() if start else self.folder.parents))
             if start and os.pread(fd, 1, start - 1) != b"\n":
                 data = b"\n" + data  # what was torn is a line of its own from here on, and is refused by itself
             try:
@@ -189,8 +217,6 @@ class FolderLog:
                     if done and os.fstat(fd).st_size == start + done:  # nobody wrote after it
                         os.ftruncate(fd, start)
                 raise
-        if made:
-            _sync(self.folder)
 
     # The lock. It is a file beside the lines, and each use opens it anew, so threads wait for each other too.
 
@@ -222,8 +248,10 @@ def configured(folder: Path) -> str | None:
 
 
 def file_name(name: str) -> str:
-    """A writer's name as the name of a file."""
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:100] or "writer"
+    """A writer's name as the name of a file. Two names never have one: a name that is not safe as it is gets a digest
+    of the whole of it, after a sign that no safe name has."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:100]
+    return safe if safe == name and name else f"{safe or 'writer'}~{sha256(name.encode('utf-8', 'surrogatepass'))[:16]}"
 
 
 def _unreadable(path: Path, exc: OSError) -> dict[str, Any]:
@@ -236,12 +264,11 @@ def _shown(name: str) -> str:
 
 
 def _stat(path: Path) -> tuple[Path, os.stat_result | None]:
-    """A file and what it looks like, or None when it is no plain file."""
+    """A file and what it looks like, or None when that cannot be told."""
     try:
-        held = path.stat()
+        return path, path.stat()
     except OSError:
         return path, None
-    return path, held if stat.S_ISREG(held.st_mode) else None
 
 
 def _is_json(data: bytes) -> bool:
@@ -252,13 +279,18 @@ def _is_json(data: bytes) -> bool:
     return True
 
 
-def _held(folder: Path, sha: str) -> bytes | None:
-    """The bytes of an attached file of one folder."""
+def _held(folder: Path, sha: str, problems: list[dict[str, Any]] | None = None) -> bytes | None:
+    """The bytes of an attached file of one folder. `problems` gets the file that is there and cannot be read."""
     for kind in KINDS:
-        with contextlib.suppress(OSError):
-            data = (folder / DOCS / f"{sha}{kind}").read_bytes()
-            if sha256(data) == sha:
-                return data
+        path = folder / DOCS / f"{sha}{kind}"
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            if problems is not None and not isinstance(exc, FileNotFoundError):
+                problems.append(_unreadable(path, exc))
+            continue
+        if sha256(data) == sha:
+            return data
     return None
 
 
@@ -275,7 +307,6 @@ def _put(path: Path, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(made)
         raise
-    _sync(path.parent)
 
 
 def _cut(path: Path) -> bytes:
@@ -293,12 +324,19 @@ def _cut(path: Path) -> bytes:
         return rest
 
 
-def _sync(folder: Path) -> None:
-    """Make the names in a folder last."""
-    with contextlib.suppress(OSError):
-        fd = os.open(folder, os.O_RDONLY)
+def _sync(*paths: Path) -> None:
+    """Make files last, and the names in folders. A disk that has no way to sync a folder is taken as it is, and so is a
+    folder that may not be opened; one that fails is an OSError."""
+    for path in paths:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except (FileNotFoundError, PermissionError):
+            continue
         try:
             os.fsync(fd)
+        except OSError as exc:
+            if exc.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EROFS):
+                raise OSError(exc.errno, exc.strerror, str(path)) from None
         finally:
             os.close(fd)
 
