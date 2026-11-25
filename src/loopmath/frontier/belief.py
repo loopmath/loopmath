@@ -37,11 +37,8 @@ import numpy as np
 from scipy.stats import norm
 
 from .misfit import Monitor
-from .model import TaskPosterior
+from .model import TaskPosterior, moments
 
-GH_NODES = 32
-_GH_X, _GH_W = np.polynomial.hermite_e.hermegauss(GH_NODES)
-_GH_W = _GH_W / _GH_W.sum()
 REFIT_EVERY = 20
 RUN_VARIANCE = 0.25  # the variance of a pass or fail run at a half, the largest a score can have
 SPREAD_START = 1 / 12  # the spread of a run before its residuals are seen: that of a score anywhere from 0 to 1 ...
@@ -182,15 +179,7 @@ class AdaptiveBelief:
     def _mom(self):
         """Per pair: E[p], E[p(1-p)] and the variance of d = ability - difficulty, under the Laplace Gaussian."""
         if "mom" not in self._cache:
-            post = self.post
-            S = post.S_
-            z, a, Cz = post.z, post.a, post.Cz
-            dg = np.diag(Cz)
-            vd = np.maximum(dg[:S, None] + dg[None, S:] - 2 * Cz[:S, S:], 0.0)
-            m = a[None, :] * (z[:S, None] - z[None, S:])
-            e = m[:, :, None] + (np.abs(a)[None, :] * np.sqrt(vd))[:, :, None] * _GH_X
-            p = 1 / (1 + np.exp(-e))
-            self._cache["mom"] = (p @ _GH_W, (p * (1 - p)) @ _GH_W, vd)
+            self._cache["mom"] = moments(self.post.z, self.post.Cz, self.post.a)
         return self._cache["mom"]
 
     def _lin_at(self, W):

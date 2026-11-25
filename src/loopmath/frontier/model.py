@@ -585,6 +585,23 @@ class SettingPosterior(PoolMixin, Posterior):
 
 
 
+GH_NODES = 32
+_GH_X, _GH_W = np.polynomial.hermite_e.hermegauss(GH_NODES)
+_GH_W = _GH_W / _GH_W.sum()
+
+
+def moments(z, Cz, a):
+    """Per pair: E[p], E[p(1-p)] and the variance of d = ability - difficulty, where (abilities, difficulties) are normal
+    with mean z and covariance Cz."""
+    S = len(z) - len(a)
+    dg = np.diag(Cz)
+    vd = np.maximum(dg[:S, None] + dg[None, S:] - 2 * Cz[:S, S:], 0.0)
+    m = a[None, :] * (z[:S, None] - z[None, S:])
+    e = m[:, :, None] + (np.abs(a)[None, :] * np.sqrt(vd))[:, :, None] * _GH_X
+    p = 1 / (1 + np.exp(-e))
+    return p @ _GH_W, (p * (1 - p)) @ _GH_W, vd
+
+
 class TaskPosterior(PoolMixin, Posterior):
     """Task-level quality (loopmath.tasks model): p_st = expit(a_t (theta_s - b_t)), b_t ~ N(0, tau^2).
 
@@ -598,7 +615,8 @@ class TaskPosterior(PoolMixin, Posterior):
 
     `stated` are priors on q itself, each (s, r, value, sd): q_s, or q_s - q_r where r is not None, was seen at `value`
     with a normal error of sd `sd`. They are terms of the posterior beside the runs, so a refit of the prior, the slopes
-    or tau keeps them, and they count as no run. Their curvature is that of Gauss and Newton.
+    or tau keeps them, and they count as no run. q is taken as it is read (`moments`): by its mean and its expected
+    slopes under the posterior. So a full fit goes around until these and the posterior agree.
     """
 
     k1 = n1 = None  # kst and nst with at most one pass or fail run per draw, from the first draw that is worth more on
@@ -705,7 +723,7 @@ class TaskPosterior(PoolMixin, Posterior):
             p = self._p(z)
             r = (self.kst - self.nst * p) * self.a[None, :]
             g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0)
-            step = Cz @ (g + self._stated_pull(p)[0] if self.stated else g)
+            step = Cz @ (g + self._stated_pull(z) if self.stated else g)
             z = z + step
         if np.abs(step).max() > self.step_tol:
             return False
@@ -722,21 +740,15 @@ class TaskPosterior(PoolMixin, Posterior):
         self.n_full += 1
         S, T = self.S_, self.T
         z = self.z.copy()
-        for _ in range(200):
+        if self.stated:
+            z = self._fit_stated(z)
+        for _ in range(0 if self.stated else 200):
             p = self._p(z)
             r = (self.kst - self.nst * p) * self.a[None, :]
             g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0)
             H = self._hess(p)
-            if self.stated:
-                g = g + self._stated_pull(p)[0]
             step = np.linalg.solve(H, g)
             step *= min(1.0, 2.0 / max(np.abs(step).max(), 1e-12))   # damped: at most 2 logit units per step
-            if self.stated:                                          # no longer a sum of concave terms
-                before = self._log_posterior(z)
-                for _ in range(40):
-                    if self._log_posterior(z + step) >= before - 1e-12 * abs(before):
-                        break
-                    step = step / 2
             z = z + step
             if np.abs(step).max() < 1e-8:
                 break
@@ -771,34 +783,52 @@ class TaskPosterior(PoolMixin, Posterior):
         H[:S, S:] -= Wf
         H[S:, :S] -= Wf.T
         if self.stated:
-            H = H + self._stated_pull(p)[1]
+            x, _, precision = self._said
+            H = H + x.T @ (precision[:, None] * x)
         return H
 
-    def _stated_pull(self, p):
-        """The gradient of the stated priors at the pass chances p, and their curvature."""
-        S = self.S_
-        g, H = np.zeros(S + self.T), np.zeros((S + self.T, S + self.T))
-        q, d = (self.W * p).sum(1), self.W * p * (1 - p) * self.a[None, :]
-        for s, r, value, sd in self.stated:
-            away, x = value - q[s], np.zeros(S + self.T)
-            x[s], x[S:] = d[s].sum(), -d[s]
-            if r is not None:
-                away += q[r]
-                x[r] -= d[r].sum()
-                x[S:] += d[r]
-            g += x * away / sd ** 2
-            H += np.outer(x, x) / sd ** 2
-        return g, H
+    def _fit_stated(self, z):
+        """The mean of the posterior with stated priors, and how they are read there. These move with the posterior, so a
+        step is made smaller where the steps do not get smaller on their own."""
+        Cz, last, most = getattr(self, "Cz", None), np.inf, 1.0
+        Cz = np.linalg.inv(self.Pz) if Cz is None else Cz
+        for _ in range(300):
+            self._read_stated(z, Cz)
+            p = self._p(z)
+            r = (self.kst - self.nst * p) * self.a[None, :]
+            g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0) + self._stated_pull(z)
+            new = np.linalg.inv(self._hess(p))
+            step = new @ g
+            size = np.abs(step).max()
+            if size > 0.9 * last:
+                most = max(0.7 * most, 0.02)
+            last, moved = size, np.abs(new - Cz).max() / np.abs(new).max()
+            z = z + most * min(1.0, 2.0 / max(size, 1e-12)) * step
+            Cz = Cz + most * (new - Cz)
+            if size < 1e-9 and moved < 1e-9:
+                break
+        return z
 
-    def _log_posterior(self, z):
-        """The log of the posterior density at z, up to a constant."""
-        S, p = self.S_, self._p(z)
-        q, away = (self.W * p).sum(1), z - self.z0
-        m = self.a[None, :] * (z[:S, None] - z[None, S:])
-        out = np.sum(self.kst * m - self.nst * np.logaddexp(0.0, m)) - 0.5 * away @ self.Pz @ away
-        for s, r, value, sd in self.stated:
-            out -= 0.5 * ((q[s] - (0.0 if r is None else q[r]) - value) / sd) ** 2
-        return out
+    def _read_stated(self, z, Cz):
+        """The stated priors as looks at linear forms of z, where q is as it is read at the posterior (z, Cz)."""
+        S = self.S_
+        p, beta, _ = moments(z, Cz, self.a)
+        q, d = (self.W * p).sum(1), self.W * beta * self.a[None, :]
+        x, seen, precision = np.zeros((len(self.stated), S + self.T)), [], []
+        for i, (s, r, value, sd) in enumerate(self.stated):
+            for at, sign in ((s, 1.0), (r, -1.0)):
+                if at is not None:
+                    x[i, at] += sign * d[at].sum()
+                    x[i, S:] -= sign * d[at]
+                    value -= sign * q[at]
+            seen.append(value)
+            precision.append(1 / sd ** 2)
+        self._said = x, np.array(seen) + x @ z, np.array(precision)
+
+    def _stated_pull(self, z):
+        """The gradient of those looks."""
+        x, seen, precision = self._said
+        return x.T @ (precision * (seen - x @ z))
 
     def _fit_cost(self):
         self.cost.fit()
