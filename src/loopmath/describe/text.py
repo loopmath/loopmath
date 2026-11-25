@@ -7,10 +7,12 @@ from typing import Any, Mapping
 
 
 def more(report: Mapping[str, Any]) -> str:
-    """The text of the frontier view, of "was loopmath right" and of the second look."""
+    """The text of each config's support when no experiment is named, of the frontier view, of "was loopmath right" and
+    of the second look."""
     numbers = report["numbers"]
-    out = [line for view, show in (("frontier", _frontier), ("was_right", _was_right), ("second_look", _second_look))
-           if numbers.get(view) for line in show(numbers[view])]
+    out = [line for held in report["candidates"] if held.get("support") for line in _support(held)]
+    out += [line for view, show in (("frontier", _frontier), ("was_right", _was_right), ("second_look", _second_look))
+            if numbers.get(view) for line in show(numbers[view])]
     return "".join(f"{line}\n" for line in out)
 
 
@@ -35,6 +37,14 @@ def proposer(report: Mapping[str, Any]) -> str:
         out.append(f"held back   {hidden} tasks, which show no numbers")
     out += [f"misfit      {w['text']}" for w in report["warnings"] if w["code"] == "misfit"]
     return "".join(f"{line}\n" for line in [*out, f"answer      {report['id']}"])
+
+
+def _support(held: Mapping[str, Any]) -> list[str]:
+    has = held["support"]
+    alone = ", a prior alone" if has["prior_only"] else ""
+    same = f", one with {', '.join(held['pooled_with'])}" if held["pooled_with"] else ""
+    return [f"support     {held['name']}: {has['own_runs']} runs of its own, {has['own_priced_runs']} with dollars, "
+            f"{has['part_runs']} of others that share a part{alone}{same}"]
 
 
 def _frontier(view: Mapping[str, Any]) -> list[str]:
@@ -77,7 +87,8 @@ def _verdict(one: Mapping[str, Any]) -> list[str]:
         out.append(f"  later     {c['candidate']} against {c['versus']}: quality {_num(c['quality'])} to "
                    f"{_num(c['versus_quality'])}, cost {_usd(c['cost_usd'])} to {_usd(c['versus_cost_usd'])}, on "
                    f"{c['tasks']} tasks, {c['runs']} and {c['versus_runs']} runs, {c['not_asked_runs']} not asked for")
-    held = {True: "yes, by the later runs alone", False: "no, by the later runs alone", None: f"cannot be said: {one['why']}"}
+    held = {True: "yes, by the later runs alone", False: "no, by the later runs alone",
+            None: f"cannot be said: {one['why']}"}
     return [*out, f"  held      {held[one['held']]}"]
 
 
