@@ -273,14 +273,13 @@ class FrontierEngine:
         if not any(self._probe(r) and r.key == key for r in self._rows.values()):
             return "not checked"
         monitor, s, size = self._monitor(), self._at[key], len(self.keys)
-        out = []
-        if monitor.on[s]:
-            out.append(f"its runs score {'higher' if monitor.sum[s] > 0 else 'lower'} than was predicted of them")
+        if monitor.on[s]:  # this sets off the other two as well, so it goes first
+            return f"its runs score {'higher' if monitor.sum[s] > 0 else 'lower'} than was predicted of them"
         if monitor.on[size + s]:
-            out.append("on some tasks it keeps scoring higher than was predicted, and on others lower")
-        if monitor.on[2 * size]:
-            out.append("over all candidates, some tasks keep scoring higher than was predicted, and others lower")
-        return "; ".join(out) or None
+            return "on some tasks it keeps scoring higher than was predicted, and on others lower"
+        if monitor.on[2 * size] and not monitor.on[:size].any():
+            return "over all candidates, some tasks keep scoring higher than was predicted, and others lower"
+        return None
 
     @staticmethod
     def _probe(row: RunRow) -> bool:
@@ -341,7 +340,7 @@ class FrontierEngine:
         """How far a part's value moves the mean quality from that of the base's value, over the listed candidates and
         with their other parts held. It is set against not having the part where some do not, and with no base against
         the first value. A candidate with no parts says nothing here, unless it is the base. The range holds nine of
-        ten."""
+        ten. Values that always change together have equal shares of what they do together, and ranges that say so."""
         base = self.design.keys.get(self.experiment.base) if self.experiment.base is not None else None
         held = parts.filled(self.design, self.experiment, self.keys)
         keys = [k for k in self.design.listed if held[k] or k == base]
@@ -355,10 +354,14 @@ class FrontierEngine:
         if not columns:
             return []
         mean, cov = self.normal(keys)
-        read = np.linalg.pinv(np.array([[True] * len(keys), *(has for _, has in columns)], float).T)[1:]
+        x = np.array([has for _, has in columns], float).T
+        x -= x.mean(0)
+        read = np.linalg.pinv(x)
+        apart = np.sum(read * x.T, axis=1)  # the share of an effect that candidates could tell from those of others
+        unknown = np.maximum(1 - apart, 0.0) * (parts.SPREAD * np.mean(mean * (1 - mean))) ** 2
         out = []
-        for (part, has), w in zip(columns, read):
-            effect, sd = float(w @ mean), math.sqrt(max(0.0, float(w @ cov @ w)))
+        for (part, has), w, more in zip(columns, read, unknown):
+            effect, sd = float(w @ mean), math.sqrt(max(0.0, float(w @ cov @ w)) + more)
             shown = parts.text(held[keys[has.index(True)]][part])
             out.append({"part": part, "value": shown, "effect": effect, "sd": sd, "lo": effect - RANGE * sd,
                         "hi": effect + RANGE * sd})
