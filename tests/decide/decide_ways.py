@@ -23,24 +23,26 @@ def as_thin(seen):
 
 
 class Loop:
-    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice. Where `Policy`
-    must give the same one, it is asked too."""
+    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice unless the test
+    plays many loops. Where `Policy` must give the same one, it is asked too."""
 
-    def __init__(self, truth=None, plan=None, seed=0, **use):
+    def __init__(self, truth=None, plan=None, seed=0, policy=ThinPolicy, **use):
         self.truth, self.plan, self.seed = truth or testing.a_truth(), plan or builders.Plan(), seed
-        self.app = fake_app(**use)
+        self.app, self.policy = fake_app(policy, **use), policy
         self.minute = 1
         testing.define(self.app, self.truth, self.plan)
 
     def look(self):
         return pipeline.look(self.app, self.plan.id)
 
-    def ask(self) -> dict[str, Any]:
+    def ask(self, again=True) -> dict[str, Any]:
         seen = self.look()
-        answer = ThinPolicy().next(seen.experiment, seen.engine, seen.state)
-        assert canonical(answer) == canonical(ThinPolicy().next(seen.experiment, seen.engine, seen.state))
-        if as_thin(seen):
-            assert canonical(answer) == canonical(Policy().next(seen.experiment, seen.engine, seen.state))
+        answer = self.policy().next(seen.experiment, seen.engine, seen.state)
+        if again:
+            assert canonical(answer) == canonical(self.policy().next(seen.experiment, seen.engine, seen.state))
+        if again and as_thin(seen):
+            other = ThinPolicy if self.policy is Policy else Policy
+            assert canonical(answer) == canonical(other().next(seen.experiment, seen.engine, seen.state))
         assert not answers.next_problems(answer), answers.next_problems(answer)
         names = [run["arm"] for run in answer["runs"]]
         left = answer["budget"]
@@ -49,7 +51,8 @@ class Loop:
         if price is not None and left["usd_left"] is not None:
             assert price <= left["usd_left"] + 1e-9
         assert (answer["price_usd"]["usd"] is None) == (answer["price_usd"]["why"] is not None)
-        assert answer["value"]["usd"] is None and answer["value"]["why"]
+        assert (answer["value"]["usd"] is None) == (answer["value"]["why"] is not None)
+        assert answer["value"]["usd"] is None or seen.experiment.usd_per_point is not None
         assert set(answer["rests_on"]["candidates"]) == set(seen.experiment.names)
         assert answer["spent"] == answers.spent_of(seen.state)
         return answer
@@ -83,6 +86,14 @@ class Loop:
                                 experiment=self.plan.id, **more)
         self.put(line)
         return line
+
+    def play(self):
+        """Play to the stop, asking once. Returns the answers."""
+        out = [self.ask(again=False)]
+        while out[-1]["action"] == "run":
+            self.make(out[-1]["runs"])
+            out.append(self.ask(again=False))
+        return out
 
     def finish(self):
         """Play to the stop. Returns the number of runs of each batch, and the last answer."""

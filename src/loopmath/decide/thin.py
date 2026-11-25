@@ -70,9 +70,10 @@ class _Place:
 
 def _place(experiment: Experiment, engine: Any, state: st.LoopState,
            fits: Callable[[list[str]], bool] | None = None) -> _Place:
-    """`fits` says whether runs of some candidates fit; `goals.fits` does when none is given. A key that failed as often as it is tried counts as there: no run of it comes any more. The batches that were
+    """A key that failed as often as it is tried counts as there: no run of it comes any more. The batches that were
     begun are looked at in their order, with the first new one in its place. When the budget closed a batch before it,
-    the new one is not begun. One beyond it that was begun already is still completed where that fits."""
+    the new one is not begun. One beyond it that was begun already is still completed where that fits. `fits` says
+    whether some runs fit in what is left; with none given it is `goals.fits`."""
     tasks = sorted(experiment.tasks, key=lambda task: (digest([experiment.seed, task]), task))
     begun = _begun(experiment, state, tasks)
     new = next(n for n in itertools.count(1) if n not in begun)
