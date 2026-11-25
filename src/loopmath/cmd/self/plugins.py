@@ -1,0 +1,173 @@
+"""`self plugins`: which plugins are installed, and the command that installs one. `attach` puts the commands that plugins
+add into the parser."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from contextlib import redirect_stdout
+from typing import Any, Mapping
+
+
+def add(group: Any) -> None:
+    """Add the commands."""
+    from ..entry import common
+
+    parser = group.command("plugins", run_list, "which plugins are installed, and how to install one")
+    kinds = parser.add_subparsers(dest="what", metavar="what")
+    for name, run, says in (("list", run_list, "which plugins are installed, and which there are"),
+                            ("add", run_add, "print the command that installs a plugin; nothing is installed here")):
+        made = kinds.add_parser(name, help=says, description=says)
+        common(made)
+        made.set_defaults(_run=run, _name=f"self plugins {name}")
+        if name == "add":
+            made.add_argument("plugin", metavar="NAME", help="the plugin, as `self plugins list` names it")
+
+
+def run_list(args: Any, app: Any) -> int:
+    """Say which plugins are installed, what each adds, and which can be installed."""
+    from ...plugin import KNOWN
+    from ..common import emit
+    from ..entry import parser
+
+    host = app.plugins
+    warnings = attach(parser(), app)  # on a parser of its own, for what does not fit into it
+    unfit = {w["command"] for w in warnings if "command" in w}
+    plugins = [_shown(p, unfit) for p in getattr(host, "plugins", ())]
+    there = {p["name"] for p in plugins}
+    known = [{"name": name, "package": package, "says": says, "installed": name in there}
+             for name, (package, says) in sorted(KNOWN.items())]
+    shown = {"schema": "loopmath.plugins/1", "plugins": plugins, "known": known, "warnings": warnings}
+    return emit(args, shown, _text(shown))
+
+
+def run_add(args: Any, app: Any) -> int:
+    """Print the one command that installs a plugin."""
+    from ...contracts.values import near
+    from ...output import EXIT_NOT_FOUND
+    from ...plugin import KNOWN, install_command
+    from ...update import installer
+    from ..common import Stop, emit
+
+    if args.plugin not in KNOWN:
+        raise Stop(f"there is no plugin {args.plugin!r}{near(args.plugin, KNOWN)}", EXIT_NOT_FOUND,
+                   f"they are {', '.join(sorted(KNOWN))}; a plugin of somebody else is installed as its own page says")
+    package, _ = KNOWN[args.plugin]
+    held = getattr(app.plugins, "plugins", ())
+    beside = [p.package for p in held if p.package]
+    command = install_command(package, installer(), beside)
+    shown = {"schema": "loopmath.plugins_add/1", "name": args.plugin, "package": package, "command": command,
+             "installed": any(p.name == args.plugin for p in held)}
+    return emit(args, shown, command)
+
+
+def attach(parser: argparse.ArgumentParser, app: Any = None) -> list[dict[str, Any]]:
+    """Put the commands that plugins add into the whole parser, after the core's own. A group that is not there is made.
+    No command of the core is replaced, and one that cannot be made says so when it is run. With no application the
+    installed plugins are loaded, and no station beside them. Gives the warnings; it never raises for a plugin."""
+    from ...contracts import warnings
+    from ...plugin import load_plugins
+    from ...plugin.host import COMMAND
+    from ...plugin.load import FAULTS, why
+
+    host = app.plugins if app is not None else load_plugins()
+    found = [dict(w) for w in getattr(host, "warnings", ())]
+    for key in sorted(k for k in host.added if k[0] == "command"):
+        owner = host.owner(key) if hasattr(host, "owner") else "?"
+        try:
+            reason = _put(parser, key, host.added[key], owner)
+        except FAULTS as exc:
+            reason = why(exc)
+        if reason:
+            found.append(warnings.make(COMMAND, command=" ".join(key[1:]), plugin=owner, why=reason))
+    return found
+
+
+def _put(parser: argparse.ArgumentParser, key: tuple[str, ...], add: Any, owner: str) -> str | None:
+    """Put one command into the parser. Gives why it does not work, or None."""
+    from ...plugin.load import FAULTS, why
+    from ..entry import common
+
+    _, group, name = key
+    groups = _children(parser)
+    if group not in groups.choices:
+        made = groups.add_parser(group, help=_plain(f"commands of plugin {owner}"))
+        common(made)
+        made.set_defaults(_run=_needs, _name=group)
+    inner = groups.choices[group]
+    commands = _children(inner)
+    if commands is None:
+        if any(not a.option_strings for a in inner._actions):  # its first word would be read as a command from then on
+            return f"{group} takes no commands"
+        commands = inner.add_subparsers(dest="command", metavar="command")
+    if name in commands.choices:
+        return "loopmath has a command of that name"
+    says = _first_line(add) or f"a command of plugin {owner}"
+    child = commands.add_parser(name, help=_plain(says), description=_plain(says))
+    common(child)
+    child.set_defaults(_run=_broken, _name=f"{group} {name}")
+    try:
+        with redirect_stdout(sys.stderr):  # what a command prints is read by programs
+            run = add(child)
+        if not callable(run):
+            raise TypeError("it gives no function to run")
+    except FAULTS as exc:
+        reason = why(exc)
+        child.set_defaults(_run=_broken, _name=f"{group} {name}", _why=reason)
+        return reason
+    child.set_defaults(_run=run, _name=f"{group} {name}")  # after `add`, which may set defaults of its own
+    return None
+
+
+def _children(parser: argparse.ArgumentParser) -> Any:
+    """The commands of a parser, or None."""
+    return next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+
+
+def _first_line(add: Any) -> str:
+    doc = getattr(add, "__doc__", None)
+    return next((x for x in doc.strip().splitlines()), "") if isinstance(doc, str) else ""
+
+
+def _plain(text: str) -> str:
+    """A text of somebody else as help that can be printed. `argparse` fills in what stands after a percent sign, and
+    raises for what it cannot, in the help of the whole group."""
+    return text.replace("%", "%%").encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _needs(args: Any, app: Any) -> int:
+    from ..common import Stop
+
+    raise Stop(f"{args._name} needs a command; `loopmath {args._name} --help` lists them")
+
+
+def _broken(args: Any, app: Any) -> int:
+    from ..common import Stop
+
+    raise Stop(f"{args._name} does not work: {args._why}", hint="update its plugin, or uninstall it; "
+               "`loopmath self plugins list` names the plugin")
+
+
+def _shown(plugin: Any, unfit: set[str]) -> dict[str, Any]:
+    """What is said of one plugin that is installed. A command that does not work is not listed."""
+    def named(kind: str) -> list[str]:
+        return [" ".join(key[1:]) for key in sorted(plugin.added) if key[0] == kind]
+
+    return {"name": plugin.name, "package": plugin.package, "version": plugin.version, "used": plugin.why is None,
+            "why": plugin.why, "commands": [c for c in named("command") if c not in unfit],
+            "generators": named("generator"), "adapters": named("adapter")}
+
+
+def _text(shown: Mapping[str, Any]) -> str:
+    out = []
+    for p in shown["plugins"]:
+        of = " ".join(x for x in (p["package"], p["version"]) if x)
+        out.append(f"{'installed' if p['used'] else 'not used':<12}{p['name']}" + (f" ({of})" if of else ""))
+        out += [f"{'':<12}{kind}: {', '.join(p[kind])}" for kind in ("commands", "generators", "adapters") if p[kind]]
+        out += [f"{'':<12}{p['why']}"] if p["why"] else []
+    out = out or ["installed   none"]
+    for w in shown["warnings"]:
+        out += [] if w["code"] == "plugin_broken" else [f"warning     {w['text']}", f"{'':<12}{w['hint']}"]
+    out += [f"can add     {k['name']}: {k['says']} (loopmath self plugins add {k['name']})" for k in shown["known"]
+            if not k["installed"]]
+    return "\n".join(out)
