@@ -174,3 +174,12 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
         if not callable(made[name]):
             raise ValueError(f"{name}: \"fake\", \"real\" or a factory, got {wanted!r}")
     return App(made, Path(home) if home is not None else None, tuple(Path(x) for x in logs), prices)
+
+
+# The real stations, each added when its lane was merged (plans/02-thin-path.md section 6.4). They stand at the
+# end of the module, so that a station may import this one. Each of them imports the contracts and little else.
+from .decide import ThinPolicy  # noqa: E402
+from .describe import ThinDescriber  # noqa: E402
+from .experiment import PlainDesigner  # noqa: E402
+
+REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber)
