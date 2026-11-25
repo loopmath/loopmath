@@ -1,0 +1,267 @@
+"""The commands `score add` and `score show`."""
+
+import io
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from loopmath import cmd
+from loopmath.app import build
+from loopmath.contracts import builders, readings, testing
+from loopmath.score import JudgeScorer
+
+TRUTH = testing.a_truth(judges={"j1": builders.Reader(noise=0.05), "ana": builders.Reader(noise=0.1, by="person")})
+PLAN = builders.Plan(blocks=2)
+
+
+class Shell:
+    """Runs commands in this process and reads what they print."""
+
+    def __init__(self, app, capsys):
+        self.app, self.capsys, self.err = app, capsys, ""
+
+    def __call__(self, *argv, code=0):
+        self.capsys.readouterr()
+        try:
+            got = cmd.main([str(a) for a in argv], self.app)
+        except SystemExit as exc:
+            got = exc.code
+        out = self.capsys.readouterr()
+        self.err = out.err
+        assert got == code, (argv, got, out.out, out.err)
+        return out.out
+
+    def json(self, *argv, code=0):
+        return json.loads(self(*argv, "--json", code=code))
+
+
+@pytest.fixture
+def shell(tmp_path, capsys):
+    return Shell(build(use={"scorer": JudgeScorer}, home=tmp_path / "home"), capsys)
+
+
+def rows(shell, truth=TRUTH, plan=PLAN):
+    """Write an experiment and the rows of its runs, with no score. Gives each run's drawn lines."""
+    testing.define(shell.app, truth, plan)
+    drawn = [builders.draw_run(truth, plan, r, 0, 3 * i) for i, r in enumerate(builders.planned(truth, plan))]
+    assert shell.app.log.append([d.row for d in drawn]).ok
+    return drawn
+
+
+def lines(shell):
+    return [dict(x) for x in shell.app.log.read(kinds=["score"])]
+
+
+def of_run(shown, ident):
+    return next(r for r in shown["runs"] if r["id"] == ident)
+
+
+ONE = ("--judge", "j1", "--name", "quality", "--value", "0.7")
+
+
+# score add
+
+
+def test_a_file_and_standard_input(shell, tmp_path, monkeypatch):
+    drawn = rows(shell)
+    scores = [s for d in drawn for s in d.scores]
+    half = len(scores) // 2
+    path = tmp_path / "scores.jsonl"
+    path.write_text("".join(json.dumps(s) + "\n" for s in scores[:half]))
+    assert shell.json("score", "add", path)["written"] == half
+    for argv in ((), ("-",)):
+        text = "".join(json.dumps(s) + "\n" for s in scores[half:])
+        monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(text.encode())))
+        report = shell.json("score", "add", *argv)
+        assert report["written" if not argv else "unchanged"] == len(scores) - half
+    assert sorted(x["id"] for x in lines(shell)) == sorted(s["id"] for s in scores)
+
+
+def test_one_reading_from_the_options(shell):
+    ident = rows(shell)[0].row["id"]
+    report = shell.json("score", "add", "--run", ident, *ONE)
+    assert report["schema"] == "loopmath.append/1" and report["written"] == 1
+    [line] = lines(shell)
+    assert {k: line[k] for k in ("run", "judge", "name", "value", "scale")} == {
+        "run": ident, "judge": "j1", "name": "quality", "value": 0.7, "scale": "fraction"}
+    assert line["id"].startswith("s_") and line["at"] and set(line) == {
+        "schema", "kind", "id", "at", "run", "judge", "name", "value", "scale"}, "nothing else is filled in"
+
+
+def test_every_option_of_one_reading(shell):
+    ident = rows(shell)[0].row["id"]
+    ana = ("--run", ident, "--judge", "ana", "--name", "marks", "--range", "-5", "5")
+    shell("score", "add", *ana, "--value", "4", "--id", "s-old", "--at", "2026-11-01T00:00:00+00:00")
+    shell("score", "add", *ana, "--value", "-3", "--better", "lower", "--sd", "0.5", "--by", "person", "--criterion",
+          "tone", "--rubric", "r2", "--call", "2", "--replaces", "s-old", "--at", testing.AT, "--id", "s-new")
+    assert [x for x in lines(shell) if x["id"] == "s-new"] == [{
+        "schema": "loopmath.log/0.1", "kind": "score", "id": "s-new", "run": ident, "judge": "ana", "name": "marks",
+        "value": -3, "scale": "linear", "range": [-5, 5], "better": "lower", "sd": 0.5, "by": "person",
+        "criterion": "tone", "rubric": "r2", "call": "2", "replaces": "s-old", "at": testing.AT}]
+
+
+def test_the_same_reading_at_the_same_time_is_one_line(shell):
+    ident = rows(shell)[0].row["id"]
+    said = ("score", "add", "--run", ident, *ONE, "--at", testing.AT)
+    assert shell.json(*said)["written"] == 1 and shell.json(*said)["unchanged"] == 1
+    assert len(lines(shell)) == 1
+
+
+def test_a_judge_that_gave_no_score(shell):
+    ident = rows(shell)[0].row["id"]
+    shell("score", "add", "--run", ident, "--judge", "j1", "--name", "quality", "--value", "null")
+    assert lines(shell)[0]["value"] is None
+    assert of_run(shell.json("score", "show"), ident)["readings"][0]["why"] == readings.NULL
+
+
+@pytest.mark.parametrize("argv, says", [
+    (("--judge", "j1", "--value", "1"), "a reading needs --run, --name"),
+    (("--sd", "0.1"), "a reading needs --run, --judge, --name, --value"),
+    (("--run", "r", "--judge", "j1", "--name", "quality", "--value", "good"), "--value: 'good' is not a number"),
+    (("--run", "r", "--judge", "j1", "--name", "quality", "--value", "NaN"), "--value: 'NaN' is not a number"),
+    (("--run", "r", "--judge", "j1", "--name", "quality", "--value", "true"), "--value: 'true' is not a number"),
+    (("--run", "r", *ONE, "--range", "0", "top"), "--range: 'top' is not a number"),
+    (("--run", "r", *ONE, "--sd", ""), "--sd: '' is not a number"),
+    (("scores.jsonl", "--run", "r", *ONE), "a file or the options"),
+])
+def test_what_one_reading_refuses(shell, argv, says):
+    rows(shell)
+    shell("score", "add", *argv, code=1)
+    assert says in shell.err and lines(shell) == []
+
+
+@pytest.mark.parametrize("argv", [
+    ("--judge", "j1", "--name", "quality", "--value", "1.5"),  # outside a fraction
+    ("--judge", "j1", "--name", "quality", "--value", "3", "--range", "5", "1"),
+    ("--judge", "j1", "--name", "quality", "--value", "0.5", "--sd", "-1"),
+    ("--judge", "j1", "--name", "quality", "--value", "0.5", "--at", "noon"),
+])
+def test_the_log_refuses_a_bad_reading(shell, argv):
+    ident = rows(shell)[0].row["id"]
+    report = shell.json("score", "add", "--run", ident, *argv, code=1)
+    assert report["refused"] == 1 and lines(shell) == []
+
+
+def test_a_line_that_is_no_score_is_not_written(shell, tmp_path):
+    path = tmp_path / "rows.jsonl"
+    path.write_text(json.dumps(testing.a_row()) + "\n")
+    shell("score", "add", path, code=1)
+    assert "record add" in shell.err
+
+
+# score show
+
+
+def test_each_run_has_its_readings_and_its_quality(shell):
+    drawn = rows(shell)
+    shell.app.log.append([s for d in drawn[:-1] for s in d.scores])
+    shown = shell.json("score", "show", "--experiment", "exp-1")
+    assert shown["schema"] == "loopmath.scores/1" and shown["experiment"] == "exp-1" and shown["score"] == "quality"
+    assert set(shown["as_of"]) == {"log", "prices", "software"}
+    assert [r["id"] for r in shown["runs"]] == sorted(d.row["id"] for d in drawn)
+    for d in drawn[:-1]:
+        run = of_run(shown, d.row["id"])
+        assert (run["arm"], run["task"], run["block"]) == (d.row["arm"], d.row["task_id"], d.row["pair"])
+        assert {r["id"]: r["value"] for r in run["readings"]} == {s["id"]: s["value"] for s in d.scores}
+        assert all(r["used"] and r["why"] is None for r in run["readings"]) and run["used"]
+        assert 0 <= run["quality"] <= 1 and run["sd"] > 0
+    last = of_run(shown, drawn[-1].row["id"])
+    assert last["readings"] == [] and last["quality"] is None and last["sd"] is None
+    held = {j["id"]: j for j in shown["judges"]}
+    assert held["ana"]["by"] == "person" and held["j1"]["readings"] == len(drawn) - 1
+    assert held["ana"]["bias"] == 0.0 and held["j1"]["noise"] > 0 and shown["skipped"] == []
+
+
+def test_the_quality_is_the_one_that_next_uses(shell):
+    from loopmath.contracts import pipeline
+
+    shell.app.log.append([s for d in rows(shell) for s in d.scores])
+    shown = shell.json("score", "show")
+    seen = pipeline.look(shell.app, "exp-1")
+    assert {r["id"]: (r["quality"], r["sd"]) for r in shown["runs"]} == dict(seen.scores.quality)
+    assert tuple(r["id"] for r in shown["runs"] if r["cut"]) == seen.scores.cut
+
+
+def test_why_a_reading_is_not_used(shell):
+    drawn = rows(shell)
+    ident = drawn[0].row["id"]
+    shell.app.log.append([
+        testing.a_score("s-first", ident, value=0.4), testing.a_score("s-second", ident, value=0.5, replaces="s-first"),
+        testing.a_score("s-other", ident, judge="zed"), testing.a_score("s-scale", ident, judge="ana", value=4,
+                                                                        scale="linear", range=[1, 5]),
+        testing.a_score("s-null", ident, judge="ana", value=None)])
+    shown = shell.json("score", "show")
+    held = {r["id"]: (r["used"], r["why"]) for r in of_run(shown, ident)["readings"]}
+    assert held == {"s-first": (False, readings.REPLACED), "s-second": (True, None), "s-other": (False, readings.JUDGE),
+                    "s-scale": (False, readings.SCALE), "s-null": (False, readings.NULL)}
+    assert {s["id"] for s in shown["skipped"]} == {"s-first", "s-other", "s-scale", "s-null"}
+    assert {j["id"]: j["readings"] for j in shown["judges"]} == {"ana": 0, "j1": 1}
+    assert next(j for j in shown["judges"] if j["id"] == "ana")["bias"] is None, "missing is not zero"
+    text = shell("score", "show")
+    assert f"s-first  j1: 0.4 (not used: {readings.REPLACED})" in text and "s-null  ana: no score (not used" in text
+    assert "judge       ana (person): bias unknown, noise unknown, 0 readings" in text
+
+
+def test_the_readings_of_a_failed_run_are_not_used(shell):
+    drawn = rows(shell)
+    shell.app.log.append([s for d in drawn for s in d.scores])
+    run = {**builders.planned(TRUTH, PLAN)[0], "id": "r-failed", "pair": "t1#9"}
+    failed = {**builders.draw_run(TRUTH, PLAN, run, 0, 99).row, "status": "failed"}
+    shell.app.log.append([failed, testing.a_score("s-failed", "r-failed")])
+    run = of_run(shell.json("score", "show"), "r-failed")
+    assert run["used"] is False and run["quality"] is None
+    [held] = run["readings"]
+    assert (held["id"], held["used"], held["why"]) == ("s-failed", False, "the run is not used: failed")
+    assert "no quality, not used: failed" in shell("score", "show")
+
+
+def test_a_cut_quality_is_marked(shell):
+    drawn = rows(shell)
+    for d in drawn[:-1]:
+        shell.app.log.append([testing.a_score(f"s-{judge}-{d.row['id']}", d.row["id"], judge=judge, value=value)
+                              for judge, value in (("j1", 0.2), ("ana", 0.8))])
+    last = drawn[-1].row["id"]
+    shell.app.log.append([testing.a_score("s-last", last, value=1.0)])
+    shown = shell.json("score", "show")
+    assert of_run(shown, last)["quality"] == 1.0 and of_run(shown, last)["cut"] is True
+    assert [w["code"] for w in shown["warnings"]].count("quality_cut") == 1
+    assert "cut to the range" in shell("score", "show")
+
+
+def test_a_held_back_task_shows_no_numbers(shell):
+    plan = builders.Plan(blocks=2, held_back=("t3",))
+    drawn = rows(shell, plan=plan)
+    run = {**builders.planned(TRUTH, plan)[0], "id": "r-held", "task_id": "t3", "pair": "t3#1"}
+    held = builders.draw_run(TRUTH, plan, run, 0, 99)
+    shell.app.log.append([held.row, *(s for d in (*drawn, held) for s in d.scores)])
+    shown = shell.json("score", "show")
+    run = of_run(shown, "r-held")
+    assert run["held_back"] and run["quality"] is None and run["sd"] is None and run["cut"] is None
+    assert run["readings"] and all(r["value"] is None and r["sd"] is None and r["used"] for r in run["readings"])
+    others = [r for r in shown["runs"] if r["id"] != "r-held"]
+    assert others and not any(r["held_back"] for r in others)
+    assert "r-held  old on t3: held back, no numbers" in shell("score", "show")
+
+
+def test_the_text_is_made_from_what_is_shown(shell):
+    from loopmath.cmd.score import show
+
+    shell.app.log.append([s for d in rows(shell) for s in d.scores])
+    assert shell("score", "show") == show.as_text(shell.json("score", "show"))
+
+
+def test_show_writes_nothing_and_needs_a_known_experiment(shell):
+    shell("score", "show", code=1)
+    rows(shell)
+    before = len(list(shell.app.log.read()))
+    shell("score", "show")
+    assert len(list(shell.app.log.read())) == before
+    shell("score", "show", "--experiment", "exp-2", code=2)
+    assert "exp-2" in shell.err
+
+
+def test_show_works_with_the_fake_scorer(tmp_path, capsys):
+    shell = Shell(build(home=tmp_path / "home"), capsys)
+    shell.app.log.append([s for d in rows(shell) for s in d.scores])
+    assert all(r["quality"] is not None for r in shell.json("score", "show")["runs"])
