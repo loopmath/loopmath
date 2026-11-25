@@ -2,7 +2,8 @@
 
 A form names the run, the step and what to score. It never names the candidate: a plan with an id or a reference that
 spells out an arm, a model or a model family is refused, as when the plan is made, and so is a form with such an id in
-it. Its components and its reviewer are not looked at: they are the same for every candidate.
+it. Its assignments are not looked at, which the plan numbers, nor its components and its reviewer, which are the same
+for every candidate.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ NOT_BLIND = ("the sheet would not be blind: {n} of {of} assignments have {what} 
              "outputs/r001), take the study in under those ids, fit again and make a new plan")
 CHANGED = ('the assignment "{assignment}" has another answer already, "{before}"; a row that corrects it names it in a '
            'column "replaces"')
-SHOWN = ("assignment", "run", "a", "b", "step", "item")  # what a form says of a candidate's work
+SHOWN = ("run", "a", "b", "step", "item")  # what a form says of a candidate's work
 
 
 def blank(plan: str, fit: str, folder: Path) -> tuple[str | None, str | None]:
