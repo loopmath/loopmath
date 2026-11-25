@@ -23,7 +23,6 @@ import pytest
 import simdata
 from scipy.special import expit
 
-from loopmath import harness as H
 from loopmath.belief import fit as F
 from loopmath.belief.design import factor_node, rows_for_config
 from loopmath.belief import sampled as S
@@ -34,6 +33,7 @@ from loopmath.store.config import ConfigError, coerce, known_key
 
 NOW = datetime.fromisoformat("2026-10-20T12:00:00-07:00")
 KEY = "belief.success_head"
+HARNESS = "loopmath.harness/0.1"  # the schema of a harness record
 PART = "plugin:lint"
 NODE = factor_node("claude-code", PART)
 PAIR_EXT = "dev.loopmath.pair"
@@ -62,9 +62,9 @@ def paired_store(seed: int, pairs: int, effect: float, *, intercept: float = 0.3
         task = simdata.make_task(rng, i, n_tasks=0)
         tasks.append(task)
         for arm, fs in (("without", []), ("with", [PART])):
-            rec = {"schema": H.SCHEMA, "digest": f"sha256:{2 * i + (arm == 'with'):064x}", "parent": None,
+            rec = {"schema": HARNESS, "digest": f"sha256:{2 * i + (arm == 'with'):064x}", "parent": None,
                    "source": "sim", "factors": fs}
-            d = simdata.simulate_run(truth, task, cfg, f"run_pf{seed}_{i:04d}_{arm}", rng, source="user", harness=rec)
+            d = simdata.logged_run(truth, task, cfg, f"run_pf{seed}_{i:04d}_{arm}", rng, source="user", harness=rec)
             d["run"]["ext"][PAIR_EXT] = {"pair": f"p{i:04d}", "arm": arm}
             docs.append(d)
     return docs, truth, cfg, tasks
@@ -485,14 +485,14 @@ def _ceiling_store(seed: int):
         task = simdata.make_task(rng, i, n_tasks=0)
         tasks.append(task)
         for arm, fs in (("without", []), ("with", [PART])):
-            rec = {"schema": H.SCHEMA, "digest": f"sha256:{2 * i + (arm == 'with'):064x}", "parent": None,
+            rec = {"schema": HARNESS, "digest": f"sha256:{2 * i + (arm == 'with'):064x}", "parent": None,
                    "source": "sim", "factors": fs}
-            d = simdata.simulate_run(truth, task, cfg, f"run_pc{seed}_{i:04d}_{arm}", rng, source="user", harness=rec)
+            d = simdata.logged_run(truth, task, cfg, f"run_pc{seed}_{i:04d}_{arm}", rng, source="user", harness=rec)
             d["run"]["ext"][PAIR_EXT] = {"pair": f"p{i:04d}", "arm": arm}
             docs.append(d)
     for i in range(300):
         task = simdata.make_task(rng, 5_000 + i, n_tasks=0)
-        docs.append(simdata.simulate_run(truth, task, ceiling, f"run_pc{seed}_x{i:04d}", rng, source="user"))
+        docs.append(simdata.logged_run(truth, task, ceiling, f"run_pc{seed}_x{i:04d}", rng, source="user"))
     return docs, truth, cfg, tasks
 
 
@@ -522,7 +522,7 @@ def test_identified_means_a_measured_contrast_within_the_level(tmp_path, short_c
     mixed = simdata.config(simdata.SOLO, simdata.Setting("codex", "claude-opus-9", "high"))
     truth = simdata.Truth(np.random.default_rng(99))
     rng = np.random.default_rng(22)
-    docs += [simdata.simulate_run(truth, simdata.make_task(rng, i, n_tasks=80), mixed, f"run_mx_{i:04d}", rng,
+    docs += [simdata.logged_run(truth, simdata.make_task(rng, i, n_tasks=80), mixed, f"run_mx_{i:04d}", rng,
                                   source="user") for i in range(60)]
     state = _fit(tmp_path, docs, METHOD)
     heads = F.collect_rows(docs, now=NOW)[0]

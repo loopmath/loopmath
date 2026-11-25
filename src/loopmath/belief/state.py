@@ -49,7 +49,7 @@ import math
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, NamedTuple, Sequence
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 from numpy.polynomial.hermite_e import hermegauss
@@ -62,8 +62,8 @@ from ..types import (
     Prediction, ScorePrediction, Task,
 )
 from .compose import Intervals, RunDraws, compose, cost_per_round, interval, ranges
-from .design import (Structure, cost_rest, fit_seat_rule, gate_rest, other_design, run_rest, split_factor_node,
-                     structure, task_features, task_terms)
+from .design import (CANDIDATE_DESIGN_VERSION, Structure, cost_rest, fit_seat_rule, gate_rest, other_design, run_rest,
+                     split_factor_node, structure, task_features, task_terms)
 from .forest import LEVEL_ALIASES, canonical_model_id, default_scale, display_level, level_of, node_key, scale_group
 from .block import BlockFactor, blocks, leading_diagonal
 from .gaussian import _cho, cov_factor
@@ -426,13 +426,13 @@ class FitState:
     """The belief state of one fit (types.BeliefState)."""
 
     def __init__(self, path: Path, *, meta: dict | None = None, heads: dict[str, HeadState] | None = None,
-                 design: dict | None = None):
+                 design: dict | None = None, arrays: Mapping[str, np.ndarray] | None = None):
         self.path = Path(path)
         self.meta = meta if meta is not None else json.loads((self.path / "meta.json").read_text(encoding="utf-8"))
         self.fit_id: str = self.meta.get("fit") or self.path.name
         self.created_at: str = self.meta.get("created_at", "")
         self._design = design
-        self._npz = None
+        self._npz: Mapping[str, np.ndarray] | None = arrays  # None: `state.npz` in the folder, when it is asked for
         self._cache: dict = {}
         # spec 04 section 3: every draw is seeded from the fit's input hash, so identical fits give identical
         # output; fits before 0.2.1 have no `seed_key` and keep their fit id
@@ -476,7 +476,7 @@ class FitState:
         def load(part: str) -> np.ndarray | None:
             npz = self._file()
             name = f"{key}__{part}"
-            return npz[name] if name in npz.files else None
+            return npz[name] if name in npz else None
 
         return load
 
@@ -519,10 +519,13 @@ class FitState:
             return 1.0
         return self.timebox_effort if self.resolve_task(task)[1]["horizon"]["used"] else 1.0
 
-    def _plan(self, config: Configuration, effort: float = 1.0, factors: Sequence[str] = ()) -> dict:
+    def _plan(self, config: Configuration, effort: float = 1.0, factors: Sequence[str] = (), flow: str | None = None,
+              candidate: tuple[str, ...] = ()) -> dict:
         """The configuration's rows without the task part; `effort` from `effort_for(task)`, `factors` the harness
-        factors every piece runs with (`spec/harness.md`; none: the bare harness labels, as in 0.2.8)."""
-        st = structure(config, factors)
+        factors every piece runs with (`spec/harness.md`; none: the bare harness labels, as in 0.2.8). `flow` and
+        `candidate` (`design.candidate_nodes`) are those of the runs the rows are to be read with. The settings' options
+        are in the rows of a fit that may have their nodes (design version 6), and in those of no other."""
+        st = structure(config, factors, flow, candidate, self.meta.get("design_version") == CANDIDATE_DESIGN_VERSION)
         cost = {}
         for piece in st.pieces:
             rounds = st.k_max if st.piece_loop.get(piece) is not None else 1

@@ -31,7 +31,7 @@ def _bundle(user_runs: int) -> list[tuple[str, dict]]:
         for i in range(n):
             task = simdata.make_task(rng, i, n_tasks=40)
             cfg = simdata.config(simdata.SOLO, (OPUS, FABLE)[i % 2])
-            out.append((origin, simdata.simulate_run(truth, task, cfg, f"run_{origin}{i:04d}", rng, source=origin)))
+            out.append((origin, simdata.logged_run(truth, task, cfg, f"run_{origin}{i:04d}", rng, source=origin)))
     return out
 
 

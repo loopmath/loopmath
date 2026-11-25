@@ -20,18 +20,19 @@ import time
 import tomllib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple
 
 import numpy as np
 from scipy import sparse
 
 from ..taskmodel import FeatureConfigError, FeatureSet
+from ..types import AcceptanceRule, Evidence
 from . import design as design_rows
 from . import priors as prior_data
-from .design import (DESIGN_VERSION, SEED_VERSION, Term, Unusable, cost_row, gate_row, parse_run, run_row,
+from .design import (DESIGN_VERSION, SEED_VERSION, Paid, Term, Unusable, cost_row, gate_row, parse_run, run_row,
                      structure, task_features, task_terms)
 from .features import FeatureTally, add_horizon, drop_features, horizon_nodes, horizon_specs
 from .block import leaf_split
@@ -40,8 +41,8 @@ from .pricing import PRICE_NODE, PRICE_PRIOR_SD, STREAMS, fit_offsets, price_ter
 from .gaussian import N_DRAWS, Factors, GaussianHead, HeadFit, LogisticHead, Prior
 from .integrated import SUCCESS_HEAD_KEY, integrate_success, success_method
 from .level import INTERCEPT_SD, USER_LEVEL, LevelSettings, level_settings, shipped
-from .outcome import unreadable_signals
-from .state import SCORE_CLAMP, inverse_transform, transform  # noqa: F401  (re-exported)
+from .outcome import TIER_Q, unreadable_signals
+from .state import SCORE_CLAMP, FitState, inverse_transform, transform  # noqa: F401  (re-exported)
 
 FIT_LOCK = ".fit.lock"
 KEEP_FITS = 5  # The newest fits kept, besides the ones a receipt or stored recommendation names
@@ -175,6 +176,8 @@ class HeadRows:
     prices: dict = field(default_factory=dict)  # cost head: the fit's price offsets (pricing.fit_offsets)
     # success head, with a configured q only: each row's w under the built-in q, which the seed hashes (0.2.7)
     seed_w: list[float] = field(default_factory=list)
+    # cost head: the runs whose dollars are known as one sum, a row for each attempt of each, with the log of the sum
+    whole: HeadRows | None = None
 
     def add(self, terms, y, w, run, source, ttype):
         self.rows.append(terms)
@@ -183,6 +186,14 @@ class HeadRows:
         self.runs.append(run)
         self.sources.append(source)
         self.types.append(ttype)
+
+
+class RunQuality(NamedTuple):
+    """What a scorer says of a run, in place of what the fit would read from the run's own signals."""
+
+    score: str  # the score's name: no reading of that name on the run is read
+    value: float | None  # from 0 to 1, where more is better; None: the run has none
+    accepted: bool | None = None  # whether that is accepted; None: nothing says from where it would be
 
 
 def _excluded(source: str, without: tuple[str, ...]) -> bool:
@@ -194,13 +205,14 @@ def _excluded(source: str, without: tuple[str, ...]) -> bool:
 
 def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[str, ...] = (),
              now: datetime | None = None, q_by_tier: dict[str, float] | None = None,
-             dropped: Counter | None = None, overlap: Counter | None = None):
+             dropped: Counter | None = None, overlap: Counter | None = None,
+             paid: Mapping[str, Paid] | None = None):
     """The documents `collect_rows` reads, as `(origin, document, ParsedRun)` in order, with its admission rules:
     origins in `without`, the store's copy over a shipped one, unusable documents, repeated run ids and sources in
     `without`. `dropped` and `overlap` take the counts `collect_rows` reports. A flow run is parsed with no
     combined quality (`quality=(None, None)`), so admission fits nothing. A document or `run` that is not an
     object is unreadable before any rule reads its run id; a run whose signals no reader can walk
-    (`outcome.unreadable_signals`) is unreadable before it is parsed."""
+    (`outcome.unreadable_signals`) is unreadable before it is parsed. `paid` is as `collect_rows` takes it."""
     dropped = Counter() if dropped is None else dropped
     overlap = Counter() if overlap is None else overlap
     now = now or datetime.now().astimezone()
@@ -228,7 +240,8 @@ def admitted(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[s
             dropped[shape] += 1
             continue
         try:
-            pr = parse_run(doc, now=now, origin=origin, q_by_tier=q_by_tier, quality=(None, None))
+            pr = parse_run(doc, now=now, origin=origin, q_by_tier=q_by_tier, quality=(None, None),
+                           paid=(paid or {}).get(str((doc.get("run") or {}).get("id")), Paid()))
         except Unusable as exc:
             dropped[str(exc)] += 1
             continue
@@ -252,8 +265,15 @@ def _flow_run(doc: dict) -> bool:
 def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tuple[str, ...] = (),
                  now: datetime | None = None, features: FeatureSet | None = None,
                  q_by_tier: dict[str, float] | None = None, own_success: bool = False,
-                 seats: str = design_rows.SEAT_RULE):
+                 seats: str = design_rows.SEAT_RULE, quality: Mapping[str, RunQuality] | None = None,
+                 candidates: Mapping[str, tuple[str, ...]] | None = None,
+                 paid: Mapping[str, Paid] | None = None):
     """Rows of every head from run documents, plus counts of what was used and dropped.
+
+    `quality` gives, by run id, what a scorer says of a run (`RunQuality`). Such a run's score and success rows come
+    from it, and no judge fit is made for it. `candidates` gives, by run id, the nodes of the run's candidate
+    (`design.candidate_nodes`), which then are in its rows. `paid` gives, by run id, the dollars of a run
+    (`design.parse_run`), which then are not priced here. Where they are one sum, they are in `HeadRows.whole`.
 
     `seats` (config `belief.seat_weights`, `design.seat_rule`): the seat rule of the success and score rows.
 
@@ -286,6 +306,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     features = features or FeatureSet()
     tally = FeatureTally(features)
     heads = {name: HeadRows(name, *HEAD_KIND[name]) for name in HEAD_KIND}
+    whole = HeadRows("cost", *HEAD_KIND["cost"])
     configured_q = custom_q(q_by_tier) is not None
     score_raw: dict[str, list] = defaultdict(list)
     score_meta: dict[str, Counter] = defaultdict(Counter)
@@ -300,8 +321,18 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     model_streams: dict[str, list[float]] = defaultdict(lambda: [0.0] * len(STREAMS))
     variants: dict[str, dict] = {}  # the harness records read, by digest (`spec/harness.md`)
     flow_runs: list[tuple] = []  # (document, ParsedRun, run row, task type): success and score rows come last
+    quality, candidates = quality or {}, candidates or {}
+    unit = {q.score for q in quality.values()}  # the scores that are a scorer's, from 0 to 1
+
+    def on_scale(name: str, meta: Mapping[str, Any]) -> bool:
+        """Whether a reading can stand beside the other runs': where a scorer gives the score, only one from 0 to 1."""
+        if name not in unit or (meta.get("scale"), meta.get("better") or "higher") == ("fraction", "higher"):
+            return True
+        dropped[f"score {name} on another scale"] += 1
+        return False
+
     for _, doc, pr in admitted(docs, without=without, now=now, q_by_tier=q_by_tier, dropped=dropped,
-                               overlap=overlap):
+                               overlap=overlap, paid=paid):
         if pr.source == "user" and pr.task.extra.get("source_label"):
             labels[pr.task.extra["source_label"]] += 1
         for reason, n in pr.dropped.items():
@@ -311,7 +342,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
         tally.add(pr.task, task_features(pr.task, features), pr.run_id, pr.source)
         chain = [n for n, _, _ in task_terms(pr.task, pr.source) if n.split(":", 1)[0] in TASK_LEVELS]
         config_support[pr.config.id].update(chain + ["all"])
-        st = structure(pr.config, pr.factors, pr.flow)
+        st = structure(pr.config, pr.factors, pr.flow, candidates.get(pr.run_id, ()), options=True)
         if pr.harness is not None:
             _add_variant(variants, pr, st)
         ttype = pr.task.type
@@ -329,32 +360,46 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             if a.usd and a.tokens:
                 heads["rate"].add(terms, math.log(a.usd) - math.log(a.tokens), a.weight, pr.run_id, pr.source,
                                   ttype)
+        if pr.whole is not None:
+            heads["cost"].not_repriced += not pr.whole.repriced
+            for piece, k, setting in pr.whole.attempts:
+                whole.add(cost_row(pr.task, pr.source, st, piece, k, setting, features), math.log(pr.whole.usd), 1.0,
+                          pr.run_id, pr.source, ttype)
+                model_runs[setting.model].add(pr.run_id)
         for gi, k, passed in pr.gates:
             heads["gate"].add(gate_row(pr.task, pr.source, st, st.gates[gi], k, features), 1.0 if passed else 0.0,
                               1.0, pr.run_id, pr.source, ttype)
         row = run_row(pr.task, pr.source, st, features, seats)
-        if _flow_run(doc):
+        said = quality.get(pr.run_id)
+        if said is None and _flow_run(doc):
             flow_runs.append((doc, pr, row, ttype))
             continue
         ev = pr.evidence
+        if said is not None:
+            ev = _as_said(doc, pr.rule, said, now=now, q_by_tier=q_by_tier)
+            pr.score_meta[said.score] = {"scale": "fraction", "better": "higher", "unit": None}
         if own_success and shipped(pr.source):
             ev = None
         if ev is not None and ev.z is not None:
             heads["success"].add(row, float(ev.z), float(ev.q), pr.run_id, pr.source, ttype)
             if configured_q:  # z and the tier do not depend on q, so this read differs from `ev` in q only
-                heads["success"].seed_w.append(float(design_rows.run_evidence(doc, pr.rule, now=now).q))
+                plain = (design_rows.run_evidence(doc, pr.rule, now=now) if said is None
+                         else _as_said(doc, pr.rule, said, now=now))
+                heads["success"].seed_w.append(float(plain.q))
         for name, value in (ev.scores if ev else {}).items():
             meta = pr.score_meta.get(name) or {}
+            if not on_scale(name, meta):
+                continue
             score_meta[name][(meta.get("scale") or "linear", meta.get("better") or "higher", meta.get("unit"))] += 1
             score_raw[name].append((row, float(value), pr.run_id, pr.source, ttype))
     if flow_runs:
         from ..flows import judges
 
-        quality = judges.quality_map([(doc, pr.rule) for doc, pr, _, _ in flow_runs])
+        fitted = judges.quality_map([(doc, pr.rule) for doc, pr, _, _ in flow_runs])
         for doc, pr, row, ttype in flow_runs:
             if own_success and shipped(pr.source):
                 continue  # as for every other shipped run: no success or score rows
-            value = quality.get(pr.run_id, (None, None))
+            value = fitted.get(pr.run_id, (None, None))
             ev = design_rows.run_evidence(doc, pr.rule, now=now, q_by_tier=q_by_tier, quality=value)
             for reason in judges.judged(doc, pr.rule.score.name).reasons if pr.rule.score is not None else ():
                 dropped[judges.DROP_COUNTS[reason.split(":", 1)[0]]] += 1
@@ -368,6 +413,8 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             metas = design_rows.run_score_meta(doc, ev, pr.rule)
             for name, v in (ev.scores or {}).items():
                 meta = metas.get(name) or {}
+                if not on_scale(name, meta):
+                    continue
                 score_meta[name][(meta.get("scale") or "linear", meta.get("better") or "higher",
                                   meta.get("unit"))] += 1
                 score_raw[name].append((row, float(v), pr.run_id, pr.source, ttype))
@@ -387,13 +434,35 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             dropped[f"score {name} below {MIN_SCORE_RUNS} runs"] += len(hr.runs)
     tally.nodes, tally.report = tally.admit()
     coding = tally.horizon_coding()  # the horizon terms need every run's horizon first (spec 04 section 1)
-    for hr in heads.values():
+    for hr in (*heads.values(), whole):
         hr.rows = add_horizon(drop_features(hr.rows, tally.nodes), hr.runs, tally.run_horizon, coding)
     add_prices(heads["cost"], {m: len(r) for m, r in model_runs.items()}, model_streams)
-    heads["rate"].prices = heads["cost"].prices  # the price per token carries the same offset (spec 04 section 2)
-    _price_rows(heads["rate"])
+    for hr in (heads["rate"], whole):  # the price per token carries the same offset (spec 04 section 2)
+        hr.prices = heads["cost"].prices
+        _price_rows(hr)
+    heads["cost"].whole = whole if whole.rows else None
     return (heads, score_info, dict(dropped), dict(runs_by_source), {c: dict(n) for c, n in config_support.items()},
             dict(checks), dict(overlap), dict(labels), tally, harness_variants(variants))
+
+
+def _as_said(doc: dict, rule: AcceptanceRule, said: RunQuality, *, now: datetime,
+             q_by_tier: dict[str, float] | None = None) -> Evidence:
+    """A run's outcome with a scorer's quality in place of its own readings of that score. Where the scorer says whether
+    the run is accepted, that is the outcome, whatever the run's own rule asks for, and as sure as a verified one: the
+    scorer took what its judges get wrong out already. Where it does not, the run's other signals count as they always
+    do."""
+    asks = rule.score is not None and rule.score.name == said.score
+    ev = design_rows.run_evidence(doc, replace(rule, score=None) if asks else rule, now=now, q_by_tier=q_by_tier,
+                                  quality=(None, None))
+    scores = {k: v for k, v in ev.scores.items() if k != said.score}
+    if said.value is not None:
+        scores[said.score] = float(said.value)
+    if said.accepted is not None:
+        return replace(ev, z=float(said.accepted), q=float({**TIER_Q, **(q_by_tier or {})}["verified"]),
+                       tier="verified", scores=scores)
+    if not asks or ev.z == 0.0 or any(r.startswith("unusable:") for r in ev.reasons):
+        return replace(ev, scores=scores)
+    return replace(ev, z=None, scores=scores)
 
 
 def _add_variant(variants: dict[str, dict], pr, st) -> None:
@@ -434,6 +503,21 @@ def _price_rows(hr: HeadRows) -> None:
         term = price_term(offsets, model) if model else ()
         rows.append(row + list(term) if term else row)
     hr.rows = rows
+
+
+def _whole_as_means(hr: HeadRows) -> None:
+    """The runs whose dollars are known as one sum as rows of the cost head, for the cost law that has a row for each
+    observation: each once, as `lookahead._explore_cost_obs` has a run, the mean of its attempts' rows."""
+    runs: dict[str, list[int]] = defaultdict(list)
+    for i, run in enumerate(hr.whole.runs):
+        runs[run].append(i)
+    for run, some in runs.items():
+        terms: dict[tuple[str, str | None], float] = defaultdict(float)
+        for i in some:
+            for node, parent, value in hr.whole.rows[i]:
+                terms[node, parent] += value / len(some)
+        hr.add([(n, p, v) for (n, p), v in terms.items()], hr.whole.y[some[0]] - math.log(len(some)), float(len(some)),
+               run, hr.whole.sources[some[0]], hr.whole.types[some[0]])
 
 
 def price_spec(hr: HeadRows) -> list:
@@ -694,11 +778,35 @@ def _settle_receipts(home: Path) -> tuple[list[str], str | None]:
     return out["rescored"], note
 
 
+@dataclass
+class Assembled:
+    """A belief in memory: what `fit` writes to a folder."""
+
+    meta: dict
+    design: dict
+    arrays: dict[str, np.ndarray]
+    check: Any = None  # the table of the PyMC check (`full`)
+
+    def state(self) -> FitState:
+        """The state that reads it."""
+        return FitState(Path(self.meta["fit"]), meta=self.meta, design=self.design, arrays=self.arrays)
+
+    def write(self, folder: Path) -> None:
+        """Write it to a folder that is there and empty; `meta.json` is the last file."""
+        np.savez(folder / "state.npz", **self.arrays)
+        _atomic_json(folder / "design.json", self.design)
+        if self.check is not None:
+            _atomic_json(folder / "pymc_check.json", self.check)
+        _atomic_json(folder / "meta.json", self.meta)
+
+
 def fit(home: Path, *, no_prior: bool = False, without: tuple[str, ...] = (), full: bool = False,
         now: datetime | None = None, docs: Iterable[dict] | None = None, bundle_dir: Path | None = None,
-        benchmarks: Path | None = None, eb: bool = True, wait_s: float = 0.0) -> Path:
-    """Build the belief and write `fits/<fit>/`; returns its path. A fit of the store's own runs (`docs` None)
-    first settles the receipts scored before 0.2.7 (`_settle_receipts`).
+        benchmarks: Path | None = None, eb: bool = True, wait_s: float = 0.0,
+        quality: Mapping[str, RunQuality] | None = None,
+        candidates: Mapping[str, tuple[str, ...]] | None = None) -> Path:
+    """Build the belief (`assemble`) and write `fits/<fit>/`; returns its path. A fit of the store's own runs (`docs`
+    None) first settles the receipts scored before 0.2.7 (`_settle_receipts`).
 
     Raises FitBusy, or UnknownSource / NothingToFit before any fit file is written.
     """
@@ -706,25 +814,11 @@ def fit(home: Path, *, no_prior: bool = False, without: tuple[str, ...] = (), fu
     fits = home / "fits"
     started = time.monotonic()
     now = now or datetime.now().astimezone()
-    without = tuple(without)
     with fit_lock(home, wait_s):
         remove_partials(home)
         settled, settle_note = _settle_receipts(home) if docs is None else ([], None)
-        config = _read_config(home)
-        success_head = success_method(config)  # `belief.success_head`: unset or `eb` is 0.3.1's head
-        raw_weight = config.get("benchmark_prior_weight")  # unset: each benchmark's own weight (spec 04 section 5)
-        weight = None if raw_weight is None else float(raw_weight)
-        try:
-            features, features_error = FeatureSet.from_config(config.get("features")), None
-        except FeatureConfigError as exc:  # a hand-edited config.toml: fit with the built-ins, say why
-            features, features_error = FeatureSet(), str(exc)
-        from ..store.config import Config
-        from .outcome import TIER_Q
-
-        # `outcome.q.<tier>`, read as `run finish` reads it; unset, the built-in q (0.2.6, fix (1))
-        q_by_tier = {tier: Config(home / "config.toml", config).q_for_tier(tier) for tier in TIER_Q}
-        level = level_settings(config)
-        seats = design_rows.seat_rule(config)  # `belief.seat_weights`: by role, or `average` (1/n, 0.4.1's rows)
+        said = {**({"receipts_rescored": len(settled)} if settled else {}),
+                **({"notes": [settle_note]} if settle_note else {})}
 
         def all_docs() -> Iterator[dict | tuple[str | None, dict]]:
             if docs is not None:
@@ -736,166 +830,197 @@ def fit(home: Path, *, no_prior: bool = False, without: tuple[str, ...] = (), fu
                 yield from prior_data.bundle_entries(bundle_dir)
                 yield from prior_data.shared_docs(home)
 
-        (heads_rows, score_info, dropped, runs_by_source, config_support, checks, overlap,
-         labels, tally, variants) = collect_rows(all_docs(), without=without, now=now, features=features,
-                                                 q_by_tier=q_by_tier, own_success=level.own_success,
-                                                 seats=seats)
-        removed = {k[len("without "):] for k in dropped if k.startswith("without ")}
-        unknown, known = unknown_sources(without, set(runs_by_source) | removed, bundle_dir)
-        if unknown:
-            raise UnknownSource(unknown_source_message(unknown, known))
-        if not any(hr.rows for hr in heads_rows.values()):
-            raise NothingToFit(_nothing_to_fit(no_prior, without, dropped))
-        specs, bench_weights = [], {}
-        if not no_prior and "benchmark" not in without:
-            specs = prior_data.benchmark_factors(benchmarks, weight=weight)
-            bench_weights = prior_data.benchmark_weights(benchmarks, weight=weight)
-            if level.benchmarks == "offset":  # success factors by offset and scale; cost and tokens as before
-                specs = [s for s in specs if s.head != "success"] + prior_data.benchmark_offset_factors(
-                    benchmarks, alpha=level.alpha, gap_scale=level.gap_scale, transfer_sd=level.transfer_sd,
-                    effort_sd=level.effort_sd, weight=weight)
-        key_settings = {"no_prior": no_prior, "without": sorted(without), "eb": eb, "benchmark_prior_weight": weight}
-        if level.key():  # 0.3.5's defaults keep 0.3.5's seed keys
-            key_settings["level"] = repr(sorted(level.key().items()))
-        seed_key = input_key(heads_rows, specs, key_settings)
-        forest = Forest()
-        fitted = {}
-        from .cost_recipe import fit_recipe
-
-        # Explicit legacy/shared, custom-factor and no-prior fits retain their
-        # original cost law. The default source-backed store uses FrontierCost.
-        setting_cost = (not no_prior and "benchmark" not in without and benchmarks is None
-                        and level.store and level.cost_level == "store" and level.cost_level_sd == .5
-                        and not any(s.head == "cost" for s in specs))
-        for name, hr in heads_rows.items():
-            head_specs = [s for s in specs if s.head == name]
-            if not hr.rows and not (level.store and name == "success"):  # a store level fits success unseen
-                continue
-            nodes = horizon_nodes(hr.rows)
-            if nodes:  # the horizon priors, --no-prior included (spec 04 section 1)
-                head_specs += horizon_specs(name, "rate" if name == "rate" else hr.kind, nodes)
-            if name in ("cost", "rate"):  # the price offset (spec 04 section 2)
-                head_specs += price_spec(hr)
-            if name in KEY_ONLY:  # 0.2.7's tokens head: its nodes enter the index where they did, unfitted
-                build_matrix(hr.rows, forest, [(n, p) for spec in head_specs for n, p, _ in spec.terms])
-                continue
-            if name == "cost" and setting_cost:
-                # Register the original nodes in their original order before the
-                # other heads: their arrays and random streams stay identical.
-                build_matrix(hr.rows, forest, [(n, p) for spec in head_specs for n, p, _ in spec.terms]
-                             + [(USER_LEVEL, None)])
-                continue
-            # 0.3.5's call when no level key is set
-            fitted[name] = (fit_head(hr, forest, head_specs, eb=eb, level=level.for_head(name)) if level.key()
-                            else fit_head(hr, forest, head_specs, eb=eb))
-        if setting_cost and heads_rows["cost"].rows:
-            fitted["cost"] = fit_recipe(heads_rows["cost"], forest, eb=eb)
         fit_id = new_fit_id(fits, now)
+        built = assemble(all_docs(), fit_id=fit_id, config=_read_config(home), no_prior=no_prior, without=without,
+                         full=full, now=now, bundle_dir=bundle_dir, benchmarks=benchmarks, eb=eb, quality=quality,
+                         candidates=candidates, said=said, started=started)
         partial = fits / f"{fit_id}.partial"
         partial.mkdir(parents=True)
-        success_arrays = {}
-        if success_head != "eb" and "success" in fitted:  # the opt-in head (integrated.py); unset, 0.3.1's
-            success_arrays = integrate_success(fitted["success"], seed_for(seed_key, "success"), forest.parents)
-        arrays = {}
-        for name, h in fitted.items():
-            key = name.replace(":", "@")
-            res: HeadFit = h["fit"]
-            arrays[f"{key}__nodes"] = np.array([forest.index[n] for n in h["node_ids"]], dtype=np.int64)
-            arrays[f"{key}__ids"] = np.array(h["node_ids"], dtype=str)
-            arrays[f"{key}__mean"] = res.mean
-            # The sparse posterior precision, not its dense factor or the draws; the state
-            # rebuilds both on first use (a dense 4,808-node factor was 185 MB per head)
-            arrays[f"{key}__P_data"] = res.precision.data
-            arrays[f"{key}__P_indices"] = res.precision.indices.astype(np.int32)
-            arrays[f"{key}__P_indptr"] = res.precision.indptr.astype(np.int64)
-        arrays.update(success_arrays)
-        np.savez(partial / "state.npz", **arrays)
-        task_support: dict[str, int] = {}
-        for h in fitted.values():
-            for node, (n, _) in h["support"].items():
-                if node.split(":", 1)[0] in TASK_LEVELS:
-                    task_support[node] = max(task_support.get(node, 0), n)
-        score_types = {}
-        for name, hr in heads_rows.items():
-            if name.startswith("score:") and name in fitted:
-                pairs = set(zip(hr.runs, hr.types))
-                score_types[name] = dict(Counter(t for _, t in pairs))
-        design = {"nodes": forest.to_json(),
-                  "support": {name: h["support"] for name, h in fitted.items()},
-                  "task_support": task_support, "score_support_by_type": score_types,
-                  "config_support": config_support,
-                  "task_features": tally.task_values(tally.report["admitted"])}
-        if variants:  # only with a harness record, so a store without one writes 0.2.8's design.json
-            design["harness_variants"] = variants
-        _atomic_json(partial / "design.json", design)
-        meta = {
-            "fit": fit_id, "created_at": now.isoformat(timespec="seconds"), "code_version": _code_version(),
-            "seed_key": seed_key, **({"outcome_q": custom_q(q_by_tier)} if custom_q(q_by_tier) else {}),
-            **({"receipts_rescored": len(settled)} if settled else {}),
-            **({"notes": [settle_note]} if settle_note else {}),
-            "timebox_effort": design_rows.TIMEBOX_EFFORT_COST,
-            "timebox_terms": list(design_rows.TIMEBOX_LEVELS),
-            "options": {"no_prior": no_prior, "without": list(without), "full": full, "eb": eb,
-                        "benchmark_prior_weight": weight, "benchmark_weights": bench_weights},
-            "runs_by_source": runs_by_source,
-            "n_runs": {"prior": sum(v for k, v in runs_by_source.items() if k != "user"),
-                       "user": runs_by_source.get("user", 0)},
-            "shipped_overlap": overlap,
-            "user_labels": labels,
-            "dropped": dropped,
-            "not_model_attempts": checks,
-            "heads": {name: {"engine": h["engine"], "kind": h["kind"], "sigma": float(h["fit"].sigma),
-                             "phi": h["phi"], "n_rows": h["n_rows"], "n_runs": h["n_runs"],
-                             "rows_by_source": _rows_by_source(heads_rows[name]),
-                             "rows_not_repriced": heads_rows[name].not_repriced,
-                             "center": h["center"], "scale": h["scale"], "baseline": h["baseline"],
-                             "iterations": h["fit"].iterations, "optimizer": h["fit"].info,
-                             "log_evidence": _finite(h["fit"].log_evidence), "factors": h["factors"],
-                             **({"recipe": h["recipe"]} if "recipe" in h else {}),
-                             "seed": seed_for(seed_key, name)}
-                      for name, h in fitted.items()},
-            "scores": score_info,
-            "draws": N_DRAWS,
-            "design_version": DESIGN_VERSION,
-            "features": {**tally.report, **({"error": features_error} if features_error else {})},
-            "horizons": tally.horizon_report(),
-            "price_offsets": heads_rows["cost"].prices,
-            # the cheapest rate of each priced model, $ per token: a draw's tokens never cost less (spec 04 section 3)
-            "rate_floors": rate_floors(design_rows._price_table()),
-        }
-        if full:
-            meta["full"] = _full_check({n: h for n, h in fitted.items() if "recipe" not in h})
-            if setting_cost:
-                meta["full"]["cost_note"] = "FrontierCost setting-mean Gaussian law; hierarchical PyMC check not applicable"
-            table = meta["full"].pop("table", None)
-            if table is not None:
-                _atomic_json(partial / "pymc_check.json", table)
-        if success_head != "eb":  # an opt-in fit: 0.3.1 refuses design version 5
-            meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
-            meta.setdefault("model_options", {})[SUCCESS_HEAD_KEY] = success_head
-            if "success" in fitted:
-                meta["heads"]["success"]["method"] = success_head
-        if level.key():  # a store level or benchmark transfer: older loopmath refuses the fit (design version 5)
-            meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
-            meta.setdefault("model_options", {}).update({"belief.level": level.level,
-                                                         "belief.shipped_success": level.shipped_success,
-                                                         "belief.benchmark_factors": level.benchmarks})
-            meta["options"]["level"] = level.key()
-        if seats != design_rows.SEAT_AVERAGE:  # rows by a role rule: 0.4.1 and older refuse the fit by name
-            meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
-            meta.setdefault("model_options", {})[design_rows.SEAT_KEY] = seats
-        if "recipe" in fitted.get("cost", {}):
-            from .cost_recipe import METHOD, OPTION
-
-            meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
-            meta.setdefault("model_options", {})[OPTION] = METHOD
-        meta["seconds"] = round(time.monotonic() - started, 3)
-        _atomic_json(partial / "meta.json", meta)
+        built.write(partial)
         final = fits / fit_id
         os.replace(partial, final)
         point_latest(fits, fit_id)
         prune_fits(home)
         return final
+
+
+def assemble(docs: Iterable[dict | tuple[str | None, dict]], *, fit_id: str, config: Mapping[str, Any] | None = None,
+             no_prior: bool = False, without: Iterable[str] = (), full: bool = False, now: datetime | None = None,
+             bundle_dir: Path | None = None, benchmarks: Path | None = None, eb: bool = True,
+             quality: Mapping[str, RunQuality] | None = None,
+             candidates: Mapping[str, tuple[str, ...]] | None = None, paid: Mapping[str, Paid] | None = None,
+             said: Mapping[str, Any] | None = None, started: float | None = None) -> Assembled:
+    """The belief of some documents, in memory. It reads them, the packaged benchmark and price data, and nothing else:
+    `config` is the table of a config.toml. `quality`, `candidates` and `paid` are as `collect_rows` takes them, and
+    `said` is for the meta. Raises UnknownSource or NothingToFit."""
+    started = time.monotonic() if started is None else started
+    now = now or datetime.now().astimezone()
+    without, config = tuple(without), dict(config or {})
+    success_head = success_method(config)  # `belief.success_head`: unset or `eb` is 0.3.1's head
+    raw_weight = config.get("benchmark_prior_weight")  # unset: each benchmark's own weight (spec 04 section 5)
+    weight = None if raw_weight is None else float(raw_weight)
+    try:
+        features, features_error = FeatureSet.from_config(config.get("features")), None
+    except FeatureConfigError as exc:  # a hand-edited config.toml: fit with the built-ins, say why
+        features, features_error = FeatureSet(), str(exc)
+    from ..store.config import Config
+
+    # `outcome.q.<tier>`, read as `run finish` reads it; unset, the built-in q (0.2.6, fix (1))
+    q_by_tier = {tier: Config(Path("config.toml"), config).q_for_tier(tier) for tier in TIER_Q}
+    level = level_settings(config)
+    seats = design_rows.seat_rule(config)  # `belief.seat_weights`: by role, or `average` (1/n, 0.4.1's rows)
+    (heads_rows, score_info, dropped, runs_by_source, config_support, checks, overlap,
+     labels, tally, variants) = collect_rows(docs, without=without, now=now, features=features,
+                                             q_by_tier=q_by_tier, own_success=level.own_success,
+                                             seats=seats, quality=quality, candidates=candidates, paid=paid)
+    removed = {k[len("without "):] for k in dropped if k.startswith("without ")}
+    unknown, known = unknown_sources(without, set(runs_by_source) | removed, bundle_dir)
+    if unknown:
+        raise UnknownSource(unknown_source_message(unknown, known))
+    if not any(hr.rows or hr.whole for hr in heads_rows.values()):
+        raise NothingToFit(_nothing_to_fit(no_prior, without, dropped))
+    specs, bench_weights = [], {}
+    if not no_prior and "benchmark" not in without:
+        specs = prior_data.benchmark_factors(benchmarks, weight=weight)
+        bench_weights = prior_data.benchmark_weights(benchmarks, weight=weight)
+        if level.benchmarks == "offset":  # success factors by offset and scale; cost and tokens as before
+            specs = [s for s in specs if s.head != "success"] + prior_data.benchmark_offset_factors(
+                benchmarks, alpha=level.alpha, gap_scale=level.gap_scale, transfer_sd=level.transfer_sd,
+                effort_sd=level.effort_sd, weight=weight)
+    key_settings = {"no_prior": no_prior, "without": sorted(without), "eb": eb, "benchmark_prior_weight": weight}
+    if level.key():  # 0.3.5's defaults keep 0.3.5's seed keys
+        key_settings["level"] = repr(sorted(level.key().items()))
+    seed_key = input_key(heads_rows, specs, key_settings)
+    forest = Forest()
+    fitted = {}
+    from .cost_recipe import fit_recipe
+
+    # Explicit legacy/shared, custom-factor and no-prior fits retain their
+    # original cost law. The default source-backed store uses FrontierCost.
+    setting_cost = (not no_prior and "benchmark" not in without and benchmarks is None
+                    and level.store and level.cost_level == "store" and level.cost_level_sd == .5
+                    and not any(s.head == "cost" for s in specs))
+    if heads_rows["cost"].whole and not setting_cost:
+        _whole_as_means(heads_rows["cost"])
+    for name, hr in heads_rows.items():
+        head_specs = [s for s in specs if s.head == name]
+        if not hr.rows and not (level.store and name == "success"):  # a store level fits success unseen
+            continue
+        nodes = horizon_nodes(hr.rows)
+        if nodes:  # the horizon priors, --no-prior included (spec 04 section 1)
+            head_specs += horizon_specs(name, "rate" if name == "rate" else hr.kind, nodes)
+        if name in ("cost", "rate"):  # the price offset (spec 04 section 2)
+            head_specs += price_spec(hr)
+        if name in KEY_ONLY:  # 0.2.7's tokens head: its nodes enter the index where they did, unfitted
+            build_matrix(hr.rows, forest, [(n, p) for spec in head_specs for n, p, _ in spec.terms])
+            continue
+        if name == "cost" and setting_cost:
+            # Register the original nodes in their original order before the
+            # other heads: their arrays and random streams stay identical.
+            build_matrix(hr.rows, forest, [(n, p) for spec in head_specs for n, p, _ in spec.terms]
+                         + [(USER_LEVEL, None)])
+            continue
+        # 0.3.5's call when no level key is set
+        fitted[name] = (fit_head(hr, forest, head_specs, eb=eb, level=level.for_head(name)) if level.key()
+                        else fit_head(hr, forest, head_specs, eb=eb))
+    if setting_cost and (heads_rows["cost"].rows or heads_rows["cost"].whole):
+        fitted["cost"] = fit_recipe(heads_rows["cost"], forest, eb=eb)
+    success_arrays = {}
+    if success_head != "eb" and "success" in fitted:  # the opt-in head (integrated.py); unset, 0.3.1's
+        success_arrays = integrate_success(fitted["success"], seed_for(seed_key, "success"), forest.parents)
+    arrays = {}
+    for name, h in fitted.items():
+        key = name.replace(":", "@")
+        res: HeadFit = h["fit"]
+        arrays[f"{key}__nodes"] = np.array([forest.index[n] for n in h["node_ids"]], dtype=np.int64)
+        arrays[f"{key}__ids"] = np.array(h["node_ids"], dtype=str)
+        arrays[f"{key}__mean"] = res.mean
+        # The sparse posterior precision, not its dense factor or the draws; the state
+        # rebuilds both on first use (a dense 4,808-node factor was 185 MB per head)
+        arrays[f"{key}__P_data"] = res.precision.data
+        arrays[f"{key}__P_indices"] = res.precision.indices.astype(np.int32)
+        arrays[f"{key}__P_indptr"] = res.precision.indptr.astype(np.int64)
+    arrays.update(success_arrays)
+    task_support: dict[str, int] = {}
+    for h in fitted.values():
+        for node, (n, _) in h["support"].items():
+            if node.split(":", 1)[0] in TASK_LEVELS:
+                task_support[node] = max(task_support.get(node, 0), n)
+    score_types = {}
+    for name, hr in heads_rows.items():
+        if name.startswith("score:") and name in fitted:
+            pairs = set(zip(hr.runs, hr.types))
+            score_types[name] = dict(Counter(t for _, t in pairs))
+    design = {"nodes": forest.to_json(),
+              "support": {name: h["support"] for name, h in fitted.items()},
+              "task_support": task_support, "score_support_by_type": score_types,
+              "config_support": config_support,
+              "task_features": tally.task_values(tally.report["admitted"])}
+    if variants:  # only with a harness record, so a store without one writes 0.2.8's design.json
+        design["harness_variants"] = variants
+    meta = {
+        "fit": fit_id, "created_at": now.isoformat(timespec="seconds"), "code_version": _code_version(),
+        "seed_key": seed_key, **({"outcome_q": custom_q(q_by_tier)} if custom_q(q_by_tier) else {}),
+        **(said or {}),
+        "timebox_effort": design_rows.TIMEBOX_EFFORT_COST,
+        "timebox_terms": list(design_rows.TIMEBOX_LEVELS),
+        "options": {"no_prior": no_prior, "without": list(without), "full": full, "eb": eb,
+                    "benchmark_prior_weight": weight, "benchmark_weights": bench_weights},
+        "runs_by_source": runs_by_source,
+        "n_runs": {"prior": sum(v for k, v in runs_by_source.items() if k != "user"),
+                   "user": runs_by_source.get("user", 0)},
+        "shipped_overlap": overlap,
+        "user_labels": labels,
+        "dropped": dropped,
+        "not_model_attempts": checks,
+        "heads": {name: {"engine": h["engine"], "kind": h["kind"], "sigma": float(h["fit"].sigma),
+                         "phi": h["phi"], "n_rows": h["n_rows"], "n_runs": h["n_runs"],
+                         "rows_by_source": _rows_by_source(heads_rows[name]),
+                         "rows_not_repriced": heads_rows[name].not_repriced,
+                         "center": h["center"], "scale": h["scale"], "baseline": h["baseline"],
+                         "iterations": h["fit"].iterations, "optimizer": h["fit"].info,
+                         "log_evidence": _finite(h["fit"].log_evidence), "factors": h["factors"],
+                         **({"recipe": h["recipe"]} if "recipe" in h else {}),
+                         "seed": seed_for(seed_key, name)}
+                  for name, h in fitted.items()},
+        "scores": score_info,
+        "draws": N_DRAWS,
+        "design_version": DESIGN_VERSION,
+        "features": {**tally.report, **({"error": features_error} if features_error else {})},
+        "horizons": tally.horizon_report(),
+        "price_offsets": heads_rows["cost"].prices,
+        # the cheapest rate of each priced model, $ per token: a draw's tokens never cost less (spec 04 section 3)
+        "rate_floors": rate_floors(design_rows._price_table()),
+    }
+    check = None
+    if full:
+        meta["full"] = _full_check({n: h for n, h in fitted.items() if "recipe" not in h})
+        if setting_cost:
+            meta["full"]["cost_note"] = "FrontierCost setting-mean Gaussian law; hierarchical PyMC check not applicable"
+        check = meta["full"].pop("table", None)
+    if success_head != "eb":  # an opt-in fit: 0.3.1 refuses design version 5
+        meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
+        meta.setdefault("model_options", {})[SUCCESS_HEAD_KEY] = success_head
+        if "success" in fitted:
+            meta["heads"]["success"]["method"] = success_head
+    if level.key():  # a store level or benchmark transfer: older loopmath refuses the fit (design version 5)
+        meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
+        meta.setdefault("model_options", {}).update({"belief.level": level.level,
+                                                     "belief.shipped_success": level.shipped_success,
+                                                     "belief.benchmark_factors": level.benchmarks})
+        meta["options"]["level"] = level.key()
+    if seats != design_rows.SEAT_AVERAGE:  # rows by a role rule: 0.4.1 and older refuse the fit by name
+        meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
+        meta.setdefault("model_options", {})[design_rows.SEAT_KEY] = seats
+    if "recipe" in fitted.get("cost", {}):
+        from .cost_recipe import METHOD, OPTION
+
+        meta["design_version"] = design_rows.OPT_IN_DESIGN_VERSION
+        meta.setdefault("model_options", {})[OPTION] = METHOD
+    if any(design_rows.is_candidate(n) for n in forest.ids):  # nodes of candidates: 0.4.6 and older refuse it
+        meta["design_version"] = design_rows.CANDIDATE_DESIGN_VERSION
+    meta["seconds"] = round(time.monotonic() - started, 3)
+    return Assembled(meta, design, arrays, check)
 
 
 def _rows_by_source(hr: HeadRows) -> dict[str, int]:

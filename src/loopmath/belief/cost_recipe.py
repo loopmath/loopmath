@@ -27,8 +27,10 @@ OPTION = "belief.cost_recipe"
 CONSTANT = "fixed:cost_anchor"
 PREFIXES = ("clevel:", "ctransfer:", "csetting:", "cstep:")
 GROUPS = ("level", "transfer", "setting", "steps")
+SUM_STEPS = 100  # the most repetitions to find the posterior mean of runs whose dollars are known as one sum
 EFFORT = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2}
-STRUCTURAL = {"model", "effort", "harness", "role", "step", "topology", "position", "round", "control", "hfactor"}
+STRUCTURAL = {"model", "effort", "harness", "role", "step", "topology", "position", "round", "control", "hfactor",
+              "candidate", "cpart"}  # with a candidate's nodes, so that each candidate has a cost cell of its own
 
 
 @lru_cache(maxsize=65536)
@@ -117,6 +119,71 @@ def noise_variance(recipe: dict, terms) -> float:
     return float(recipe["run_variance"].get(key, recipe["sigma0"] ** 2))
 
 
+def _sums(hr) -> dict[tuple[str, ...], tuple[list, list[float]]]:
+    """The runs whose dollars are known as one sum, by the settings of their attempts: the attempts' rows, and the
+    dollars of each run."""
+    runs: dict[str, tuple[list, float]] = {}
+    if hr.whole is not None:
+        for terms, y, run, source in zip(hr.whole.rows, hr.whole.y, hr.whole.runs, hr.whole.sources):
+            if source == "user" and describe(terms) is not None:
+                runs.setdefault(run, ([], math.exp(y)))[0].append(terms)
+    cells: dict[tuple[str, ...], tuple[list, list[float]]] = {}
+    for rows, usd in runs.values():
+        rows.sort(key=lambda terms: describe(terms)[0])
+        cells.setdefault(tuple(describe(terms)[0] for terms in rows), (rows, []))[1].append(usd)
+    return dict(sorted(cells.items()))
+
+
+def _matrix(rows, index: dict[str, int]) -> np.ndarray:
+    X = np.zeros((len(rows), len(index)))
+    for i, row in enumerate(rows):
+        for n, _, value in row:
+            X[i, index[n]] += value
+    return X
+
+
+def _add_sums(recipe: dict, sums: dict, index: dict[str, int], precision: np.ndarray, mean: np.ndarray) -> None:
+    """Bring in the runs whose dollars are known as one sum, each once and no part of it to any attempt: what a run is
+    expected to cost is the sum of what its attempts are. The log of that is taken as linear in their rows around the
+    posterior, which is found by repetition. A run's variance is shrunk as a setting's is, and is that of a setting that
+    has no attempt of its own dollars."""
+    seen = FrontierCost(np.ones(len(sums)))
+    of: dict[str, list[int]] = {}
+    for i, (cell, (_, dollars)) in enumerate(sums.items()):
+        for usd in dollars:
+            seen.add(i, usd)
+        for key in dict.fromkeys(cell):
+            of.setdefault(key, []).append(i)
+    seen.fit()
+    for key, some in of.items():
+        recipe["run_variance"].setdefault(key, float(np.average(seen.sig2[some], weights=seen.nc[some])))
+    rows = [terms for some, _ in sums.values() for terms in some]
+    sizes = [len(some) for some, _ in sums.values()]
+    owner, starts = np.repeat(np.arange(len(sums)), sizes), np.cumsum([0, *sizes[:-1]])
+    X = _matrix([row_terms(recipe, terms) for terms in rows], index)
+    Z, center = X[:, 1:], X[:, 0] + np.array([noise_variance(recipe, terms) for terms in rows]) / 2
+    aim, weights = seen._statistics()[0] + seen.sig2 / 2, seen.nc / seen.sig2
+    held, pull, cov = precision[1:, 1:].copy(), precision[1:, 1:] @ mean[1:], np.linalg.inv(precision[1:, 1:])
+    for _ in range(SUM_STEPS):
+        cov, now = (cov + np.linalg.inv(precision[1:, 1:])) / 2, mean[1:]
+        each = center + Z @ now + np.sum((Z @ cov) * Z, axis=1) / 2
+        top = np.maximum.reduceat(each, starts)
+        total = top + np.log(np.add.reduceat(np.exp(each - top[owner]), starts))
+        part = np.exp(each - total[owner])
+        A = np.zeros((len(sums), Z.shape[1]))
+        np.add.at(A, owner, part[:, None] * Z)
+        left = aim + np.sum((A @ cov) * A, axis=1) / 2 - total
+        precision[1:, 1:] = held + A.T @ (weights[:, None] * A)
+        # Below what was expected, the bend of the sum counts too: else the steps go back and forth between its parts.
+        bend = weights * np.maximum(-left, 0.0)
+        curve = precision[1:, 1:] - A.T @ (bend[:, None] * A) + Z.T @ ((bend[owner] * part)[:, None] * Z)
+        move = np.linalg.solve(curve, pull - held @ now + A.T @ (weights * left))
+        far = float(np.max(np.abs(Z @ move)))
+        mean[1:] = now + move * min(1.0, 1.0 / max(far, 1e-12))
+        if far < 1e-8:
+            break
+
+
 def fit_recipe(hr, forest, *, eb: bool) -> dict:
     recipe = source_prior()
     cells = {}
@@ -153,13 +220,11 @@ def fit_recipe(hr, forest, *, eb: bool) -> dict:
     # Fit unit Gaussian coefficients after FrontierCost has fitted their widths.
     # A deterministic centre is stored as coefficient 1 with negligible variance,
     # so the existing sparse fit reader and its exact rank-one updates still apply.
-    mapped = [row_terms(recipe, cells[k][1]) for k in keys]
-    nodes = [CONSTANT] + sorted({n for row in mapped for n, _, _ in row if n != CONSTANT})
+    mapped, sums = [row_terms(recipe, cells[k][1]) for k in keys], _sums(hr)
+    more = [row_terms(recipe, terms) for some, _ in sums.values() for terms in some]
+    nodes = [CONSTANT] + sorted({n for row in mapped + more for n, _, _ in row if n != CONSTANT})
     index = {n: i for i, n in enumerate(nodes)}
-    X = np.zeros((len(keys), len(nodes)))
-    for i, row in enumerate(mapped):
-        for n, _, value in row:
-            X[i, index[n]] += value
+    X = _matrix(mapped, index)
     Z = X[:, 1:]
     precision = np.eye(len(nodes))
     precision[0, 0] = 1e18
@@ -170,16 +235,19 @@ def fit_recipe(hr, forest, *, eb: bool) -> dict:
         weights = cm.nc / cm.sig2
         precision[1:, 1:] += Z.T @ (weights[:, None] * Z)
         mean[1:] = np.linalg.solve(precision[1:, 1:], Z.T @ (weights * (xbar - X[:, 0])))
+    if sums:
+        _add_sums(recipe, sums, index, precision, mean)
     for node in nodes:
         forest.add(node, None)
-    support = {n: [len({run for row, run, source in zip(hr.rows, hr.runs, hr.sources)
+    given = [seen for h in (hr, hr.whole) if h is not None for seen in zip(h.rows, h.runs, h.sources)]
+    support = {n: [len({run for row, run, source in given
                              if source == "user" and any(t[0] == n for t in row_terms(recipe, row))}), 0]
                for n in nodes}
     res = HeadFit("gaussian", mean, np.array(list(recipe["widths"].values())), sigma=recipe["sigma0"],
                   log_evidence=summary.get("log_evidence", 0.), precision=sparse.csr_matrix(precision), info=summary)
     return {"name": "cost", "engine": "gaussian", "kind": "cost", "node_ids": nodes, "fit": res,
             "phi": recipe["widths"], "center": 0., "scale": 1., "baseline": 0., "support": support,
-            "n_rows": sum(len(cells[k][2]) for k in keys), "n_runs": len(set(r for r, s in zip(hr.runs, hr.sources)
-                                                                          if s == "user")),
+            "n_rows": sum(len(cells[k][2]) for k in keys) + sum(len(dollars) for _, dollars in sums.values()),
+            "n_runs": len({run for _, run, source in given if source == "user"}),
             "factors": ["fixed source-only TB/price anchors; FrontierCost covariance and observed setting means"],
             "recipe": recipe}

@@ -50,6 +50,8 @@ DEFAULT_SCALES: dict[str, tuple[float, float, float]] = {
     "source": (0.3, 0.5, 0.5),
     "gate": (0.5, 0.7, 0.7),
     "hfactor": (0.2, 0.3, 0.3),  # a harness part present against absent, under its harness label
+    "candidate": (0.5, 0.7, 0.7),  # a candidate that is only a name: as wide as a topology, for it may be anything
+    "cpart": (0.3, 0.5, 0.5),  # a customer part at a value, as wide as a model within its family
 }
 HEAD_KIND_COLUMN = {"cost": 0, "logit": 1, "score": 2}
 
@@ -89,6 +91,7 @@ LEVEL_ALIASES = {
     "role": ("role", "role_family", "step"),
     "topology": ("topology", "position", "psrc"),
     "harness": ("harness", "hfactor"),
+    "candidate": ("candidate", "cpart"),
 }
 
 ROLE_WORDS = ("planner", "implementer", "reviewer", "tester", "referee", "worker")

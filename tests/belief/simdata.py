@@ -1,4 +1,5 @@
-"""Synthetic OCP v0.3 runs from known effects, for the belief tests (spec 04 section 8).
+"""Synthetic OCP v0.3 runs from known effects, for the belief tests (spec 04 section 8). `simulate` and `logged_run` give
+them as a log does: attached to a run line and read back with `contracts.builders.to_documents`.
 
 Effects are drawn from the model's own prior (the default level scales), then runs are
 simulated through the same term builders the fit and the prediction use. Model ids are
@@ -15,10 +16,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from loopmath.belief.design import SEAT_RULE, rows_for_config, structure
+from loopmath.belief.design import HARNESS_EXT, SEAT_RULE, harness_factors, rows_for_config, structure
 from loopmath.belief.forest import default_scale, scale_group
+from loopmath.contracts import builders, prices
+from loopmath.contracts.canon import canonical, sha256
 from loopmath.types import Configuration, Control, Gate, Piece, Setting, Task, Workflow
 from loopmath.workflows.ids import config_id
+from loopmath.workflows.ocp import configuration_to_ocp
 
 SOLO = Workflow("solo", 1, "One agent", (Piece("implement", "implementer"),), ("patch",),
                 (("implement", "patch"),), Control())
@@ -165,12 +169,10 @@ def simulate_run(truth: Truth, task: Task, cfg: Configuration, run_id: str, rng:
                  score: dict | None = None, rule: dict | None = None, sim_source: str | None = None,
                  harness: dict | None = None, seats: str = SEAT_RULE) -> dict:
     """One finished OCP v0.3 run document. `score`: {name, scale, better, unit}. `harness`: a harness record,
-    written to `run.ext` and simulated through its factors' true effects."""
-    from loopmath.harness import EXT_KEY, factors
-
+    written to `run.ext` and simulated through its factors' true effects. `logged_run` is the same as a log gives it."""
     src = sim_source or source
-    rows = rows_for_config(task, cfg, src, factors=factors(harness), seats=seats)
-    st = structure(cfg, factors(harness))
+    rows = rows_for_config(task, cfg, src, factors=harness_factors(harness), seats=seats)
+    st = structure(cfg, harness_factors(harness))
     attempts, nodes, signals = [], [], []
     for p in st.pieces:
         nodes.append({"id": p, "kind": st.roles[p], "vertex": p, "state": "done"})
@@ -181,7 +183,7 @@ def simulate_run(truth: Truth, task: Task, cfg: Configuration, run_id: str, rng:
         tok = math.exp(truth.eta("tokens", terms) + truth.sigma["tokens"] * rng.standard_normal())
         s = st.settings[piece]
         aid = f"{run_id}.{piece}.r{k}.c{copy}"
-        attempts.append({"id": aid, "node": piece, "vertex": piece, "round": k, "status": "done",
+        attempts.append({"id": aid, "node": piece, "vertex": piece, "round": k, "status": result,
                          "harness": s.harness, "model": {"raw": s.model, "id": s.model}, "effort": s.effort,
                          "outcome": {"result": result, "evidence": "verified"},
                          "cost": {"usd": round(usd, 6), "output_tokens": int(tok), "basis": "measured"}})
@@ -219,23 +221,23 @@ def simulate_run(truth: Truth, task: Task, cfg: Configuration, run_id: str, rng:
         center, spread = score.get("center", 0.0), score.get("spread", 1.0)
         tv = center + spread * t
         raw = math.exp(tv) if score.get("scale") == "log" else (sigmoid(tv) if score.get("scale") == "fraction" else tv)
+        unit = {} if score.get("unit") is None else {"unit": score["unit"]}
         signals.append({"id": f"sig_{run_id}_s", "kind": "score", "name": score["name"], "value": raw,
-                        "unit": score.get("unit"), "better": score.get("better", "higher"),
+                        **unit, "better": score.get("better", "higher"),
                         "scale": score.get("scale", "linear"), "observed_at": "2026-09-20T11:00:00-07:00",
                         "tier": "verified"})
+    subtype = {} if task.subtype is None else {"subtype": task.subtype}
     return {
         "ocp": "0.3",
         "producer": {"name": "loopmath-sim", "version": "0.1", "emitted_at": started},
         "privacy": {"profile": "metadata_only"},
         "run": {"id": run_id, "started_at": started, "ended_at": "2026-09-20T11:00:00-07:00",
-                "task": {"id": task.id, "type": task.type, "repo": task.repo, "subtype": task.subtype,
+                "task": {"id": task.id, "type": task.type, "repo": task.repo, **subtype,
                          "features": dict(task.features), "source": {"kind": source}},
-                "configuration": {"id": cfg.id, "workflow": workflow_to_ocp(cfg.workflow),
-                                  "settings": {k: setting_to_ocp(v) for k, v in cfg.settings.items()},
-                                  "source": "designed"},
+                "configuration": configuration_to_ocp(cfg, source="designed"),
                 "acceptance_rule": rule or {"name": "tests", "definition": "tests pass", "requires": ["tests"]},
                 "signals": signals,
-                "ext": {"dev.loopmath": {"state": "finished"}, **({EXT_KEY: harness} if harness else {})}},
+                "ext": {"dev.loopmath": {"state": "finished"}, **({HARNESS_EXT: harness} if harness else {})}},
         "nodes": nodes,
         "attempts": attempts,
     }
@@ -253,4 +255,25 @@ def simulate(n_runs: int, *, seed: int = 0, truth: Truth | None = None, configs=
         cfg = configs[int(rng.integers(len(configs)))]
         docs.append(simulate_run(truth, task, cfg, f"{prefix}{seed}_{i:05d}", rng, source=source, score=score,
                                  q=q, tier=tier, seats=seats))
-    return docs, truth
+    return logged(docs), truth
+
+
+PRICES = prices.load()
+
+
+def logged_run(*args, **more) -> dict:
+    """One simulated run as a log gives it. The arguments are those of `simulate_run`."""
+    return logged([simulate_run(*args, **more)])[0]
+
+
+def logged(docs: list[dict]) -> list[dict]:
+    """Some documents as a log gives them, in the order given: each is attached to a run line."""
+    built = builders.Built()
+    for doc in docs:
+        data, run = canonical(doc).encode("utf-8"), doc["run"]
+        built.files[sha256(data)] = data
+        built.lines.append({"schema": builders.ROW_SCHEMA, "id": run["id"], "task_id": run["task"]["id"],
+                            "started_at": run["started_at"], "ended_at": run["ended_at"],
+                            "document": {"sha256": sha256(data)}})
+    made = {doc["run"]["id"]: doc for doc in builders.to_documents(built, prices=PRICES)}
+    return [made[doc["run"]["id"]] for doc in docs]
