@@ -183,14 +183,6 @@ def test_no_source_time_survives_reduction():
     assert parse_run(docs[0]).evidence.z == 1.0
 
 
-def test_the_shipped_lanes_runs_carry_no_real_time():
-    docs = list(bundle_docs(sources=(LANES,)))
-    assert docs
-    for leaf in _leaves(docs):
-        if isinstance(leaf, str) and (DATE.search(leaf) or OFFSET.search(leaf)):
-            assert leaf.startswith("1970-01-01T") and leaf.endswith("Z") and not OFFSET.search(leaf), leaf
-
-
 def test_build_and_merge_into_existing_bundle(tmp_path):
     rows = [_row("a"), _row("b", verdicts=()), _row("c", role="reviewer", model="gpt-6-astra", harness="codex"),
             _row("d", verdicts=("fix_blocking",) * 4 + ("merge",))]

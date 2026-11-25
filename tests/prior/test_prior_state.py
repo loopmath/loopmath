@@ -3,7 +3,7 @@
 import pytest
 from prior_shell import Pooling, Shell
 
-from loopmath.contracts import goals, pipeline, testing
+from loopmath.contracts import goals, pipeline
 from loopmath.prior import state
 
 LINEAR = [{"name": "quality", "scale": "linear", "range": [1, 5]}]
