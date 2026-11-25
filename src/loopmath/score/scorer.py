@@ -94,7 +94,7 @@ def _key(reading: Reading, versions: Mapping[str, Any]) -> str:
 
 def _one_each(readings: Sequence[Reading], versions: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[Any]]:
     """One reading per run and judge, and a note for each judge with several on a run. An average states an sd when
-    each of its readings does."""
+    each of its readings does, and it keeps the sds of them all."""
     groups: dict[tuple[str, str], list[Reading]] = {}
     for reading in readings:
         groups.setdefault((reading["run"], _key(reading, versions)), []).append(reading)
@@ -103,7 +103,7 @@ def _one_each(readings: Sequence[Reading], versions: Mapping[str, Any]) -> tuple
         n, sds = len(several), [r.get("sd") for r in several]
         out.append({"run": run, "judge": key, "by": several[0].get("by"),
                     "value": math.fsum(r["value"] for r in several) / n if n > 1 else several[0]["value"],
-                    "sd": None if None in sds else math.sqrt(math.fsum(sd * sd for sd in sds)) / n})
+                    "sd": None if None in sds else math.sqrt(math.fsum(sd * sd for sd in sds)) / n, "sds": sds})
         if n > 1:
             repeated.setdefault(several[0]["judge"], set()).add(run)
     return out, [warnings.make("repeats_averaged", judge=judge, count=len(runs))
@@ -136,7 +136,8 @@ def _means(readings: Sequence[Reading], typical: float) -> dict[str, tuple[float
     """Each run's mean reading and its sd. The sd comes from the spread of the readings, which counts as no less than
     `typical`, the middle of what the fit expects of a judge's noise: judges that agree by chance do not make a run
     certain. It is no less than the sds that the readings state give their mean, and one that states none has `typical`.
-    With one reading it is the sd that the reading states, else `typical`."""
+    With one reading it is the sd that the reading states, else `typical`. Of an average, it is what the sds of its own
+    readings give it, where again one that states none has `typical`, unless none of them states one."""
     by_run: dict[str, list[Reading]] = {}
     for reading in readings:
         by_run.setdefault(reading["run"], []).append(reading)
@@ -144,7 +145,8 @@ def _means(readings: Sequence[Reading], typical: float) -> dict[str, tuple[float
     for run, several in by_run.items():
         values, n = [r["value"] for r in several], len(several)
         mean = math.fsum(values) / n
-        stated = [typical if r.get("sd") is None else r["sd"] for r in several]
+        stated = [typical if set(r["sds"]) == {None} else math.sqrt(math.fsum(
+            (typical if sd is None else sd) ** 2 for sd in r["sds"])) / len(r["sds"]) for r in several]
         sd = math.sqrt(math.fsum(s * s for s in stated)) / n if n > 1 else stated[0]
         if n > 1:
             spread = math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (n - 1))

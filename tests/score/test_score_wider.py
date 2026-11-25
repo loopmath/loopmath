@@ -255,6 +255,37 @@ def test_repeats_and_versions_reach_the_scorer_through_the_log(tmp_path, capsys)
     assert [(j["id"], j["rubric"]) for j in shown["judges"]] == [("j1", "r@1"), ("j1", "r@2")]
 
 
+@pytest.mark.parametrize("first, sd", [(0.40, 0.01932), (0.01, None)])
+def test_a_refused_fit_keeps_the_stated_sd_of_a_repeat_beside_one_that_states_none(first, sd):
+    """Fourteen judges agree. One read the run twice and stated an sd once; the others state 0.05."""
+    runs = [run(f"r{k}") for k in range(3)]
+    readings = [reading(r["id"], f"j{k:02d}", 0.5, sd=0.05) for r in runs for k in range(1, 14)]
+    readings += [reading("r0", "j00", 0.5, sd=s, call=str(n)) for n, s in enumerate((first, None))]
+    readings += [reading(r["id"], "j00", 0.5) for r in runs[1:]]
+    result = score(runs, readings)
+    assert said(result, "judge_fit_refused")
+    floor = 0.05 / math.sqrt(14)  # the spread counts as no less than the middle of what the fit expects of a judge
+    by_hand = math.sqrt((first ** 2 + 0.05 ** 2) / 4 + 13 * 0.05 ** 2) / 14
+    assert result.quality["r0"][1] == pytest.approx(max(by_hand, floor))
+    assert result.quality["r0"][1] == pytest.approx(sd or floor, abs=5e-6)
+    assert result.quality["r1"][1] == pytest.approx(floor)
+
+
+def test_a_refused_fit_of_repeats_that_state_no_sd_is_as_before():
+    runs = [run(f"r{k}") for k in range(3)]
+    readings = [reading(r["id"], f"j{k:02d}", 0.5, call=str(n)) for r in runs for k in range(14) for n in range(2)]
+    assert score(runs, readings).quality["r0"][1] == pytest.approx(0.05 / math.sqrt(14))
+
+
+def test_a_refused_fit_of_one_judge_on_a_run_keeps_the_sd_of_a_repeat():
+    runs = [run(f"r{k}") for k in range(15)]
+    readings = [reading(r["id"], f"j{k:02d}", 0.5) for r in runs[:2] for k in range(14)]
+    readings += [reading("r2", "j00", 0.5, sd=s, call=str(n)) for n, s in enumerate((0.40, None))]
+    result = score(runs[:3], readings)
+    assert said(result, "judge_fit_refused")
+    assert result.quality["r2"][1] == pytest.approx(math.sqrt(0.40 ** 2 + 0.05 ** 2) / 2)
+
+
 def test_a_refused_fit_says_nothing_of_the_spread(tmp_path, capsys):
     payload, text = shown(tmp_path, capsys, {f"j{k:02d}": builders.Reader(noise=0.1) for k in range(14)})
     assert all(r["noise"] is None and r["noise_why"] is None for r in payload["judges"])
