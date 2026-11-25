@@ -609,21 +609,22 @@ class FakeDescriber:
 
 
 class FakeGenerator:
-    """Proposes the base with one part taken from another candidate."""
+    """Proposes the base with one part changed: to a value that the part may take, or to another candidate's."""
 
     def propose(self, experiment: Experiment, report: Mapping[str, Any], options: Mapping[str, Any]) -> list[Candidate]:
         """Candidates that could join."""
         base = experiment.candidate(experiment.base) if experiment.base is not None else None
         if base is None:
             return []
+        changes = [(p, v) for p, values in sorted((options.get("parts") or {}).items()) for v in values]
+        changes += [item for other in experiment.candidates for item in sorted(other.parts.items())]
         known = [dict(c.parts) for c in experiment.candidates]
         out: list[Candidate] = []
-        for other in experiment.candidates:
-            for part, value in sorted(other.parts.items()):
-                parts = {**base.parts, part: value}
-                if parts not in known:
-                    known.append(parts)
-                    out.append(Candidate(name=f"{base.name}+{part}={value}", parts=parts))
+        for part, value in changes:
+            parts = {**base.parts, part: value}
+            if parts not in known:
+                known.append(parts)
+                out.append(Candidate(name=f"{base.name}+{part}={value}", parts=parts))
         return out[:int(options.get("count", 5))]
 
 

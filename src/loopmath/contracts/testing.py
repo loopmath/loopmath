@@ -1080,6 +1080,12 @@ class GeneratorContract:
             assert one.name not in found.names and not one.base
             assert not lines.candidate_problems({"name": one.name, "parts": dict(one.parts)})
 
+    def test_a_part_takes_a_value_it_may_take(self) -> None:
+        found, report = self.given()
+        got = self.make().propose(found, report, {"parts": {"tool": ["t1", "t3"]}, "count": 50})
+        assert "t3" in {c.parts.get("tool") for c in got}
+        assert {c.parts.get("tool") for c in got} <= {"t1", "t3", *(c.parts.get("tool") for c in found.candidates)}
+
     def test_it_is_pure(self) -> None:
         found, report = self.given()
         assert self.make().propose(found, report, {}) == self.make().propose(found, report, {})

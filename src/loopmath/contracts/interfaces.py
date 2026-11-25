@@ -294,7 +294,8 @@ class Generator(Protocol):
     """Generate."""
 
     def propose(self, experiment: Experiment, report: Report, options: Mapping[str, Any]) -> list[Candidate]:
-        """Candidates that could join."""
+        """Candidates that could join. Every generator reads two options: `count`, the most candidates it gives, and
+        `parts`, the values a part may take: `{part: [value, ...]}`."""
 
 
 @runtime_checkable
