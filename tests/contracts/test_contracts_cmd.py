@@ -164,6 +164,42 @@ def test_act_on_an_answer_that_is_older_than_the_log(defined):
     assert "verdict     keep" in text and "ana decided to keep" in text
 
 
+@pytest.mark.parametrize("moves", [1, 3, 1000])
+def test_act_while_the_log_moves(defined, monkeypatch, moves):
+    """Somebody else writes between the reading of the stamp and the append, again and again."""
+    answer, left, real = defined.json("next"), [moves], defined.app.log.append
+
+    def append(new, expect=None):
+        if left[0] and new[0].get("kind") == "decision":
+            left[0] -= 1
+            real([testing.a_row(f"m-{left[0]}")])
+        return real(new, expect)
+
+    monkeypatch.setattr(defined.app.log, "append", append)
+    done = defined.json("next", "act", "--did", "keep", "--by", "ana", "--id", answer["id"])
+    monkeypatch.undo()
+    held = defined.app.log.read(["decision"])
+    assert len(held) == 1 and held[0] == done["line"] and held[0]["answer"] == answer and done["moved"]
+    assert held[0]["as_of"]["log"] != answer["as_of"]["log"]
+    if moves < 10:  # the line's own stamp is that of the log it was written to
+        log = defined.app.log
+        name = f"{log.writer}.jsonl"
+        before = log.files[name]
+        log.files[name] = before[:before.rindex(b"\n", 0, -1) + 1]
+        assert held[0]["as_of"]["log"] == log.stamp()
+
+
+def test_act_on_a_report_and_keep_with_no_base(shell):
+    shell("experiment", "define", "--file", shell.file(testing.an_input(candidates=[{"name": "one"}, {"name": "two"}])))
+    act = ("next", "act", "--by", "ana")
+    report, answer = shell.json("describe"), shell.json("next")
+    for did in ("keep", "adopt"):
+        assert "not an answer of next" in shell.json(*act, "--did", did, "--candidate", "two", "--answer",
+                                                     shell.file(report), code=1)["error"]
+    assert "no base to keep" in shell.json(*act, "--did", "keep", "--id", answer["id"], code=1)["error"]
+    assert shell.app.log.read(["decision"]) == []
+
+
 def test_act_refuses(defined):
     answer = defined.json("next")
     act = ("next", "act", "--by", "ana")
@@ -179,6 +215,8 @@ def test_act_refuses(defined):
     defined.json(*act, "--did", "overrule", "--target", "d_0", code=2)
     defined.json(*act, "--did", "keep", "--id", answer["id"], "--experiment", "tone-9", code=1)
     defined.json(*act, "--did", "sell", "--id", answer["id"], code=2)
+    assert "names no candidate" in defined.json(*act, "--did", "keep", "--candidate", "new", "--id", answer["id"],
+                                                code=1)["error"]
     assert defined.json("next")["action"] == "run"
 
 

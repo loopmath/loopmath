@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 
+TRIES = 10  # after these an act is written all the same: the log never refuses it because it moved
+
+
 def add(group: Any) -> None:
     """Add the command."""
     parser = group.command("act", run, "act on an answer: adopt a candidate, keep the base, or overrule a decision")
@@ -39,15 +42,26 @@ def run(args: Any, app: Any) -> int:
             raise Stop(f"experiment {ident!r} has no decision {args.target!r}", EXIT_NOT_FOUND)
     elif answer is None:
         raise Stop("give the answer you act on, with --answer FILE or --id ID", EXIT_USER)
-    names = f"the candidates are {', '.join(found.names)}; name one with --candidate"
-    try:
-        line = answers.act_line(args.did, answer, by=args.by, at=now(), now=app.store.as_of, experiment=ident,
+    if args.did == "keep" and found.base is None:
+        raise Stop(f"experiment {ident!r} has no base to keep", EXIT_USER)
+    names, at = f"the candidates are {', '.join(found.names)}; name one with --candidate", now()
+
+    def made() -> Any:
+        return answers.act_line(args.did, answer, by=args.by, at=at, now=app.store.as_of, experiment=ident,
                                 candidate=args.candidate, target=args.target, why=args.why)
+
+    try:
+        line = made()
     except ValueError as exc:
         raise Stop(str(exc), EXIT_USER, names if args.did == "adopt" and args.candidate is None else None) from None
     if args.did == "adopt" and line["candidate"] not in found.names:
         raise Stop(f"{line['candidate']!r} is not a candidate of experiment {ident!r}", EXIT_USER, names)
-    report = app.log.append([line])
+    for left in reversed(range(TRIES)):  # the line's own stamp is that of the moment it is written
+        report = app.log.append([line], expect=line["as_of"]["log"] if left else None)
+        if not report.moved:
+            break
+        pipeline.refresh(app)
+        line = made()
     if not report.ok:
         raise Stop("; ".join(i.reason or "" for i in report.items), EXIT_USER)
     moved = answer is not None and answers.plain_as_of(answer["as_of"]) != line["as_of"]
@@ -65,7 +79,7 @@ def run(args: Any, app: Any) -> int:
 
 
 def _answer(args: Any, app: Any) -> Any:
-    from ...contracts.answers import answer_problems
+    from ...contracts.answers import answer_problems, next_problems
     from ...output import EXIT_NOT_FOUND, EXIT_USER
     from ..common import Stop, read_json
 
@@ -77,7 +91,7 @@ def _answer(args: Any, app: Any) -> Any:
             raise Stop(f"no answer {args.id!r} is kept", EXIT_NOT_FOUND, "give the answer itself with --answer FILE")
     else:
         return None
-    problems = answer_problems(answer)
+    problems = answer_problems(answer) if args.did == "overrule" else next_problems(answer)
     if problems:
         raise Stop("; ".join(problems), EXIT_USER)
     return answer

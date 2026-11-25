@@ -65,8 +65,14 @@ def _rests(rests: Mapping[str, Any]) -> list[str]:
         if held["prior_only"]:
             more.append("a prior alone")
         out.append(f"  {name}: {held['own_runs']} runs of its own ({', '.join(more)})")
-    counts = [f"{n} {word}" for word, n in sorted(rests.items()) if word != "candidates" and n]
-    return out + ([f"  other runs: {', '.join(counts)}"] if counts else [])
+    for ident, held in sorted(rests.get("experiments", {}).items()):
+        out.append(f"  experiment {ident}: {_counts(held) or 'no runs'}")
+    counts = _counts({k: v for k, v in rests.items() if k not in ("candidates", "experiments")})
+    return out + ([f"  {'in all' if 'experiments' in rests else 'other runs'}: {counts}"] if counts else [])
+
+
+def _counts(held: Mapping[str, int]) -> str:
+    return ", ".join(f"{n} {word.replace('_', ' ')}" for word, n in sorted(held.items()) if n)
 
 
 def _money(answer: Mapping[str, Any]) -> list[str]:
@@ -127,5 +133,4 @@ def _describe(answer: Mapping[str, Any]) -> str:
         out.append(f"decision    {line['id']}: {what} by {line['by']}{more}")
     for held in answer["numbers"].get("experiments", ()):
         out.append(f"holds       experiment {held['id']}: {held['runs']} runs")
-    rests = _rests(answer["rests_on"]) if answer["rests_on"] is not None else []
-    return "\n".join(out + rests + _money(answer) + _tail(answer)) + "\n"
+    return "\n".join(out + _rests(answer["rests_on"]) + _money(answer) + _tail(answer)) + "\n"

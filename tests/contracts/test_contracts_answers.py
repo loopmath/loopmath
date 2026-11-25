@@ -4,11 +4,13 @@ import json
 import math
 import random
 import re
+from functools import partial
 
 import pytest
 
 from loopmath.app import build
 from loopmath.contracts import answers, builders, goals, lines, pipeline, printing, testing
+from loopmath.contracts import fakes as fakes_
 from loopmath.contracts import state as st
 from loopmath.contracts.canon import canonical
 from loopmath.contracts.testing import a_row, a_score, an_experiment
@@ -174,6 +176,78 @@ def test_the_key_of_a_cached_answer():
         keys.add(answers.key(*base[:4], {**as_of, member: "other"}))
     assert len(keys) == 8
     assert answers.key(*base[:4], {**as_of, "files": [{"name": "x", "lines": 1}]}) == answers.key(*base)
+
+
+class Low(fakes_.FakeScorer):
+    """Gives every run the same quality."""
+
+    def score(self, given):
+        found = super().score(given)
+        same = {r: (0.5, sd) for r, (_, sd) in found.quality.items()}
+        return type(found)(same, found.cut, found.skipped, found.judges)
+
+
+def test_another_station_never_gives_the_answer_that_was_kept(tmp_path):
+    use = {"log": fakes_.FakeLog, "store": fakes_.FakeStore}
+    one = build({**use, "scorer": "fake"}, home=tmp_path / "h")
+    assert testing.play(one, testing.a_truth(), builders.Plan(budget={"runs": 120}), 1)["stop"]["verdict"] == "adopt"
+    for factory in (Low, lambda: Low()):
+        two = build({**use, "scorer": factory}, home=tmp_path / "h")
+        fresh = pipeline.look(two, "exp-1")
+        want = two.policy.next(fresh.experiment, fresh.engine, fresh.state)
+        got = pipeline.next_answer(two, "exp-1")
+        assert got == want and (got["action"], (got["stop"] or {}).get("verdict")) != ("stop", "adopt")
+        reports = [pipeline.describe_answer(app, "exp-1")["candidates"] for app in (one, two)]
+        assert reports[0] != reports[1]
+    assert pipeline.next_answer(one, "exp-1")["stop"]["verdict"] == "adopt"
+
+
+def test_what_is_made_on_the_spot_has_a_name_of_its_own():
+    first, second = (build({"policy": lambda n=n: fakes_.FakePolicy(n)}) for n in (1, 2))
+    assert first.name_of("policy") == first.name_of("policy") != second.name_of("policy")
+    assert build({"policy": partial(fakes_.FakePolicy, 1)}).name_of("policy") != \
+        build({"policy": partial(fakes_.FakePolicy, 2)}).name_of("policy")
+    assert build().name_of("policy") == build({"policy": "fake"}).name_of("policy") == \
+        "loopmath.contracts.fakes.FakePolicy"
+
+
+def test_a_run_with_dollars_and_no_quality_is_no_evidence_of_a_price():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    app.log.append([a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", cost={"usd": 1.0}),
+                    a_score("s-1", "r-1", value=None),
+                    a_row("r-2", experiment="exp-1", arm="new", pair="t2#1", task_id="t2", cost={"usd": 2.0}),
+                    a_score("s-2", "r-2")])
+    seen = pipeline.look(app, "exp-1")
+    held = answers.rests_on(seen.experiment, seen.engine, seen.state)["candidates"]["new"]
+    assert held["own_runs"] == 2 and held["priced_runs"] == seen.engine.support("new")["own_priced_runs"] == 1
+    assert seen.state.spent.runs_usd == 3.0
+    report = pipeline.describe_answer(app, "exp-1")
+    assert {c["name"]: c["priced_runs"] for c in report["candidates"]} == {"old": 0, "new": 1}
+
+
+def test_a_report_on_everything_says_what_it_rests_on():
+    app = fakes()
+    for plan in (builders.Plan(), builders.Plan(id="exp-2")):
+        testing.define(app, testing.a_truth(), plan)
+    app.log.append([a_row("r-1", experiment="exp-1", arm="new"), a_row("r-2", experiment="exp-1", arm="old"),
+                    a_row("r-3", experiment="exp-2", arm="nobody")])
+    report = pipeline.describe_answer(app, None)
+    held = report["rests_on"]
+    assert answers.describe_problems(report) == []
+    assert held["not_asked_runs"] == 3 and held["undeclared"] == 1
+    assert {k: v["not_asked_runs"] for k, v in held["experiments"].items()} == {"exp-1": 2, "exp-2": 1}
+    text = printing.render(report)
+    assert "experiment exp-1" in text and "not asked" in text
+    assert answers.describe_problems(answers.seal({**report, "rests_on": None}))
+
+
+@pytest.mark.parametrize("value", [None, 3, "x", [], {}, {"schema": answers.NEXT_SCHEMA},
+                                   {"schema": answers.NEXT_SCHEMA, "stop": 3, "runs": 4, "as_of": [], "numbers": 1},
+                                   {"schema": answers.DESCRIBE_SCHEMA, "rests_on": [], "candidates": 3}])
+def test_a_check_of_an_answer_never_raises(value):
+    for check in (answers.answer_problems, answers.next_problems, answers.describe_problems):
+        assert check(value)
 
 
 def test_a_run_id_does_not_show_its_candidate():

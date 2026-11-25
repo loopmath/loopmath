@@ -14,8 +14,8 @@ from . import DESCRIBE_SCHEMA, LOG_SCHEMA, NEXT_SCHEMA, SOFTWARE, goals, warning
 from .canon import short
 from .experiment import Experiment
 from .lines import Line, check_line, chosen_problems, new_id, overruled
-from .state import EXTRA, FAILED, NOT_ASKED, REPLACED, UNDECLARED, UNKNOWN_TASK, LoopState, handout_id
-from .values import is_number
+from .state import EXTRA, FAILED, NOT_ASKED, REPLACED, UNDECLARED, UNKNOWN_TASK, LoopState, Overview, handout_id
+from .values import is_name, is_number
 
 ACTIONS = ("run", "wait", "stop")
 PURPOSES = ("search", "sharpen", "held_back")
@@ -40,9 +40,12 @@ def as_of(log: str, prices: str, files: Iterable[Mapping[str, Any]] = ()) -> dic
     return out
 
 
+STATE = ("log", "prices", "software")  # the members of `as_of` that name a state
+
+
 def plain_as_of(value: Mapping[str, Any]) -> dict[str, Any]:
     """The three members that name a state, without the list of files."""
-    return {k: value[k] for k in ("log", "prices", "software")}
+    return {k: value[k] for k in STATE}
 
 
 def seal(answer: Mapping[str, Any]) -> dict[str, Any]:
@@ -67,23 +70,48 @@ def fit_of(engine: Any) -> dict[str, Any]:
 
 
 def rests_on(experiment: Experiment, engine: Any, state: LoopState) -> dict[str, Any]:
-    """What an answer rests on: per listed candidate its own runs under its own name, how many have dollars and how many
-    were not asked for, the names it is pooled with, and whether it rests on a prior alone; and the runs that count in
-    another way."""
+    """What an answer rests on: per listed candidate its own runs under its own name, how many of them have a score and
+    dollars and how many were not asked for, the names it is pooled with, and whether it rests on a prior alone; and the
+    runs that count in another way."""
     by_key: dict[str, list[str]] = {}
     for name in experiment.names:
         by_key.setdefault(goals.key_of(engine, name), []).append(name)
     per: dict[str, Any] = {}
     for name in experiment.names:
-        own = [r for r in state.filler.values() if state.runs[r].arm == name]
-        per[name] = {"own_runs": len(own), "priced_runs": sum(state.runs[r].usd is not None for r in own),
+        own = _own(state, name)
+        per[name] = {"own_runs": len(own), "priced_runs": _priced(state, own),
                      "not_asked_runs": sum(NOT_ASKED in c.counts and state.runs[r].arm == name
                                            for r, c in state.counted.items()),
                      "pooled_with": [n for n in by_key[goals.key_of(engine, name)] if n != name],
                      "prior_only": bool(engine.support(goals.key_of(engine, name))["prior_only"])}
-    return {"candidates": per, UNDECLARED: state.count(UNDECLARED), EXTRA: state.count(EXTRA),
-            REPLACED: state.count(REPLACED), FAILED: state.count(FAILED), "no score": len(state.no_score),
-            "not used": state.count(UNKNOWN_TASK)}
+    return {"candidates": per, **_other_runs(state)}
+
+
+def rests_on_all(state: Overview) -> dict[str, Any]:
+    """What an answer about everything rests on: the counts of every experiment, and their sums."""
+    per: dict[str, dict[str, int]] = {}
+    for ident, held in state.states.items():
+        own = list(held.filler.values())
+        per[ident] = {"own_runs": len(own), "priced_runs": _priced(held, own), "not_asked_runs": held.count(NOT_ASKED),
+                      **_other_runs(held)}
+    words = ("own_runs", "priced_runs", "not_asked_runs", *RESTS_COUNTS)
+    return {"candidates": {}, "experiments": per, **{w: sum(counts[w] for counts in per.values()) for w in words}}
+
+
+def _own(state: LoopState, name: str) -> list[str]:
+    """The runs that fill a block under a name."""
+    return [r for r in state.filler.values() if state.runs[r].arm == name]
+
+
+def _priced(state: LoopState, runs: Iterable[str]) -> int:
+    """How many of some runs give the belief a cost: those with a score and dollars."""
+    return sum(r in state.scored and state.runs[r].usd is not None for r in runs)
+
+
+def _other_runs(state: LoopState) -> dict[str, int]:
+    """The counts of the runs that count in another way."""
+    return {UNDECLARED: state.count(UNDECLARED), EXTRA: state.count(EXTRA), REPLACED: state.count(REPLACED),
+            FAILED: state.count(FAILED), "no score": len(state.no_score), "not used": state.count(UNKNOWN_TASK)}
 
 
 def spent_of(state: LoopState) -> dict[str, Any]:
@@ -141,17 +169,17 @@ def decided(experiment: Experiment, engine: Any, state: LoopState) -> dict[str, 
     line = state.decision
     if line is None:
         return None
-    acted = line.get("answer") or {}
-    stop = dict(acted.get("stop") or {})
-    word = "best" if line["did"] == "adopt" and experiment.base is None else line["did"]
-    stop.update(verdict=word, candidate=line.get("candidate") or experiment.base, sure=stop.get("sure"),
-                line=stop.get("line", goals.line_for(experiment)), goal=goals.describe_goal(experiment),
-                claim=stop.get("claim") or "", checked=stop.get("checked") or [],
-                not_checked=stop.get("not_checked") or [],
-                grounds=f"{line['by']} decided to {line['did']}, decision {line['id']}; an overrule line opens the "
-                        "experiment again")
-    return next_answer(experiment, engine, state, action="stop", stop={m: stop[m] for m in STOP_MEMBERS},
-                       numbers={"decision": line["id"], "against": against(line)})
+    keeps, over = line["did"] == "keep", against(line)
+    said = {} if over else line["answer"]["stop"]  # an answer says nothing for a decision that went against it
+    word = "best" if not keeps and experiment.base is None else line["did"]
+    stop = {"verdict": word, "candidate": experiment.base if keeps else line["candidate"],
+            "goal": goals.describe_goal(experiment), "sure": said.get("sure"),
+            "line": said.get("line", goals.line_for(experiment)), "claim": said.get("claim", ""),
+            "grounds": f"{line['by']} decided to {line['did']}{' against the answer' if over else ''}, decision "
+                       f"{line['id']}; an overrule line opens the experiment again",
+            "checked": said.get("checked", []), "not_checked": said.get("not_checked", [])}
+    return next_answer(experiment, engine, state, action="stop", stop=stop,
+                       numbers={"decision": line["id"], "against": over})
 
 
 def against(line: Line) -> bool:
@@ -176,10 +204,10 @@ def candidate_entry(experiment: Experiment, engine: Any, state: LoopState, name:
     if goals.has_cost(engine, name):
         lo, hi = engine.c_interval([key], RANGE)
         cost = {"mean": float(engine.c([key])[0]), "lo": float(lo[0]), "hi": float(hi[0])}
-    own = [r for r in state.filler.values() if state.runs[r].arm == name]
+    own = _own(state, name)
     return {"name": name, "parts": dict(found.parts) if found else {}, "base": name == experiment.base,
             "listed": found is not None, "quality": {"mean": q, "lo": q - _Z * sd, "hi": q + _Z * sd},
-            "cost_usd": cost, "own_runs": len(own), "priced_runs": sum(state.runs[r].usd is not None for r in own),
+            "cost_usd": cost, "own_runs": len(own), "priced_runs": _priced(state, own),
             "sure": goals.sure(engine, experiment, name) if found is not None else None,
             "misfit": engine.misfit(key)}
 
@@ -219,7 +247,7 @@ def describe_answer(experiment: Experiment | None, engine: Any, state: Any, *,
         "decisions": [{"id": d["id"], "did": d["did"], "experiment": d.get("experiment"),
                        "candidate": d.get("candidate"), "by": d["by"], "at": d["at"],
                        "against": against(d), "overruled_by": gone.get(d["id"])} for d in state.decisions],
-        "rests_on": rests_on(experiment, engine, state) if experiment is not None else None,
+        "rests_on": rests_on(experiment, engine, state) if experiment is not None else rests_on_all(state),
         "spent": spent_of(state), "budget": goals.left(experiment, state) if experiment is not None else None,
         "warnings": warnings.unique([dict(w) for w in (*state.warnings, *warn)]), "numbers": dict(numbers or {})}
     return seal(copy.deepcopy(answer))
@@ -247,8 +275,18 @@ def next_problems(answer: Any) -> list[str]:
     out = answer_problems(answer)
     if out:
         return out
+    if answer["schema"] != NEXT_SCHEMA:
+        return [f"answer: {answer['schema']!r} is not an answer of next"]
     out = [f"{m}: missing" for m in NEXT_MEMBERS if m not in answer] + \
           [f"{m}: unknown member" for m in answer if m not in NEXT_MEMBERS]
+    if out:
+        return out
+    if not isinstance(answer["runs"], list) or not all(isinstance(r, Mapping) for r in answer["runs"]):
+        out.append("runs: a list of objects")
+    out += [f"{m}: an object or null" for m in ("stop", "wait")
+            if answer[m] is not None and not isinstance(answer[m], Mapping)]
+    if not isinstance(answer["as_of"], Mapping) or any(not is_name(answer["as_of"].get(m), 1000) for m in STATE):
+        out.append(f"as_of: an object with {', '.join(STATE)}")
     if out:
         return out
     action = answer["action"]
@@ -271,8 +309,8 @@ def next_problems(answer: Any) -> list[str]:
     if stop is not None:
         if set(stop) != set(STOP_MEMBERS):
             out.append(f"stop: the members are {', '.join(STOP_MEMBERS)}")
-        elif stop["verdict"] not in goals.VERDICTS:
-            out.append(f"stop.verdict: one of {', '.join(goals.VERDICTS)}")
+        else:
+            out += _stop_problems(stop)
     if answer["wait"] is not None and set(answer["wait"]) != {"reason", "blocking"}:
         out.append("wait: reason and blocking")
     for member in ("value", "price_usd"):
@@ -286,11 +324,26 @@ def next_problems(answer: Any) -> list[str]:
     return out + _rests_problems(answer["rests_on"])
 
 
+def _stop_problems(stop: Mapping[str, Any]) -> list[str]:
+    out = []
+    if stop["verdict"] not in goals.VERDICTS:
+        out.append(f"stop.verdict: one of {', '.join(goals.VERDICTS)}")
+    if stop["candidate"] is not None and not is_name(stop["candidate"]):
+        out.append("stop.candidate: a name or null")
+    if stop["sure"] is not None and not is_number(stop["sure"]):
+        out.append("stop.sure: a number or null")
+    if not is_number(stop["line"]):
+        out.append("stop.line: a number")
+    out += [f"stop.{m}: text" for m in ("goal", "claim", "grounds") if not isinstance(stop[m], str)]
+    return out + [f"stop.{m}: a list of texts" for m in ("checked", "not_checked")
+                  if not isinstance(stop[m], list) or not all(isinstance(text, str) for text in stop[m])]
+
+
 def _rests_problems(rests: Any) -> list[str]:
     if not isinstance(rests, Mapping) or not isinstance(rests.get("candidates"), Mapping):
         return ["rests_on: an object with candidates"]
-    out = [f"rests_on.{name}: the members are {', '.join(RESTS_MEMBERS)}"
-           for name, held in rests["candidates"].items() if set(held) != set(RESTS_MEMBERS)]
+    out = [f"rests_on.{name}: the members are {', '.join(RESTS_MEMBERS)}" for name, held in rests["candidates"].items()
+           if not isinstance(held, Mapping) or set(held) != set(RESTS_MEMBERS)]
     return out + [f"rests_on.{word}: a count" for word in RESTS_COUNTS if not isinstance(rests.get(word), int)]
 
 
@@ -299,8 +352,11 @@ def describe_problems(report: Any) -> list[str]:
     out = answer_problems(report)
     if out:
         return out
-    return [f"{m}: missing" for m in DESCRIBE_MEMBERS if m not in report] + \
-           [f"{m}: unknown member" for m in report if m not in DESCRIBE_MEMBERS]
+    if report["schema"] != DESCRIBE_SCHEMA:
+        return [f"answer: {report['schema']!r} is not an answer of describe"]
+    out = [f"{m}: missing" for m in DESCRIBE_MEMBERS if m not in report] + \
+          [f"{m}: unknown member" for m in report if m not in DESCRIBE_MEMBERS]
+    return out or _rests_problems(report["rests_on"])
 
 
 # Acting on an answer.
