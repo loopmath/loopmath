@@ -127,8 +127,9 @@ def blocks(runs):
 def join(one, name, arm):
     """A candidate that joins the experiment of a loop."""
     one.truth = builders.with_arm(one.truth, name, quality=arm.quality, usd=arm.usd, parts=arm.parts)
+    hint = {} if arm.cost_hint_usd is None else {"cost_hint_usd": arm.cost_hint_usd}
     one.put({"schema": LOG_SCHEMA, "kind": "experiment", "event": "candidate", "id": f"x-{name}", "experiment": "exp-1",
-             "candidate": {"name": name, "parts": dict(arm.parts)}, "at": "2026-11-02T00:00:00+00:00"})
+             "candidate": {"name": name, "parts": dict(arm.parts), **hint}, "at": "2026-11-02T00:00:00+00:00"})
 
 
 def at_least(share, n):

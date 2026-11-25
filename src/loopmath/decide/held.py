@@ -3,7 +3,8 @@
 The verdict is asked once, when the search is over, and a candidate that qualifies there then runs on the held back
 tasks, beside the base. With no base it runs beside the next one in the goal's order, and the verdict is read where both
 have a score. About half of the budget is kept for that: a run on each held back task says little, so each is run as often
-as the search ran, up to what is kept. What is kept leaves the search the least number of runs of a pair.
+as the search ran, up to what is kept. What is kept is for a pair that what is left can still bring to a verdict, and
+leaves the search the least number of runs of that pair.
 """
 
 from __future__ import annotations
@@ -42,31 +43,35 @@ class Last:
         return max(1, out)
 
     def _once(self) -> list[str]:
-        """The candidates of one run on each held back task, with the dearest one as the candidate."""
+        """The candidates of one run on each held back task, with the dearest one that can get a verdict as the
+        candidate."""
         seen = self.seen
-        others = [n for n in seen.names if n != seen.base] or seen.names
+        others = [pair[-1] for pair in self.pairs] or [n for n in seen.names if n != seen.base] or seen.names
         other = max(others, key=lambda n: seen.purse.price([n]) or 0.0)
         return [n for n in (seen.base or other, other) for _ in self.tasks]
 
     def kept(self) -> tuple[int, float]:
         """The runs and the dollars that are kept for the end: as many as each task is run at most, but no more than is
-        left when the search has made the least runs of the pair that lacks the least, and of those that joined. Nothing
-        is kept when that does not hold one run on each held back task: there is no verdict then, and the search goes
-        on."""
+        left when the search has made the least runs of the pair it is kept for, and of each one that joined where that
+        fits. It is kept for the pair of the candidate that qualifies, or with none for the cheapest pair that lacks runs.
+        Nothing is kept when no pair can get a verdict: the search goes on then."""
         seen, purse, whole = self.seen, self.seen.purse, self._once() * self.most
-        pair = self._nearest()
-        lack = [n for n in pair for _ in range(seen.lack.get(n, 0))]
-        late = [n for n in seen.lack if n in seen.late and n not in pair for _ in range(seen.lack[n])]
-        once = [n for n in pair for _ in self.tasks]
-        for need in ([*lack, *late], lack):
-            runs, usd = purse.beyond(need)
-            if len(once) <= runs and (purse.price(once) or 0.0) <= usd + 1e-12:
-                return min(len(whole), runs), 0.0 if math.isinf(usd) else min(purse.price(whole) or 0.0, usd)
-        return 0, 0.0
+        if not self.pairs:
+            return 0, 0.0
+        short = [pair for pair in self.pairs if self._lacks(pair)]
+        sure = goals.wants_held_back(seen.engine, seen.experiment, seen.state) if short else None
+        pair = next((p for p in self.pairs if p[-1] == sure), (short or self.pairs)[0])
+        need = self._lacks(pair)
+        for name in (n for n in seen.lack if n in seen.late and n not in pair):
+            more = [*need, *[name] * seen.lack[name]]
+            need = more if self._holds(more, pair) else need
+        runs, usd = purse.beyond(need)
+        return min(len(whole), runs), 0.0 if math.isinf(usd) else min(purse.price(whole) or 0.0, usd)
 
-    def _nearest(self) -> list[str]:
-        """The two candidates, the base among them, that are the cheapest to bring to their least number of runs and then
-        to run on the held back tasks."""
+    @cached_property
+    def pairs(self) -> list[list[str]]:
+        """Each candidate after the one that it runs beside, where what is left holds the runs that they lack and one run
+        of them on each held back task. The cheapest comes first."""
         seen = self.seen
 
         def rank(name: str) -> tuple[float, int]:
@@ -74,7 +79,17 @@ class Last:
             return (runs * (seen.purse.price([name]) or 0.0), runs)
 
         others = sorted((n for n in seen.names if n != seen.base), key=rank)
-        return [seen.base, *others[:1]] if seen.base is not None else others[:2]
+        found = [[seen.base or next((o for o in others if o != n), n), n] for n in others]
+        return [pair for pair in found if self._holds(self._lacks(pair), pair)]
+
+    def _lacks(self, pair: list[str]) -> list[str]:
+        """The candidate of each run that a pair lacks."""
+        return [n for n in pair for _ in range(self.seen.lack.get(n, 0))]
+
+    def _holds(self, need: list[str], pair: list[str]) -> bool:
+        """Whether what is left holds some runs, and then one of each of a pair on each held back task."""
+        runs, usd = self.seen.purse.beyond([*need, *(n for n in pair for _ in self.tasks)])
+        return runs >= 0 and usd >= -1e-12
 
     def missing(self) -> list[dict[str, Any]]:
         """The rest of the last runs that were begun."""

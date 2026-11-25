@@ -15,7 +15,7 @@ from ..contracts.experiment import Experiment
 from .held import Last
 from .plain import Plain
 from .purse import Purse, planned
-from .search import Search, full
+from .search import Search, dollars, full
 from .strategy import Offer, Seen, Strategy
 from .thin import _wait
 
@@ -28,8 +28,9 @@ CHECK = "they are the last runs, which a verdict is read on"
 
 
 class Policy:
-    """Two candidates are run by the plain strategy. More are searched by value, where the engine can say what a block
-    would tell. `strategy` puts another one in the place of both."""
+    """Two candidates are run by the plain strategy, until a block of the search came in the place of a batch. More are
+    searched by value, where the engine can say what a block would tell. `strategy` puts another one in the place of
+    both."""
 
     def __init__(self, strategy: Strategy | None = None) -> None:
         self.strategy = strategy
@@ -48,7 +49,8 @@ class _Turn:
     def __init__(self, seen: Seen, strategy: Strategy | None) -> None:
         self.seen = seen
         self.last = Last(seen) if Last.wanted(seen) else None
-        self.strategy: Strategy = strategy or (Search() if len(seen.names) > 2 and full(seen) else Plain())
+        many = len(seen.names) > 2 or (dollars(seen) is not None and bool(seen.blocks))
+        self.strategy: Strategy = strategy or (Search() if many and full(seen) else Plain())
 
     def answer(self) -> dict[str, Any]:
         """What to do next, when nothing is decided."""

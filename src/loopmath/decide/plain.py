@@ -11,7 +11,7 @@ from .strategy import PLAN, Offer, Seen
 
 class Plain:
     """Hands out the batch that is open. It needs nothing of the engine but what the thin part gives. With dollars for a
-    point of quality, a batch is handed out when a block is worth its price, where the engine can say."""
+    point of quality and where the engine can say, a batch that is not worth its price gives way to a block that is."""
 
     def _place(self, seen: Seen) -> Any:
         return thin._place(seen.experiment, seen.engine, seen.state, fits=seen.purse.fits)
@@ -34,9 +34,10 @@ class Plain:
         return thin._looks(seen.experiment, seen.engine, seen.state, self._place(seen))
 
     def offer(self, seen: Seen) -> Offer:
-        """The next batch."""
+        """The next batch, or what comes in its place."""
         place = self._place(seen)
         out = Offer(self._runs(seen, place), [key[0] for key in place.first])
+        other = None
         if out.runs:
-            out.value, out.ended = search.of_batch(seen, [key for block in place.fit for key in block])
-        return out
+            out.value, other = search.of_batch(seen, [key for block in place.fit for key in block])
+        return out if other is None else other

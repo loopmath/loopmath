@@ -230,6 +230,33 @@ def test_what_is_kept_for_the_last_runs_leaves_the_search_its_least_number_of_ru
     assert (got[-1]["stop"]["verdict"], got[-1]["stop"]["candidate"]) == ("adopt", "b")
 
 
+LATER = {"a": (0.5, 1.0), "b": (0.3, 1.0), "c": (0.95, 1.0), "d": (0.5, 100.0)}
+
+
+@pytest.mark.parametrize("prices,usd", [(LATER, 26.0), ({**LATER, "b": (0.55, 1.0)}, 26.0)])
+def test_what_is_kept_is_for_a_pair_that_can_still_get_a_verdict(prices, usd):
+    """Six runs of a and of b, then six of c and six last runs cost 24 dollars. No run of d fits."""
+    one = loop(three(prices), plan({"runs": 400, "usd": usd}))
+    got = one.play()
+    seen, made = one.look(), Counter(r["purpose"] for a in got[:-1] for r in a["runs"])
+    assert {n: goals.own_runs(seen.engine, n) >= 6 for n in prices} == {"a": True, "b": True, "c": True, "d": False}
+    assert made["held_back"] >= 6 and seen.state.spent.usd <= usd
+    assert (got[-1]["stop"]["verdict"], got[-1]["stop"]["candidate"]) == ("adopt", "c")
+
+
+@pytest.mark.parametrize("best,made", [(0.95, (30, 30)), (0.2, (48, 12))])
+def test_half_is_kept_for_one_that_qualifies_and_before_that_the_others_get_their_least_runs(best, made):
+    """Three runs of each of the eight, and then the other three of a and of b. When b qualifies, its last runs are not
+    given up for a try of the others. When it does not, they get three more runs each, and the rest is for last runs."""
+    arms = {n: (best if n == "b" else 0.2, 1.0) for n in "abcdefgh"}
+    one = loop(three(arms), plan({"runs": 60}))
+    got = one.play()
+    seen, had = one.look(), Counter(r["purpose"] for a in got[:-1] for r in a["runs"])
+    assert had["search"] == made[0] and had["held_back"] in (0, made[1])
+    assert {min(6, goals.own_runs(seen.engine, n)) for n in "cdefgh"} == {3 if best > 0.2 else 6}
+    assert best == 0.2 or (got[-1]["stop"]["verdict"], had["held_back"]) == ("adopt", 30)
+
+
 @pytest.mark.parametrize("budget", [{"runs": 14}, {"runs": 400, "usd": 14.0}])
 def test_a_budget_that_does_not_hold_a_verdict_is_searched_to_its_end(budget):
     """Two candidates need twelve runs of the search and six last runs. With fewer, nothing is kept."""
@@ -260,6 +287,22 @@ def test_a_candidate_that_joins_when_the_search_is_over_gets_its_least_number_of
     stop = one.play()[-1]["stop"]
     assert stop["verdict"] == "adopt" and stop["candidate"] in ("c", "late")
     assert "held back" in stop["claim"]
+
+
+@pytest.mark.parametrize("dear", ["late1", "late2"])
+def test_one_that_joined_and_fits_gets_its_least_runs_beside_one_that_does_not(dear):
+    """What is kept for c, which qualifies, leaves the six runs of the one and not those of the other."""
+    one = loop(four(cost_sd=0.0), plan({"runs": 400, "usd": 100.0}))
+    to_the_last_runs(one)
+    cheap = {"late1": "late2", "late2": "late1"}[dear]
+    for name, usd in {dear: 30.0, cheap: 1.0}.items():
+        join(one, name, builders.Arm(0.5, usd, {"prompt": name}, cost_hint_usd=usd))
+    while goals.own_runs(one.look().engine, cheap) < 6:
+        runs = one.ask()["runs"]
+        assert {r["arm"] for r in runs} == {cheap}
+        one.make(runs)
+    stop = one.play()[-1]["stop"]
+    assert (stop["verdict"], stop["candidate"]) == ("adopt", "c") and "held back" in stop["claim"]
 
 
 def test_a_candidate_that_joins_when_the_budget_is_used_up_is_not_waited_for():

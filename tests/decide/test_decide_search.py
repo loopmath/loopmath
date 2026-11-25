@@ -487,6 +487,29 @@ def test_the_search_ends_by_its_value_before_a_candidate_has_its_least_number_of
     assert f"it has {own} run" in stop["grounds"] and "6 are needed" in stop["grounds"]
 
 
+def test_a_batch_of_two_that_is_not_worth_its_price_gives_way_to_a_block_that_is():
+    """Eight runs are worth 2.50 dollars and cost 8. One run of a is worth 1.44 and costs 1."""
+    one = loop(hinted("a", "b", usd=1.0), dollars(15.0), 0)
+    answer = one.ask()
+    assert answer["action"] == "run" and len(answer["runs"]) < 8
+    assert answer["value"]["usd"] > answer["price_usd"]["usd"]
+    got = one.play()
+    assert all(a["value"]["usd"] > a["price_usd"]["usd"] for a in got[:-1])
+    assert got[-1]["stop"]["grounds"].startswith("no block of runs is worth more than its price")
+    many = loop(hinted("a", "b", usd=1.0), dollars(2e4), 0)
+    assert len(many.ask()["runs"]) == 8 and many.ask()["value"]["usd"] > 8.0  # one that is worth it is handed out
+
+
+@pytest.mark.parametrize("truth", [hinted("a", "b", usd=1.0), builders.replace(two(), cost_sd=0.0)])
+def test_with_dollars_nothing_is_handed_out_for_two_that_is_not_worth_its_price(truth):
+    for usd in (15.0, 60.0, 300.0):
+        for seed in range(3):
+            one = loop(truth, dollars(usd, 60), seed)
+            for answer in one.play()[:-1]:
+                if answer["price_usd"]["usd"] is not None:
+                    assert answer["value"]["usd"] > answer["price_usd"]["usd"], (usd, seed)
+
+
 @pytest.mark.parametrize("usd", [2e2, 2e4])
 def test_with_dollars_and_a_lower_least_number_of_runs_the_winner_is_adopted(usd):
     stop = loop(five(0.9), dollars(usd, sure=0.95, min_runs=1), 3).play()[-1]["stop"]
@@ -565,6 +588,54 @@ def test_a_candidate_that_joins_gets_its_runs_before_another_is_adopted(seed):
         assert {r["arm"] for r in runs} == {"late"}
         one.make(runs[:1 if own == 0 else None])  # also when somebody stops in the middle of a block
     assert own == one.look().experiment.min_runs == 6
+    assert one.play()[-1]["stop"]["verdict"] == "adopt"
+
+
+@pytest.mark.parametrize("dear", ["late1", "late2"])
+def test_every_candidate_that_joined_and_fits_comes_before_a_look(dear):
+    """Six runs of the one cost eighteen dollars and do not fit in what is left, and six of the other cost 1.50."""
+    one = loop(two(0.9), builders.Plan(budget={"runs": 120, "usd": 25.0}), 3)
+    for _ in range(2):
+        one.make(asked(one))
+    cheap = {"late1": "late2", "late2": "late1"}[dear]
+    for name, usd in {dear: 3.0, cheap: 0.25}.items():
+        join(one, name, builders.Arm(0.5, usd, {"prompt": name}, cost_hint_usd=usd))
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(12.866468)
+    while (own := goals.own_runs(one.look().engine, cheap)) < 6:
+        runs = asked(one)
+        assert {r["arm"] for r in runs} == {cheap}
+        one.make(runs)
+    assert own == 6 and one.play()[-1]["stop"]["verdict"] == "adopt"
+
+
+@pytest.mark.parametrize("dear", ["late1", "late2"])
+def test_with_dollars_every_candidate_that_joined_and_is_worth_it_comes_before_a_look(dear):
+    """At 200 dollars for a point the first runs of the one are worth their price of 0.75, and those of the other are not
+    worth theirs of six dollars. All of them fit."""
+    budget = {"runs": 120, "usd": 25.0}
+    one = loop(two(0.9), builders.Plan(budget=budget, more={"usd_per_point": 200.0}), 3)
+    made = loop(two(0.9), builders.Plan(budget=budget), 3)
+    for _ in range(2):  # more than the dollars would have bought
+        runs = asked(made)
+        made.make(runs)
+        one.make(runs)
+    assert one.ask()["stop"]["verdict"] == "adopt"
+    cheap = {"late1": "late2", "late2": "late1"}[dear]
+    for name, usd in {dear: 2.0, cheap: 0.25}.items():
+        join(one, name, builders.Arm(0.5, usd, {"prompt": name}, cost_hint_usd=usd))
+    assert {r["arm"] for r in asked(one)} == {cheap}
+
+
+def test_two_that_joined_and_fit_both_come_before_a_look():
+    one = loop(two(0.9), seed=3)
+    for _ in range(2):
+        one.make(asked(one))
+    for name in ("late1", "late2"):
+        join(one, name, builders.Arm(0.5, 1.0, {"prompt": name}))
+    while any(goals.own_runs(one.look().engine, n) < 6 for n in ("late1", "late2")):
+        runs = asked(one)
+        assert {r["arm"] for r in runs} < {"late1", "late2"}
+        one.make(runs)
     assert one.play()[-1]["stop"]["verdict"] == "adopt"
 
 
