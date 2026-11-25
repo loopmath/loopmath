@@ -9,6 +9,7 @@ import pytest
 from loopmath.contracts import pipeline, testing
 from loopmath.contracts import experiment as experiments
 from loopmath.contracts.builders import START
+from loopmath.contracts.values import same_json
 from loopmath.contracts.warnings import codes
 from loopmath.experiment import PartsDesigner, PlainDesigner
 from loopmath.experiment.parts import EFFORT
@@ -238,6 +239,49 @@ def test_a_part_with_a_long_name_and_its_abbreviation_are_two():
     short = design_of({long: 1}, new={long: 2}).columns[0].removesuffix("=2")
     design = design_of({long: 1, short: 1}, new={long: 2}, other={short: 2}, both={long: 2, short: 2})
     assert len(design.columns) == 2 and len(set(design.columns)) == 2
+
+
+def test_the_terms_of_every_kind_of_column():
+    design = design_of({"model": "m1", "prompt": "a", "tools": "x", "n": 1}, a={"model": "m2", "n": 2.0},
+                       b={"model": "m2", "prompt": "b", "tools": "y", "n": 2},
+                       c={"prompt": "b", "tools": "y", "n": 2.0}, d={"model": "m2", "prompt": "b", "tools": "y"},
+                       e={"model": "m2", "prompt": "b", "tools": "y", "n": 3})
+    at = dict(zip(design.columns, design.terms))
+    assert at["prompt=b + tools=y"] == ({"prompt": "b", "tools": "y"},) and at["model=m2"] == ({"model": "m2"},)
+    assert at["model=m2 & prompt=b + tools=y"] == ({"model": "m2"}, {"prompt": "b", "tools": "y"})
+    assert at["n=2"] == ({"n": 2.0},), "the value as a candidate states it"
+    ask = {c: design.part_of(i) for i, c in enumerate(design.columns)}
+    assert ask["model=m2"] == ("model", "m2") and ask["prompt=b + tools=y"] is None
+    assert ask["model=m2 & prompt=b + tools=y"] is None
+
+
+def test_the_first_thing_a_column_stands_for_is_its_term_and_the_rest_is_in_merged():
+    """Of two parts that the candidates split between them, the column says the one that its keys have."""
+    design = design_of(one={"p": True}, two={"q": True, "x": 1}, three={"p": True, "x": 1}, four={"q": True})
+    (column,) = [c for c in design.columns if " + " in c]
+    i = design.columns.index(column)
+    assert design.terms[i] == ({"p": True},) and design.part_of(i) == ("p", True)
+    assert design.merged[0]["parts"] == ["p=true", "not q=true"]
+
+
+def test_terms_hold_for_any_candidates():
+    """The rule of the contract, on the random candidates of the test below."""
+    for seed in range(120):
+        base, cells = drawn(seed)
+        design = design_of(base, ["stray"], **cells)
+        assert len(design.terms) == len(design.columns)
+        for j, terms in enumerate(design.terms):
+            said = [(p, v) for term in terms for p, v in term.items()]
+            assert len({p for p, _ in said}) == len(said) and all(terms) and all(t for t in terms)
+            for key, row in design.rows.items():
+                held = design.parts.get(key) or {}
+                assert row[j] == float(all(p in held and same_json(held[p], v) for p, v in said))
+
+
+def test_what_a_design_says_is_not_tied_to_its_parts():
+    design = design_of({"tools": ["a"]}, new={"tools": ["b", {"c": 1}]})
+    design.parts["new"]["tools"].append("d")
+    assert design.terms == (({"tools": ["b", {"c": 1}]},),)
 
 
 # The overlap guard.

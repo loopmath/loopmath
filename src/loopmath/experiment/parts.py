@@ -41,6 +41,7 @@ TOGETHER = "they always change together"
 SAME = "they mark the same candidates"
 
 Told = dict[str, Any]  # a warning, or what was merged and why
+Column = tuple[str, int, tuple[dict[str, Any], ...]]  # its name, the keys it marks, and the terms it is the product of
 
 warnings.register("parts_nearly_together", "parts {names} nearly always change together, so their effects are hard to "
                   "tell apart", "Run a candidate in which only one of them changes.")
@@ -48,10 +49,11 @@ warnings.register("parts_nearly_together", "parts {names} nearly always change t
 
 @dataclass(frozen=True)
 class _Value:
-    """A part with a value that differs from the base's. `mask` has a bit for each key that has it. `known` when a prior
-    knows the spread of the value."""
+    """A part with a value that differs from the base's, as a candidate states it. `mask` has a bit for each key that
+    has it. `known` when a prior knows the spread of the value."""
 
     part: str
+    value: Any
     label: str
     mask: int
     known: bool
@@ -80,6 +82,11 @@ class _Term:
     def parts(self) -> set[str]:
         return {v.part for v in self.values}
 
+    @property
+    def said(self) -> dict[str, Any]:
+        """The parts and values that a key of this term has. A value with `not` is in the design's `merged` alone."""
+        return copy.deepcopy({v.part: v.value for v in self.values if v.mask == self.mask})
+
 
 class PartsDesigner:
     """Names with identical parts share a key. A part a candidate does not mention has the base's value. A candidate
@@ -103,12 +110,13 @@ class PartsDesigner:
                  if any(_is_known(p, parts[k][p], stated) for k in described if p in parts[k])]
         terms, merged, overlap = _guard(values, (1 << len(described)) - 1)
         crossed, same = _crossed(terms)
-        columns = [(t.name, t.mask) for t in terms] + crossed
-        marks = {k: [float(bool(mask >> i & 1)) for _, mask in columns] for i, k in enumerate(described)}
+        columns = [(t.name, t.mask, (t.said,)) for t in terms] + crossed
+        marks = {k: [float(bool(mask >> i & 1)) for _, mask, _ in columns] for i, k in enumerate(described)}
         pooled = [warnings.make("identical_parts", names=_and(names)) for names in pools.values() if len(names) > 1]
         return Design(
-            keys=keys, listed=tuple(pools), parts=parts, columns=tuple(name for name, _ in columns),
+            keys=keys, listed=tuple(pools), parts=parts, columns=tuple(name for name, _, _ in columns),
             rows={k: tuple(marks.get(k) or [0.0] * len(columns)) for k in dict.fromkeys(keys.values())},
+            terms=tuple(said for _, _, said in columns),
             merged=(*merged, *same), known_spread=tuple(known), cost_hints=_hints(experiment, keys),
             warnings=(*pooled, *overlap, *_nearly(terms, len(described))))
 
@@ -123,11 +131,11 @@ def resolved(parts: Mapping[str, Any], base: Candidate | None) -> dict[str, Any]
     return copy.deepcopy(dict(sorted({**(base.parts if base is not None else {}), **parts}.items())))
 
 
-def _pools(experiment: Experiment, resolved: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
+def _pools(experiment: Experiment, full: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
     """The names that share a key, by that key: the first of them in the experiment's order, or the base."""
     pools: dict[str, list[str]] = {}
     for name in experiment.names:
-        pools.setdefault(_text(resolved[name]) if resolved[name] else f"no parts: {name}", []).append(name)
+        pools.setdefault(_text(full[name]) if full[name] else f"no parts: {name}", []).append(name)
     return {experiment.base if experiment.base in names else names[0]: names for names in pools.values()}
 
 
@@ -170,7 +178,7 @@ def _values(parts: Sequence[Mapping[str, Any]], base: Mapping[str, Any] | None, 
         for text, (value, mask) in several.items():
             of_base = base is not None and part in base and _text(base[part]) == text
             if not of_base and mask != everyone:
-                out.append(_Value(part, f"{_shown(part)}={_shown(value)}", mask, _is_known(part, value, stated)))
+                out.append(_Value(part, value, f"{_shown(part)}={_shown(value)}", mask, _is_known(part, value, stated)))
     return out
 
 
@@ -227,12 +235,12 @@ def _named(groups: Sequence[_Term], values: Sequence[_Value]) -> Iterator[str]:
             yield from (_and(group.labels) for group in several)
 
 
-def _crossed(terms: Sequence[_Term]) -> tuple[list[tuple[str, int]], list[Told]]:
+def _crossed(terms: Sequence[_Term]) -> tuple[list[Column], list[Told]]:
     """The interactions, and what became one: a column for each pair of terms that some keys have both of. One that
     marks a single key is left out, since that key's own term is that interaction. One that marks what another column
     marks is that column."""
     first = {t.mask: t.name for t in reversed(terms)}
-    out: list[tuple[str, int]] = []
+    out: list[Column] = []
     same: dict[int, list[str]] = {}
     for one, two in combinations([t for t in terms if t.mask.bit_count() > 1], 2):
         mask = one.mask & two.mask
@@ -243,7 +251,7 @@ def _crossed(terms: Sequence[_Term]) -> tuple[list[tuple[str, int]], list[Told]]
             same.setdefault(mask, []).append(name)
         else:
             first[mask] = name
-            out.append((name, mask))
+            out.append((name, mask, (one.said, two.said)))
     return out, [{"parts": [first[mask], *names], "why": SAME} for mask, names in same.items()]
 
 
