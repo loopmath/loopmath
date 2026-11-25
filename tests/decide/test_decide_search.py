@@ -220,6 +220,14 @@ def test_a_stopped_loop_is_asked_for_the_rest_of_its_block():
     assert one.ask()["stop"] == whole[-1]["stop"]
 
 
+def test_a_run_that_failed_comes_after_those_that_were_not_tried():
+    one = loop()
+    runs = asked(one)
+    one.fail(runs[0])
+    again = asked(one)
+    assert keys(again) == keys([*runs[1:], runs[0]]) and [r["replaces"] for r in again] == [None] * 4 + [runs[0]["id"]]
+
+
 def test_a_failed_run_is_tried_again_three_times():
     one, tried = loop(), []
     for _ in range(8):
