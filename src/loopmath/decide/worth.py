@@ -27,7 +27,7 @@ from ..frontier.value import block_gains
 from .strategy import Seen
 
 RANK, LAST = 12, 16  # the draws to compare blocks with, and to state what one is worth, as powers of two
-NESTED = 7  # the draws of the belief now, and of the qualities under each, where both are drawn
+NESTED = {RANK: 8, LAST: 10}  # the same, where the qualities under each draw of the belief are drawn too
 FEW = 0.05  # the smallest share of accepted results that a cost for each of them is worked out with
 
 Pairs = Sequence[tuple[str, str]]
@@ -42,10 +42,11 @@ def normals(k: int, power: int, seed: int = 0) -> np.ndarray:
 
 
 def root(cov: Any) -> np.ndarray:
-    """A matrix whose product with its own transpose is a covariance."""
+    """The symmetric square root of a covariance. Two blocks that move the means in nearly the same way then move them
+    nearly the same in every draw."""
     cov = np.asarray(cov, float)
     values, vectors = np.linalg.eigh((cov + cov.T) / 2)
-    return vectors * np.sqrt(np.clip(values, 0, None))
+    return (vectors * np.sqrt(np.clip(values, 0, None))) @ vectors.T
 
 
 class Worth:
@@ -104,12 +105,12 @@ class Worth:
         size = len(self.keys)
         start = self.mean[None, :]
         if self.goal.kind == "cheapest_within_margin" and self.base is None:
-            power = min(power, NESTED)
+            power = NESTED[power]
         z = normals(2 * size if self.planned else size, power)
         if self.planned:
-            start = start + z[:, size:] @ root(self.before - self.now).T
-        new = start + z[:, :size] @ root(self.now - after).T
-        return float(self._better(start, new, after).mean())
+            start = start + z[:, size:] @ root(self.before - self.now)
+        new = start + z[:, :size] @ root(self.now - after)
+        return float(self._better(start, new, after, power).mean())
 
     def _one(self, after: np.ndarray) -> float:
         """One run moves every mean along one line."""
@@ -122,7 +123,7 @@ class Worth:
         return float(block_gains(self.mean, np.diag(self.before), moved[:, s][None] / size, np.diag(after)[None],
                                  np.where(self.eligible, 1.0, 2.0), one, one)[0])
 
-    def _better(self, start: np.ndarray, new: np.ndarray, after: np.ndarray) -> np.ndarray:
+    def _better(self, start: np.ndarray, new: np.ndarray, after: np.ndarray, power: int) -> np.ndarray:
         """In each draw, how much better the pick under the new means is than the pick under the old ones."""
         if self.goal.kind == "best_under_cost":
             if not self.eligible.any():
@@ -132,7 +133,7 @@ class Worth:
             cost = self._known_cost()
             old, value = -cost / np.maximum(start, FEW), -cost / np.maximum(new, FEW)
         else:
-            old, value = self._saved(start, self.now), self._saved(new, after)
+            old, value = self._saved(start, self.now, power), self._saved(new, after, power)
         pick = np.broadcast_to(old.argmax(axis=1), len(value))
         return value.max(axis=1) - value[np.arange(len(value)), pick]
 
@@ -141,7 +142,7 @@ class Worth:
         cost = self.cost
         return np.where(np.isnan(cost), 1.0, cost)
 
-    def _saved(self, mean: np.ndarray, cov: np.ndarray) -> np.ndarray:
+    def _saved(self, mean: np.ndarray, cov: np.ndarray, power: int) -> np.ndarray:
         """What each key saves as a pick, for each row of means."""
         from scipy.special import ndtr
 
@@ -151,9 +152,14 @@ class Worth:
             sd = np.sqrt(np.maximum(np.diag(cov) + cov[b, b] - 2 * cov[:, b], 1e-24))
             inside = ndtr((mean - mean[:, [b]] + margin) / sd)
             return (cost[b] - cost) * np.where(np.arange(len(cost)) == b, 1.0, inside)
-        worlds = normals(len(cost), NESTED, seed=1) @ root(cov).T
-        drawn = mean[:, None, :] + worlds[None, :, :]
-        inside = (drawn >= drawn.max(axis=2, keepdims=True) - margin).mean(axis=1)
+        inside = np.ones((len(mean), len(cost)))
+        worlds = normals(len(cost), power, seed=1) @ root(cov)  # of all qualities, round their means
+        for k in range(len(cost)) if len(cost) > 1 else ():  # its own quality is exact, given those of the others
+            rest = np.arange(len(cost)) != k
+            slope = np.linalg.pinv(cov[np.ix_(rest, rest)], hermitian=True) @ cov[rest, k]
+            sd = np.sqrt(max(cov[k, k] - slope @ cov[rest, k], 1e-24))
+            best = (mean[:, None, rest] + worlds[None][:, :, rest]).max(axis=2)
+            inside[:, k] = ndtr((mean[:, [k]] + worlds[:, rest] @ slope + self.goal.margin - best) / sd).mean(axis=1)
         return (cost.max() - cost) * inside
 
     def hopeful(self) -> list[str]:

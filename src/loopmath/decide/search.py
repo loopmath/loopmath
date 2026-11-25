@@ -23,7 +23,7 @@ from .thin import BATCH
 from .worth import LAST, Worth
 
 TOP = (8, 4, 2, 1)  # how many candidates run on one task beside the base
-TASKS, ALONE = 8, 2  # the tasks a block with several candidates, and a run of one, are valued on
+TASKS, ALONE = 8, 2  # how many tasks a block with several candidates is valued on, and twice a run of one
 EXPLORE = POLICY_DEFAULTS["explore"]  # the share of blocks whose task is drawn at equal chance, for the misfit check
 
 
@@ -202,7 +202,8 @@ def _drawn(seen: Seen, key: st.Key, p: float | None) -> Mapping[str, Any]:
 
 def blocks(seen: Seen, worth: Worth) -> list[Block]:
     """The blocks to choose among. The first is the default: the base and the most hopeful candidates on the task that
-    had the fewest runs."""
+    had the fewest runs. One run is valued on the tasks where its candidate has the fewest, and on those where all of them
+    together have the most: what is known of such a task makes a run there say more."""
     name_of: dict[str, str] = {}
     for name in seen.names:
         name_of.setdefault(seen.key_of(name), name)
@@ -214,10 +215,12 @@ def blocks(seen: Seen, worth: Worth) -> list[Block]:
             arms = tuple(n for n in seen.names if n in base or n in top[:k])
             if len(arms) > 1:
                 out.append(Block(arms, (seen.pair(task, arms),)))
+    had = seen.on_task(seen.names)
+    known = sorted(seen.row, key=lambda task: -had[task])[:ALONE]
     for name in (*base, *top):
         tasks = seen.least([name])
-        sizes = [n for n in CHOSEN_BLOCKS if n <= len(tasks)]
-        for some in (*([t] for t in tasks[:ALONE]), *(tasks[:n] for n in sizes)):
+        several = [tasks[:n] for n in CHOSEN_BLOCKS if n <= len(tasks)]
+        for some in (*([t] for t in dict.fromkeys([*tasks[:ALONE], *known])), *several):
             out.append(Block((name,), tuple(seen.pair(task, [name]) for task in some)))
     return out
 
