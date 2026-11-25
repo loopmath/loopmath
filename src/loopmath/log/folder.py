@@ -16,7 +16,6 @@ import secrets
 import shutil
 import stat
 import tempfile
-import tomllib
 import weakref
 from collections import Counter
 from pathlib import Path
@@ -49,7 +48,7 @@ class FolderLog:
             given.setdefault(os.path.realpath(folder), Path(os.path.abspath(folder)))
         self.folders = list(given.values())
         self.folder = self.folders[0]
-        self.writer = file_name(writer or configured(self.folder) or os.uname().nodename)
+        self.writer = file_name(writer or os.uname().nodename)  # the application gives the name of the root config
         self.cuts: dict[str, bytes] = {}  # what the last `repair` cut off, by file
         self._kept: tuple[Any, str] | None = None  # the last stamp, and what the files looked like
 
@@ -248,16 +247,6 @@ class FolderLog:
             with contextlib.suppress(OSError):
                 held.enter_context(_locked(self.folder / LOCK, os.O_RDONLY, fcntl.LOCK_SH))
             yield
-
-
-def configured(folder: Path) -> str | None:
-    """The name of this machine's file that `config.toml` beside a log folder gives, as `writer` under `[log]`."""
-    try:
-        held = tomllib.loads((folder.parent / "config.toml").read_text("utf-8")).get("log")
-    except (OSError, ValueError):
-        return None
-    name = held.get("writer") if isinstance(held, dict) else None
-    return name if isinstance(name, str) else None
 
 
 def file_name(name: str) -> str:

@@ -15,6 +15,7 @@ import time
 
 import pytest
 
+from loopmath.app import build
 from loopmath.contracts import builders, lines, testing
 from loopmath.contracts.canon import canonical, sha256
 from loopmath.contracts.interfaces import Log
@@ -728,14 +729,18 @@ def test_whoever_may_write_in_the_folder_may_hold_its_lock(tmp_path, mode):
 
 
 def test_the_writer(tmp_path):
-    assert FolderLog([tmp_path / "log"]).writer == module.file_name(os.uname().nodename)
+    """The name that is given, else the machine's. The config of the root folder is read by the application, which
+    gives the name it finds (`spec/log.md`); the log reads no config itself, also not one beside its folder."""
+    machine = module.file_name(os.uname().nodename)
+    assert FolderLog([tmp_path / "log"]).writer == machine
     (tmp_path / "config.toml").write_text('[log]\nwriter = "ana / laptop"\n')
-    log = FolderLog([tmp_path / "log"])
+    assert FolderLog([tmp_path / "log"]).writer == machine
+    log = build({"log": FolderLog}, home=tmp_path).log
     log.append([a_row()])
     assert log.writer.startswith("ana-laptop~") and (tmp_path / "log" / f"{log.writer}.jsonl").is_file()
-    for text in ("not toml [", "log = 3", "[log]\nwriter = 3\n", "[other]\n"):
-        (tmp_path / "config.toml").write_text(text)
-        assert FolderLog([tmp_path / "log"]).writer == module.file_name(os.uname().nodename)
+    assert build({"log": FolderLog}, home=tmp_path, logs=[tmp_path / "far" / "log"]).log.writer == log.writer
+    (tmp_path / "config.toml").write_text("[other]\n")
+    assert build({"log": FolderLog}, home=tmp_path).log.writer == machine
 
 
 def test_the_writer_that_is_given_comes_before_the_config_and_the_machine(tmp_path):
@@ -746,7 +751,7 @@ def test_the_writer_that_is_given_comes_before_the_config_and_the_machine(tmp_pa
     for name in ("given", "beside"):
         (tmp_path / "log" / f"{name}.jsonl").write_bytes(b"{torn")
     assert log.repair() == ["given.jsonl"]
-    assert FolderLog([tmp_path / "log"]).writer == "beside"
+    assert build({"log": FolderLog}, home=tmp_path).log.writer == "beside"
 
 
 @pytest.mark.parametrize("name", ["a", "a.b_c-1", "Anas-MacBook-Pro.local", "ip-10-0-0-1", "x" * 100])
