@@ -126,11 +126,11 @@ def test_a_candidate_that_is_not_listed_is_shown_and_marked():
     assert held["quality"]["lo"] < held["quality"]["mean"] < held["quality"]["hi"]
     assert (held["own_runs"], held["not_asked_runs"], held["sure"], held["base"]) == (0, 2, None, False)
     text = render(report)
-    assert said(text, "stray")[0] == "stray (not listed)" and "sure unknown" in said(text, "stray")
+    assert said(text, "stray")[0].startswith("stray (not listed") and "sure unknown" in said(text, "stray")
     assert said(text, "new")[0] == "new" and said(text, "old")[0] == "old (base)"
     assert "candidate_not_listed" in codes(report)
     shown = [t["means"] for t in report["tasks"]]
-    assert shown and all(set(means) == {"old", "new"} for means in shown)
+    assert shown and all(set(means) == {"old", "new", "stray"} for means in shown)
     assert not [w for w in report["lost_where"] if w["candidate"] == "stray"]
 
 
@@ -143,7 +143,10 @@ def test_one_whose_runs_the_belief_cannot_use_is_shown_with_nothing_known():
         held = entry(report, name)
         assert set(held) == full and held["not_asked_runs"] == 1
         assert [held[m] for m in ("quality", "cost_usd", "sure", "misfit")] == [None] * 4
-        assert said(render(report), name) == [f"{name} (not listed)", "quality unknown", "cost unknown", "sure unknown"]
+        lines = said(render(report), name)
+        assert lines[0].startswith(f"{name} (not listed")
+        assert {"quality unknown", "cost unknown", "sure unknown"} <= set(lines)
+    assert all(set(t["means"]) == {"old", "new"} for t in report["tasks"])
 
 
 def test_one_that_joins_is_listed_from_then_on():
@@ -184,11 +187,21 @@ def test_held_back_tasks_are_masked():
 
 
 def test_the_means_of_a_task_are_those_of_the_engine():
-    app = filled()
+    app = filled(a_run("x-1", "stray"), testing.a_score("x-s", "x-1", value=0.2))
     seen, report = pipeline.look(app, "exp-1"), report_of(app)
-    mean, _ = seen.engine.by_task([goals.key_of(seen.engine, n) for n in ("old", "new")], ["t1", "t2", "t3"])
+    names = ("old", "new", "stray")
+    mean, _ = seen.engine.by_task([goals.key_of(seen.engine, n) for n in names], ["t1", "t2", "t3"])
     for j, task in enumerate(report["tasks"]):
-        assert task["means"] == {"old": float(mean[0, j]), "new": float(mean[1, j])}
+        assert task["means"] == {n: float(mean[i, j]) for i, n in enumerate(names)}
+        shown = ", ".join(f"{n} {task['means'][n]:.3g}" for n in sorted(names))
+        assert f"task        {task['task']}: {shown}" in render(report).splitlines()
+
+
+def test_the_means_of_a_candidate_that_is_not_listed_are_masked_on_held_back_tasks_too():
+    report = report_of(filled(a_run("x-1", "stray"), testing.a_score("x-s", "x-1"), a_run("x-2", "stray", "t3"),
+                              testing.a_score("x-t", "x-2"), plan=Plan(blocks=2, held_back=("t3",)), engine=Asked))
+    assert [set(t["means"] or ()) for t in report["tasks"]] == [{"old", "new", "stray"}, {"old", "new", "stray"}, set()]
+    assert report["tasks"][2] == {"task": "t3", "means": None, "held_back": True}
 
 
 def test_where_a_candidate_lost_is_by_the_means_that_are_shown():

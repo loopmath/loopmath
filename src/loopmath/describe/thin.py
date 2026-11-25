@@ -26,7 +26,7 @@ class ThinDescriber:
         if experiment is None:
             return _everything(state)
         candidates = _candidates(experiment, engine, state)
-        tasks = _tasks(experiment, engine)
+        tasks = _tasks(experiment, engine, [c["name"] for c in candidates if c["name"] in engine.design.keys])
         return answers.describe_answer(
             experiment, engine, state, candidates=candidates, tasks=tasks,
             criteria=answers.criteria_means(experiment, state), lost_where=_lost(experiment, tasks),
@@ -63,10 +63,10 @@ def _unknown(name: str) -> dict[str, Any]:
             "own_runs": 0, "priced_runs": 0, "sure": None, "misfit": None}
 
 
-def _tasks(experiment: Experiment, engine: Any) -> list[dict[str, Any]]:
-    """Each listed candidate's mean on each search task. A held back task is named, and the belief is not asked about
-    it."""
-    names, tasks = list(experiment.names), list(experiment.tasks)
+def _tasks(experiment: Experiment, engine: Any, names: Sequence[str]) -> list[dict[str, Any]]:
+    """The mean of each candidate on each search task, for every candidate the belief holds. A held back task is named,
+    and the belief is not asked about it."""
+    tasks = list(experiment.tasks)
     mean, _ = engine.by_task([goals.key_of(engine, n) for n in names], tasks)
     out: list[dict[str, Any]] = [{"task": task, "means": {n: float(mean[i, j]) for i, n in enumerate(names)}}
                                  for j, task in enumerate(tasks)]
