@@ -1,0 +1,285 @@
+"""`experiment show` and `experiment list`: the goal in one sentence, the counts of runs, and the text from the payload."""
+
+import json
+
+import pytest
+
+from loopmath.cmd.common import now
+from loopmath.contracts import answers, builders, goals, lines, pipeline, testing
+from loopmath.contracts import experiment as experiments
+from loopmath.contracts.builders import START
+from loopmath.contracts.state import loop_state
+from loopmath.experiment import show
+
+BASE = [{"name": "old", "base": True}, {"name": "new"}]
+NO_BASE = [{"name": "one"}, {"name": "two"}]
+QUALITY = {"name": "quality", "scale": "linear", "range": [1, 5]}
+ERRORS = {"name": "errors", "scale": "linear", "range": [0, 10], "better": "lower"}
+PASS = {"name": "pass", "scale": "fraction"}
+
+
+def an(goal, scoring=QUALITY, candidates=BASE, **more):
+    return experiments.read(experiments.from_input(testing.an_input(
+        goal=goal, scoring=[scoring], candidates=candidates, judges=[{"id": "j1"}], **more)))
+
+
+# The goal in one sentence.
+
+SENTENCES = [
+    (({"kind": "best_under_cost"},), "a higher quality than old"),
+    (({"kind": "best_under_cost"}, QUALITY, NO_BASE), "the highest quality"),
+    (({"kind": "best_under_cost", "cost_cap_usd": 2},), "a higher quality than old at no more than 2 USD a run"),
+    (({"kind": "best_under_cost", "cost_cap_usd": 1234567.89}, QUALITY, NO_BASE),
+     "the highest quality at no more than 1234567.89 USD a run"),
+    (({"kind": "cheapest_within_margin", "margin": 0.4},),
+     "a lower cost than old, with quality at most 0.4 lower (on 1 to 5)"),
+    (({"kind": "cheapest_within_margin", "margin": 0.4000001}, QUALITY, NO_BASE),
+     "the lowest cost, with quality at most 0.4000001 below the highest (on 1 to 5)"),
+    (({"kind": "cheapest_within_margin", "margin": 0.05}, PASS),
+     "a lower cost than old, with pass at most 0.05 lower (on 0 to 1)"),
+    (({"kind": "cost_per_accepted", "accept_at": 4},),
+     "a lower cost for each accepted result than old; a run is accepted at quality 4 or more (on 1 to 5)"),
+    (({"kind": "cost_per_accepted", "accept_at": 1}, PASS, NO_BASE),
+     "the lowest cost for each accepted result; a run is accepted at pass 1 or more (on 0 to 1)"),
+    (({"kind": "best_under_cost"}, ERRORS), "a higher quality in errors than old; for errors, lower is better"),
+    (({"kind": "cheapest_within_margin", "margin": 1}, ERRORS),
+     "a lower cost than old, with quality in errors at most 1 lower (on 0 to 10); for errors, lower is better"),
+    (({"kind": "cost_per_accepted", "accept_at": 2}, ERRORS),
+     "a lower cost for each accepted result than old; a run is accepted at errors 2 or less (on 0 to 10); "
+     "for errors, lower is better"),
+]
+
+
+@pytest.mark.parametrize("given, words", SENTENCES)
+def test_the_goal_in_one_sentence_with_the_numbers_as_written(given, words):
+    assert show.goal_text(an(*given)) == f"The goal is {words}."
+
+
+@pytest.mark.parametrize("given, words", SENTENCES)
+def test_what_a_goal_means_is_said_in_one_place(monkeypatch, given, words):
+    """The sentence is the one of `contracts.goals`, with other numbers in it."""
+    monkeypatch.setattr(goals, "describe_goal", lambda found: "what the contracts say")
+    assert show.goal_text(an(*given)).startswith("The goal is what the contracts say")
+
+
+def test_the_goal_of_a_document_that_names_no_input():
+    for stated, words in (({"kind": "cheapest_within_margin", "margin": 0.4}, "at most 0.1 lower (on 0 to 1)."),
+                          ({"kind": "cost_per_accepted", "accept_at": 4}, "for each accepted result than old.")):
+        doc = experiments.from_input(testing.an_input(goal=stated, scoring=[QUALITY]))
+        doc["flow"]["ext"][experiments.EXPERIMENT_KEY]["input"] = {}
+        doc["flow"]["digest"] = experiments.flow_digest(doc["flow"])
+        assert show.goal_text(experiments.read(doc)).endswith(words)
+
+
+# One experiment.
+
+TRUTH = testing.a_truth(late=0.4, failed=0.2)
+
+
+def played(shell, laps=3, **plan):
+    """Define an experiment by the command, and make the runs of some answers of `next`."""
+    plan = builders.Plan(id="tone-1", goal={"kind": "cheapest_within_margin", "margin": 0.4}, range=(1, 5),
+                         held_back=("t3",), **plan)
+    shell.define(builders.experiment_input(TRUTH, plan))
+    minute = 1
+    for _ in range(laps):
+        for run in pipeline.next_answer(shell.app, "tone-1")["runs"]:
+            assert shell.app.log.append(builders.draw_run(TRUTH, plan, run, 3, minute).lines).ok
+            minute += 1
+    return plan
+
+
+def test_the_counts_are_those_of_the_state(shell):
+    played(shell, budget={"runs": 61, "usd": 40})
+    key = {"experiment": "tone-1", "pair": "t1#1"}
+    more = [testing.a_row("stray", arm="box", **key), testing.a_row("twice", arm="new", **key),
+            testing.a_row("off", arm="new", task_id="t9", experiment="tone-1", pair="t9#1")]
+    assert shell.app.log.append(more).ok
+    held = shell.json("experiment", "show", "tone-1")
+    found = shell.app.store.experiment("tone-1")
+    state = loop_state(shell.app.store, found)
+    runs = held["runs"]
+    assert runs["made"] == state.made() > 10 and runs["waiting"] == len(state.waiting()) > 0
+    assert runs["scored"] + runs["waiting"] == runs["own_runs"] == len(state.filler)
+    assert runs["failed"] + runs["replaced"] == state.count("failed") + state.count("replaced") > 0
+    assert (runs["undeclared"], runs["extra"], runs["not used"], runs["not_asked_runs"]) == (1, 1, 1, 3)
+    assert [c["own_runs"] for c in held["candidates"]] == \
+        [sum(state.runs[r].arm == n for r in state.filler.values()) for n in ("old", "new")]
+    answer = shell.json("next", "--experiment", "tone-1")
+    assert {w: runs[w] for w in runs if w in answer["rests_on"]} == \
+        {w: n for w, n in answer["rests_on"].items() if w != "candidates"}
+    assert held["spent"] == answer["spent"] and held["left"] == answer["budget"] and held["as_of"] == answer["as_of"]
+    assert {w["code"] for w in held["warnings"]} >= {"candidate_not_listed", "task_not_listed", "run_not_asked"}
+
+
+def test_runs_that_are_taken_and_not_here_yet(shell):
+    played(shell, laps=0)
+    answer = shell.json("next", "--experiment", "tone-1")
+    line = answers.take_line(answer, by="ana", at=now(), now=shell.app.store.as_of, writer=shell.app.log.writer)
+    assert shell.app.log.append([line]).ok and len(line["runs"]) > 2
+    held = shell.json("experiment", "show", "tone-1")
+    assert held["runs"]["handed_out"] == held["runs"]["made"] == len(line["runs"])
+    assert f"{len(line['runs'])} not here yet" in shell("experiment", "show", "tone-1")
+
+
+def test_the_warnings_are_those_of_next_and_not_another_experiments(shell):
+    for ident in ("exp-1", "exp-2"):
+        shell.define(testing.an_input(id=ident))
+    key = {"experiment": "exp-1", "arm": "old", "pair": "t1#1"}
+    again = [testing.a_row("r-1", **key), testing.a_row("r-2", replaces="r-1", **key)]  # r-1 did not fail
+    assert shell.app.log.append(again).ok
+    shell.app.log.files["b.jsonl"] = b"{not a line"
+    said = {i: [w["code"] for w in shell.json("experiment", "show", i)["warnings"]] for i in ("exp-1", "exp-2")}
+    assert "torn_line" in said["exp-1"] and said["exp-2"] == ["torn_line"] and len(said["exp-1"]) > 2
+    for ident in said:
+        answered = {w["code"] for w in shell.json("next", "--experiment", ident)["warnings"]}
+        assert set(said[ident]) == answered - {"prior_only"}, "that one is the engine's"
+
+
+def test_other_prices_than_those_of_the_define_line_are_told(shell, tmp_path):
+    """Dollars worked out from tokens are in the prices of now, so what is spent moves with them."""
+    shell.define(testing.an_input(budget={"usd": 60}))
+    row = testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1", model="gpt-5.6-sol",
+                        cost={"tokens": {"input": 1_000_000}})
+    assert shell.app.log.append([row]).ok
+    before = shell.json("experiment", "show", "exp-1")
+    shell.app.prices = testing.dearer(tmp_path)
+    after = shell.json("experiment", "show", "exp-1")
+    answer = shell.json("next", "--experiment", "exp-1")
+    assert not [w for w in before["warnings"] if w["code"] == "prices_changed"]
+    assert [w for w in after["warnings"] if w["code"] == "prices_changed"] == \
+        [w for w in answer["warnings"] if w["code"] == "prices_changed"] != []
+    assert after["spent"]["runs_usd"] == pytest.approx(3 * before["spent"]["runs_usd"]) and before["spent"]["runs_usd"] > 0
+    assert after["left"]["usd_left"] < before["left"]["usd_left"]
+    assert "the price table is not the one this experiment was defined with" in shell("experiment", "show", "exp-1")
+
+
+@pytest.mark.parametrize("candidates, said", [
+    (BASE, "verdict     needs to be 0.95 sure, and 6 runs of its own for the candidate it names and for the base"),
+    (NO_BASE, "verdict     needs to be 0.95 sure, and 6 runs of its own for the candidate it names"),
+])
+def test_the_runs_a_verdict_needs_are_not_those_of_every_candidate(shell, candidates, said):
+    shell.define(testing.an_input(candidates=[*candidates, {"name": "third"}], sure=0.95, min_runs=6))
+    out = shell("experiment", "show", "exp-1")
+    assert said in out.splitlines()
+    assert "each candidate" not in [x for x in out.splitlines() if x.startswith("verdict")][0]
+
+
+def test_what_was_defined_is_shown(shell):
+    plan = played(shell, laps=0, budget={"runs": 61, "usd": 40})
+    held = shell.json("experiment", "show", "tone-1")
+    assert held["schema"] == "loopmath.experiment_show/1" and held["experiment"] == "tone-1"
+    assert held["input"] == builders.experiment_input(TRUTH, plan)
+    assert held["tasks"] == {"ref": None, "search": ["t1", "t2"], "held_back": ["t3"], "held_back_use": "last"}
+    assert [(c["name"], c["base"], c["parts"]) for c in held["candidates"]] == \
+        [("old", True, {}), ("new", False, {"prompt": "v2"})]
+    assert held["budget"] == {"runs": 61, "usd": 40} and held["planned"] == {"runs": 61, "for_each": 30, "over": 1}
+    assert held["runs"]["made"] == 0 and held["sure"] == 0.95 and held["min_runs"] == 6
+
+
+def test_the_text(shell):
+    played(shell, laps=1, budget={"runs": 61, "usd": 40})
+    text = shell("experiment", "show", "tone-1")
+    for line in ("goal        The goal is a lower cost than old, with quality at most 0.4 lower (on 1 to 5).",
+                 "score       quality: linear, 1 to 5, higher is better", "judge       j1 (model) gives quality",
+                 "tasks       2: t1, t2", "held back   1: t3; the winner is checked on them last",
+                 "candidate   old (base)", "candidate   new: prompt=v2",
+                 "budget      40 USD or 61 runs, whichever is reached first",
+                 "planned     61 runs, 30 for each of 2 candidates and 1 more"):
+        assert line in text.splitlines()
+    assert text == show.text(shell.json("experiment", "show", "tone-1")) + "\n", "the text is made from the payload"
+
+
+@pytest.mark.parametrize("budget, said", [(None, "none is stated"), ({"usd": 12.5}, "12.5 USD"), ({"runs": 9}, "9 runs"),
+                                          ({"usd": None, "runs": 9}, "9 runs")])
+def test_the_budget_and_the_planned_size(shell, budget, said):
+    shell.define(testing.an_input(**({} if budget is None else {"budget": budget})))
+    text = shell("experiment", "show", "exp-1").splitlines()
+    assert f"budget      {said}" in text
+    runs = (budget or {}).get("runs") or 60
+    assert f"planned     {runs} runs, {runs // 2} for each of 2 candidates" + (" and 1 more" if runs == 9 else "") in text
+
+
+def test_a_candidate_that_joined_a_hint_and_parts_of_every_kind(shell):
+    parts = {"prompt": "one\ntwo", "tools": ["a", "b"], "deep": {"x": 1.5}, "on": True, "long": "y" * 100}
+    shell.define(testing.an_input(candidates=[{"name": "old", "base": True, "cost_hint_usd": 0.25},
+                                              {"name": "new", "parts": parts}]))
+    line = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "experiment": "exp-1", "id": "e_2",
+            "candidate": {"name": "late"}, "at": "2026-12-01T00:00:00+00:00"}
+    assert shell.app.log.append([line]).ok
+    text = shell("experiment", "show", "exp-1").splitlines()
+    assert "candidate   old (base): a run may cost 0.25 USD" in text and "candidate   late (joined later)" in text
+    assert "planned     60 runs, 20 for each of 3 candidates" in text
+    assert f'candidate   new: deep={{"x": 1.5}}, long={"y" * 57}..., on=true, prompt="one\\ntwo", tools=["a", "b"]' in text
+    assert shell.json("experiment", "show", "exp-1")["candidates"][1]["parts"] == parts
+
+
+def test_many_tasks_are_cut_in_the_text_alone(shell):
+    ids = [f"t{i}" for i in range(20)]
+    shell.define(testing.an_input(tasks={"ids": ids, "held_back": ids[:2], "ref": "set"}, held_back_use="none"))
+    text = shell("experiment", "show", "exp-1").splitlines()
+    assert f"tasks       18: {', '.join(ids[2:10])} and 10 more" in text
+    assert "held back   2: t0, t1; they are not used" in text
+    assert shell.json("experiment", "show", "exp-1")["tasks"]["search"] == ids[2:]
+
+
+def test_show_and_list_make_no_belief_and_write_nothing(make_shell):
+    def no_engine(*given):
+        raise AssertionError("no belief is needed")
+
+    shell = make_shell(engine=no_engine, policy=no_engine, scorer=no_engine, describer=no_engine)
+    shell.define(testing.an_input())
+    assert shell.app.log.append([testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1")]).ok
+    before = shell.in_the_log
+    for argv in (("show", "exp-1"), ("list",)):
+        shell("experiment", *argv)
+        shell.json("experiment", *argv)
+    assert shell.in_the_log == before
+
+
+def test_an_experiment_that_is_not_there(shell):
+    assert "there is no experiment 'exp-1'" in shell.json("experiment", "show", "exp-1", code=2)["error"]
+    shell.define(testing.an_input())
+    said = shell.json("experiment", "show", "exp1", code=2)
+    assert said["schema"] == "loopmath.error/1" and "did you mean 'exp-1'?" in said["error"]
+    shell("experiment", "show", code=2)
+
+
+# Every experiment.
+
+
+def test_list_is_empty(shell):
+    assert "no experiment; define one with: experiment define --file FILE" in shell("experiment", "list")
+    held = shell.json("experiment", "list")
+    assert held["schema"] == "loopmath.experiment_list/1" and held["experiments"] == [] and held["warnings"] == []
+
+
+def test_list(shell):
+    played(shell, laps=1)
+    shell.define(testing.an_input(id="a-first", candidates=NO_BASE, budget={"runs": 7}))
+    held = shell.json("experiment", "list")
+    first, second = held["experiments"]
+    assert (first["experiment"], first["base"], first["candidates"], first["planned"]) == \
+        ("a-first", None, ["one", "two"], 7)
+    one = shell.json("experiment", "show", "tone-1")
+    assert (second["made"], second["scored"], second["goal"], second["at"]) == \
+        (one["runs"]["made"], one["runs"]["scored"], one["goal"], one["at"])
+    assert (second["tasks"], second["held_back"], second["base"]) == (2, 1, "old")
+    text = shell("experiment", "list")
+    assert "a-first  2 candidates, 2 tasks, 0 of 7 runs made, 0 scored\n  The goal is the highest quality.\n" in text
+    assert "tone-1  2 candidates, 2 tasks and 1 held back, " in text
+    assert text == show.list_text(held) + "\n"
+
+
+def test_list_says_what_was_refused_and_what_waits(shell):
+    shell.define(testing.an_input())
+    later, data = experiments.define_line(testing.an_input(note="late"), at="2027-01-01T00:00:00+00:00",
+                                          prices=testing.table())
+    shell.app.log.attach(data)
+    waits, _ = experiments.define_line(testing.an_input(id="away"), at=START, prices=testing.table())
+    shell.app.log.files["b.jsonl"] = lines.to_bytes(later) + lines.to_bytes(waits)
+    held = shell.json("experiment", "list")
+    assert [x["experiment"] for x in held["experiments"]] == ["exp-1"]
+    said = json.dumps(held["warnings"])
+    assert "defined already" in said and waits["id"] in said
+    assert shell("experiment", "list").count("warning     ") == 2

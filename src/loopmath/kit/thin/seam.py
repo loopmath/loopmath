@@ -221,6 +221,26 @@ class Seam:
 
         return pipeline.look(self.app, experiment)
 
+    def belief_with(self, experiment: str, run: str, name: str) -> str | None:
+        """What one run does to the belief about a candidate: "moves" it, leaves it the "same", or is "left out" of
+        the rows the belief is handed. It is the application's own engine on the rows of now, with that run and
+        without it. The scores are the same in both, so a scorer that fits all readings together cannot hide an
+        engine that passes the run by. None when no run of the candidate has a quality, so nothing can be said."""
+        from loopmath.contracts import goals, pipeline
+        from loopmath.contracts.state import run_rows
+
+        table = pipeline.refresh(self.app)
+        seen = pipeline.look_at(self.app, self.app.store.experiment(experiment), table)
+        key = goals.key_of(seen.engine, name)
+        rows = run_rows(seen.state, seen.scores, seen.design, seen.experiment)
+        if run not in {row.run for row in rows}:
+            return "left out" if any(row.key == key for row in rows) else None
+        other = self.app.engine(seen.experiment, seen.design, self.app.prior_source.statements(seen.experiment), table)
+        other.add([row for row in rows if row.run != run])
+        (mean, spread), (mean_other, spread_other) = (e.normal([key]) for e in (seen.engine, other))
+        same = float(mean[0]) == float(mean_other[0]) and float(spread[0][0]) == float(spread_other[0][0])
+        return "same" if same else "moves"
+
     def lines(self, kind: str) -> list[str]:
         """The lines of one kind in the log, each as canonical text, in the log's order. For the kit's own
         checks; the customer never reads the log."""

@@ -224,6 +224,47 @@ def test_bytes_that_are_not_text():
     assert len(log.read()) == 1 and [w["code"] for w in log.diagnostics()] == ["line_refused"] * 3
 
 
+def nested(levels, inside=1):
+    for _ in range(levels):
+        inside = [inside]
+    return inside
+
+
+def test_a_line_may_be_nested_100_deep_and_no_deeper():
+    """The row is one level and `ext` is one more. The same line is good or refused on every version of Python."""
+    good, deep = a_row("r-1", ext={"x": nested(98)}), a_row("r-2", ext={"x": nested(99)})
+    assert not lines.check_line(good) and lines.check_line(deep) == ["line: nested deeper than 100"]
+    log = fakes.FakeLog()
+    report = log.append([good, deep])
+    assert [i.status for i in report.items] == ["written", "refused"]
+    log.files["b.jsonl"] = json.dumps(deep).encode() + b"\n" + lines.to_bytes(a_row("r-3"))
+    assert [lines.line_id(x) for x in log.read()] == ["r-1", "r-3"]
+    refused, = log.diagnostics()
+    assert refused["code"] == "line_refused" and "nested deeper than 100" in refused["text"]
+
+
+@pytest.mark.parametrize("levels", [5_000, 400_000])
+def test_a_line_nested_deeper_than_python_can_read_is_one_refused_line(levels):
+    """Wherever it stands: among the lines, or as the last text of a file with no newline, where it is no torn rest."""
+    text = b'{"x": ' + b"[" * levels + b"]" * levels + b"}"
+    assert lines.check_line(nested(levels, {})) == ["line: a JSON object"]
+    for files in ({"a.jsonl": text + b"\n" + lines.to_bytes(a_row("r-1"))},
+                  {"a.jsonl": lines.to_bytes(a_row("r-1")) + text}):
+        log = fakes.FakeLog()
+        log.files.update(files)
+        assert [lines.line_id(x) for x in log.read()] == ["r-1"]
+        assert [w["code"] for w in log.diagnostics()] == ["line_refused"]
+    assert lines.split(text) == ([(1, text.decode())], b"")
+    assert lines.check_line({**a_row("r-1"), "ext": {"x": nested(levels)}}) == ["line: nested deeper than 100"]
+
+
+def test_a_document_nested_too_deep_is_not_read():
+    row = a_row("r-1", experiment="exp-1", arm="new")
+    for levels in (150, 400_000):
+        found = lines.check_attached(row, b"[" * levels + b"]" * levels)
+        assert found == ["document: not JSON: nested deeper than 100"]
+
+
 # Linking.
 
 

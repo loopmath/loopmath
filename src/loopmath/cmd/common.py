@@ -22,12 +22,14 @@ class Stop(Exception):
 
 def open_app(args: argparse.Namespace, app: Any = None) -> Any:
     """The application of a command: the one given, or the default one, at the folders the options name."""
-    from ..app import BadConfig, build
+    from ..app import BadConfig, build, writer_in_config
 
     root, logs = getattr(args, "home", None), getattr(args, "log", None) or ()
     made = app.at(root, logs) if app is not None else build(home=home(root), logs=logs)
     try:
         made.folders()
+        if made.home is not None:
+            writer_in_config(made.home)
     except BadConfig as exc:
         raise Stop(str(exc)) from None
     return made
@@ -49,27 +51,40 @@ def read_bytes(path: str) -> bytes:
 
 
 def read_json(path: str) -> Any:
-    """The JSON value a file holds. A number that JSON cannot hold and a member given twice are refused."""
-    from ..ocp import finite
+    """The JSON value a file holds. A number that JSON cannot hold, a value nested too deep and a member given twice
+    are refused: of two values under one name, nobody can say which was meant."""
+    from ..contracts.values import loads
+
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        held: dict[str, Any] = {}
+        for name, value in pairs:
+            if name in held:
+                raise ValueError(f"the member {name!r} is given twice")
+            held[name] = value
+        return held
 
     try:
-        return finite.loads(read_bytes(path).decode("utf-8"))
-    except ValueError as exc:
+        text = read_bytes(path).decode("utf-8")
+        value = loads(text)
+        json.loads(text, object_pairs_hook=once)  # the same text again, for the members alone
+    except (ValueError, RecursionError) as exc:
         raise Stop(f"{path} is not JSON: {exc}") from None
+    return value
 
 
 def read_lines(path: str) -> list[Any]:
-    """The JSON lines of a file. A line that is not JSON is given as its text, so that it is refused by itself."""
-    from ..ocp import finite
+    """The JSON lines of a file, cut as the log cuts its own files. A line that is not JSON is given as its text, so
+    that it is refused by itself. No byte is changed on the way: a line with bytes that are not UTF-8 is not JSON."""
+    from ..contracts.lines import split
+    from ..contracts.values import loads
 
     out: list[Any] = []
-    for text in read_bytes(path).decode("utf-8", errors="replace").split("\n"):
-        if not text.strip():
-            continue
+    for _, text in split(read_bytes(path) + b"\n")[0]:  # the last line of a file given whole is a line like the others
         try:
-            out.append(finite.loads(text))
-        except ValueError:
-            out.append(text)
+            text.encode("utf-8")
+            out.append(loads(text))
+        except ValueError:  # not JSON, or bytes that are no text: shown with what is in their place
+            out.append(text.encode("utf-8", errors="replace").decode("utf-8"))
     return out
 
 
@@ -84,7 +99,12 @@ def emit(args: argparse.Namespace, payload: Mapping[str, Any], text: str) -> int
 
 def append(args: argparse.Namespace, app: Any, lines: list[Any]) -> int:
     """Append lines, and print what was done with each. Exit 1 when a line was refused; the others are written."""
-    report = app.log.append(lines)
+    try:
+        report = app.log.append(lines)
+    except OSError as exc:
+        where = f"{exc.filename}: " if exc.filename else ""
+        raise Stop(f"the log cannot be written: {where}{exc.strerror or exc}", EXIT_USER,
+                   "mend the folder and run the command again; a line that is there already is left as it is") from None
     text = [f"written {report.count('written')}, unchanged {report.count('unchanged')}, "
             f"refused {report.count('refused')}"]
     for item in report.items:

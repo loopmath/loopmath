@@ -1,4 +1,4 @@
-"""`describe`: what the log says so far."""
+"""`describe`: what the belief holds, and what the log says so far."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Print the report."""
+    """Print the report, as text or as JSON. Both are made from the same answer."""
     from ...contracts import pipeline, render
     from ..common import emit, experiment_of
 

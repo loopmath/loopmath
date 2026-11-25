@@ -1,0 +1,231 @@
+"""The input file of an experiment, on its way into the log: what is wrong with it, in the words of the file, and what
+differs from the experiment that has its id already."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Iterator, Mapping
+
+from ..contracts import experiment as experiments
+from ..contracts.experiment import EXPERIMENT_KEY, INPUT, BadInput, Experiment
+from ..contracts.lines import Line, kind_of, line_order, resolve
+from ..contracts.values import is_number, same_json
+from ..ocp import finite
+from ..output import counted
+
+NAMED = 6  # how many differences a message names
+CUT = 60  # how much of a value a message shows
+
+
+class Taken(ValueError):
+    """The id is that of an experiment with another input."""
+
+
+class Pending(ValueError):
+    """Earlier define lines of the id are in the log, and what they say is not here. `waits`: their documents."""
+
+    def __init__(self, message: str, waits: list[str]) -> None:
+        super().__init__(message)
+        self.waits = waits
+
+
+class NotWritten(ValueError):
+    """The log refused the line."""
+
+
+# What is wrong with an input file.
+
+
+def define_line(given: Any, *, at: str, prices: Any) -> tuple[Line, bytes]:
+    """`contracts.experiment.define_line`, where every problem names a member of the input file. Raises BadInput."""
+    problems = _unreadable(given) or experiments.input_problems(given)
+    if problems:
+        raise BadInput(problems)
+    try:
+        line, data = experiments.define_line(given, at=at, prices=prices)
+        wrong = experiments.document_problems(finite.loads(data.decode("utf-8")))  # it must be read back
+    except BadInput as exc:  # the input's own problems are told above, so these are the OCP check's
+        wrong = exc.problems
+    if wrong:
+        raise BadInput([in_the_input(text, given) for text in wrong])
+    return line, data
+
+
+def _unreadable(given: Any) -> list[str]:
+    """What the check of the input cannot look at: text that is not Unicode, a task id that is no text, and a list or an
+    object where the name of a score belongs."""
+    out = [f"{where}: text with half a character in it (a lone surrogate)" for where in _halves(given, "")]
+    if out or not isinstance(given, Mapping):  # such text cannot be printed, so no other message may quote it
+        return out
+    tasks = given.get("tasks")
+    ids = tasks.get("ids") if isinstance(tasks, Mapping) else None
+    if isinstance(ids, list):
+        out += [f"tasks.ids.{i}: a task id is text, got {_short(v)}" for i, v in enumerate(ids) if not isinstance(v, str)]
+    judges = given.get("judges") if isinstance(given.get("judges"), list) else []
+    for where, held in (("goal", given.get("goal")), *((f"judges.{i}", j) for i, j in enumerate(judges))):
+        if isinstance(held, Mapping) and isinstance(held.get("score"), (list, dict)):
+            out.append(f"{where}.score: the name of a score in scoring")
+    return out
+
+
+def _halves(value: Any, where: str) -> Iterator[str]:
+    """The members whose text cannot be written as UTF-8."""
+    if isinstance(value, str):
+        if not _whole(value):
+            yield where or "the input"
+    elif isinstance(value, Mapping):
+        for name, held in value.items():
+            at = _join(where, name if _whole(name) else ascii(name))
+            if not _whole(name):
+                yield at
+            yield from _halves(held, at)
+    elif isinstance(value, list):
+        for i, held in enumerate(value):
+            yield from _halves(held, _join(where, str(i)))
+
+
+def _whole(text: str) -> bool:
+    return not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def _join(where: str, step: str) -> str:
+    return f"{where}.{step}" if where else step
+
+
+_IN_FLOW = re.compile(r"\$\['flow'\]((?:\['[^']*'\]|\[\d+\])*): (.*)", re.DOTALL)
+_STEP = re.compile(r"\['([^']*)'\]|\[(\d+)\]")
+_TASKS = {"holdout": "held_back"}
+_JUDGE = {"kind": "by"}
+
+
+def in_the_input(text: str, given: Mapping[str, Any]) -> str:
+    """A refusal of the flow document, about the member of the input file that caused it."""
+    found = _IN_FLOW.fullmatch(text)
+    if found is None:
+        said = text.removeprefix(f"flow.ext.{EXPERIMENT_KEY}: ")
+        return said if re.split(r"[.:]", said)[0] in INPUT else f"the input: {text}"
+    member = _member([name or index for name, index in _STEP.findall(found[1])], given)
+    if member == "goal.margin" and is_number(given["goal"].get("margin")):
+        return _margin(given)
+    return f"{member}: {found[2]}"
+
+
+def _member(steps: list[str], given: Mapping[str, Any]) -> str:
+    """The member of the input file that a place in the flow document was made from."""
+    top, *rest = steps or [""]
+    if top == "objective":
+        return ".".join(["goal", *rest[:1]])
+    if top == "acceptance_rule":
+        return "goal.accept_at"
+    if top == "inputs":
+        return ".".join(["tasks", *(_TASKS.get(s, s) for s in rest)])
+    if top == "judges":
+        return _judge_member(rest, given)
+    if top == "configuration":
+        return "candidates"
+    if top == "ext":
+        rest = rest[1:]
+        top = rest[0] if rest else ""
+        return ".".join(rest) if top in INPUT else "the input"
+    return top if top in INPUT else "the input"
+
+
+def _judge_member(rest: list[str], given: Mapping[str, Any]) -> str:
+    """A judge takes its scale and range from the score it gives; an experiment with no judges has one for its goal."""
+    judges, scores = given.get("judges") or [], [s["name"] for s in given["scoring"]]
+    index, *more = rest or [""]
+    judge = judges[int(index)] if index and judges else {}
+    if not judges or more[:1] in (["range"], ["scale"]):
+        score = judge.get("score") or given["goal"].get("score") or scores[0]
+        return ".".join(["scoring", str(scores.index(score)), *(m for m in more[:1] if m in ("range", "scale"))])
+    return ".".join(["judges", *([index] if index else []), *(_JUDGE.get(m, m) for m in more[:1])])
+
+
+def _margin(given: Mapping[str, Any]) -> str:
+    margin = given["goal"]["margin"]
+    if margin == 0:
+        return ("goal.margin: a margin of 0 cannot be used, because no number of runs can show that nothing at all is "
+                "lost. Write the most you would give up of the score for a lower cost, as a number above 0")
+    score = given["goal"].get("score") or given["scoring"][0]["name"]
+    scoring = next(s for s in given["scoring"] if s["name"] == score)
+    lo, hi = scoring["range"] if scoring["scale"] == "linear" else (0, 1)
+    return (f"goal.margin: a margin of {_short(margin)} cannot be used, because it is so small a part of the range of "
+            f"{score}, {_short(lo)} to {_short(hi)}, that no plan holds enough runs to check it. Write a larger one")
+
+
+# What is in the log.
+
+
+def put(log: Any, line: Line, data: bytes) -> tuple[Line, bool]:
+    """Write a define line and the document it names, unless the experiment is there. Gives the line that holds, and
+    whether it was written now. Raises Taken when the id has another input, Pending when that cannot be known yet, and
+    NotWritten."""
+    held = holding(log, line["experiment"])
+    if held is None:
+        _none_pending(log, line)
+        log.attach(data)
+        report = log.append([line])
+        if report.ok:
+            return line, report.count("written") == 1
+        held = holding(log, line["experiment"])  # one that waited for this very document, or came in between
+        if held is None:
+            raise NotWritten("; ".join(item.reason or "" for item in report.items))
+    first, found = held
+    given = finite.loads(data.decode("utf-8"))["flow"]["ext"][EXPERIMENT_KEY]["input"]
+    before = found.input if found is not None else {}
+    if first["document"] != line["document"] and not same_json(before, given):
+        raise Taken(f"experiment {line['experiment']!r} is defined already, with another input: "
+                    + _first(differences(before, given)))
+    return first, False
+
+
+def holding(log: Any, ident: str) -> tuple[Line, Experiment | None] | None:
+    """The define line that holds an id in a log, with its experiment. None when no line does."""
+    linked = resolve(log.snapshot().lines, log.attached)
+    line = linked.defines.get(ident)
+    return None if line is None else (line, linked.experiments.get(ident))
+
+
+def _none_pending(log: Any, line: Line) -> None:
+    """Raises Pending when an earlier define line of the id waits for a document other than this one. The earliest line
+    of an id holds, so when that document comes it is what the experiment says, whatever was run under this one."""
+    waiting = [held for held in log.snapshot().held
+               if kind_of(held) == "experiment" and held.get("event") == "define"
+               and held["experiment"] == line["experiment"] and line_order(held) < line_order(line)
+               and held["document"]["sha256"] != line["document"]["sha256"]]
+    if waiting:
+        waits = [held["document"]["sha256"] for held in waiting]
+        raise Pending(f"experiment {line['experiment']!r} is in the log already, and what it says is not here: "
+                      + "; ".join(f"its define line of {held['at']} waits for document {sha}"
+                                  for held, sha in zip(waiting, waits)), waits)
+
+
+def differences(before: Any, now: Any, where: str = "") -> list[str]:
+    """What differs between the input in the log and one that is given, each with its member."""
+    if isinstance(before, Mapping) and isinstance(now, Mapping):
+        out: list[str] = []
+        for name in sorted({*before, *now}):
+            at = _join(where, name)
+            if name not in now:
+                out.append(f"{at} is {_short(before[name])} in the log and left out here")
+            elif name not in before:
+                out.append(f"{at} is left out in the log and {_short(now[name])} here")
+            else:
+                out += differences(before[name], now[name], at)
+        return out
+    if isinstance(before, list) and isinstance(now, list):
+        if len(before) != len(now):
+            return [f"{where} has {counted(len(before), 'entry', 'entries')} in the log and {len(now)} here"]
+        return [text for i, pair in enumerate(zip(before, now)) for text in differences(*pair, _join(where, str(i)))]
+    return [] if same_json(before, now) else [f"{where} is {_short(before)} in the log and {_short(now)} here"]
+
+
+def _first(several: list[str]) -> str:
+    more = len(several) - NAMED
+    return "; ".join(several[:NAMED]) + (f"; and {counted(more, 'difference')} more" if more > 0 else "")
+
+
+def _short(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return text if len(text) <= CUT else text[:CUT - 3] + "..."

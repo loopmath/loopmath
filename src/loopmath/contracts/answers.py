@@ -213,16 +213,22 @@ def candidate_entry(experiment: Experiment, engine: Any, state: LoopState, name:
 
 
 def criteria_means(experiment: Experiment, state: LoopState) -> list[dict[str, Any]]:
-    """Each candidate's mean of each criterion, on 0 to 1, over the runs on the search tasks."""
+    """Each candidate's mean of each criterion, on 0 to 1, over the runs on the search tasks that the belief uses. A run
+    that failed or was replaced gives nothing. The listed candidates come in their order, then every other arm with
+    such a run, by name."""
     held: dict[str, dict[str, list[float]]] = {}
     for item in state.used:
-        run = state.runs.get(item["run"])
-        if run is None or run.arm not in experiment.names or run.task not in experiment.tasks:
+        run, counted = state.runs.get(item["run"]), state.counted.get(item["run"])
+        if run is None or counted is None or not counted.used or run.task not in experiment.tasks:
             continue
         for criterion, value in item["criteria"].items():
             held.setdefault(criterion, {}).setdefault(run.arm, []).append(value)
-    return [{"criterion": c, "means": {n: math.fsum(by[n]) / len(by[n]) for n in experiment.names if n in by}}
-            for c, by in sorted(held.items())]
+    listed = set(experiment.names)
+    out = []
+    for criterion, by in sorted(held.items()):
+        names = [n for n in experiment.names if n in by] + sorted(n for n in by if n not in listed)
+        out.append({"criterion": criterion, "means": {n: math.fsum(by[n]) / len(by[n]) for n in names}})
+    return out
 
 
 def describe_answer(experiment: Experiment | None, engine: Any, state: Any, *,

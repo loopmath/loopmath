@@ -20,7 +20,7 @@ from .canon import canonical, sha256, short
 from .lines import Line, candidate_problems
 from .readings import OUTCOME
 from .times import START
-from .values import MAX_ID, is_amount, is_name, is_number, near, range_problem, same_json, unknown
+from .values import MAX_AMOUNT, MAX_ID, is_amount, is_name, is_number, near, range_problem, same_json, unknown
 
 EXPERIMENT_KEY = "dev.loopmath.experiment"
 KINDS = ("best_under_cost", "cheapest_within_margin", "cost_per_accepted")
@@ -154,7 +154,9 @@ def input_problems(given: Any, units: bool = True) -> list[str]:
     score, as a customer writes it, or on 0 to 1, as a document holds it."""
     if not isinstance(given, Mapping):
         return ["the input is a JSON object"]
-    out: list[str] = []
+    out: list[str] = _text_problems(given)
+    if out:
+        return out
 
     def members(value: Any, known: tuple[str, ...], where: str) -> bool:
         if not isinstance(value, Mapping):
@@ -185,6 +187,8 @@ def input_problems(given: Any, units: bool = True) -> list[str]:
     for member in ("usd_per_point", "usd_per_minute"):
         if given.get(member) is not None and not is_amount(given[member]):
             out.append(f"{member}: a number of dollars not below 0")
+    if units:
+        _per_point_problems(given, scores, out)
     if given.get("sure") is not None and not (is_number(given["sure"]) and 0.5 < given["sure"] < 1):
         out.append("sure: a number above 0.5 and below 1")
     if given.get("min_runs") is not None and not _count(given["min_runs"]):
@@ -199,6 +203,47 @@ def input_problems(given: Any, units: bool = True) -> list[str]:
 
 def _count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _text_problems(given: Any) -> list[str]:
+    """The texts of an input that cannot be written as UTF-8, each by its member. JSON can spell half of a character
+    (a lone surrogate), and no file can hold it."""
+    out, stack = [], [("", given)]
+
+    def bad(text: str) -> bool:
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+        return False
+
+    while stack and len(out) < 8:  # no recursion, and no long list of the same mistake
+        where, here = stack.pop()
+        if isinstance(here, str):
+            if bad(here):
+                out.append(f"{where or 'the input'}: text that cannot be written as UTF-8")
+        elif isinstance(here, Mapping):
+            for name, value in here.items():
+                if isinstance(name, str) and bad(name):
+                    out.append(f"{where or 'the input'}: the name of a member cannot be written as UTF-8")
+                else:
+                    stack.append((f"{where}.{name}" if where else str(name), value))
+        elif isinstance(here, (list, tuple)):
+            stack.extend((f"{where}.{i}", value) for i, value in enumerate(here))
+    return sorted(out)
+
+
+def _per_point_problems(given: Mapping[str, Any], scores: dict[str, Any], out: list[str]) -> None:
+    """Dollars for a point become dollars for the whole range of the score, and that number has a largest value too."""
+    stated, goal = given.get("usd_per_point"), given.get("goal")
+    if not is_amount(stated) or not isinstance(goal, Mapping) or goal.get("kind") == "cost_per_accepted":
+        return
+    score = goal.get("score") or next(iter(scores), None)
+    if isinstance(score, str) and score in scores:
+        lo, hi = _bounds(scores[score])
+        if not is_amount(stated * (hi - lo)):
+            out.append(f"usd_per_point: over the range of the score, {lo!r} to {hi!r}, it comes to "
+                       f"{stated * (hi - lo):g} dollars, and the most is {MAX_AMOUNT:g}")
 
 
 def _task_problems(tasks: Mapping[str, Any], out: list[str]) -> None:
@@ -277,7 +322,7 @@ def _goal_problems(goal: Any, scores: dict[str, Any], out: list[str], members: A
         out.append(f"goal.kind: one of {', '.join(KINDS)}, got {kind!r}{near(str(kind), KINDS)}")
     if score is None and len(scores) == 1:
         score = next(iter(scores))
-    if score not in scores:
+    if not isinstance(score, str) or score not in scores:
         out.append(f"goal.score: the name of a score in scoring, got {score!r}{near(str(score), scores)}")
         return
     cap = goal.get("cost_cap_usd")
@@ -324,8 +369,9 @@ def _judge_problems(judges: Any, scores: dict[str, Any], out: list[str], members
             seen.add(item["id"])
         if item.get("by") not in (None, *JUDGE_KINDS):
             out.append(f"{where}.by: one of {', '.join(JUDGE_KINDS)}")
-        if item.get("score") is not None and item["score"] not in scores:
-            out.append(f"{where}.score: the name of a score in scoring{near(str(item['score']), scores)}")
+        score = item.get("score")
+        if score is not None and (not isinstance(score, str) or score not in scores):
+            out.append(f"{where}.score: the name of a score in scoring{near(str(score), scores)}")
 
 
 def _weight_problems(given: Mapping[str, Any], out: list[str], members: Any, names: list[str]) -> None:

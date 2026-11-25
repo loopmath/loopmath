@@ -32,20 +32,35 @@ class BadConfig(ValueError):
     """The config file in the root folder cannot be used."""
 
 
+def _log_in_config(home: Path) -> Any:
+    """What `config.toml` in the root folder holds under `[log]`, or None."""
+    path = home / "config.toml"
+    try:
+        return tomllib.loads(path.read_text("utf-8")).get("log")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise BadConfig(f"{path}: {exc}") from None
+
+
 def folders_in_config(home: Path) -> tuple[Path, ...]:
     """The folders of the log that `config.toml` in the root folder names, as `folders` under `[log]`. A path that is not
     absolute starts at the root folder."""
-    path = home / "config.toml"
-    try:
-        held = tomllib.loads(path.read_text("utf-8")).get("log")
-    except FileNotFoundError:
-        return ()
-    except (OSError, ValueError) as exc:
-        raise BadConfig(f"{path}: {exc}") from None
+    held = _log_in_config(home)
     named = held.get("folders", []) if isinstance(held, dict) else [] if held is None else None
     if not isinstance(named, list) or not all(isinstance(x, str) and x for x in named):
-        raise BadConfig(f"{path}: [log] folders must be a list of folders")
+        raise BadConfig(f"{home / 'config.toml'}: [log] folders must be a list of folders")
     return tuple(home / Path(x).expanduser() for x in named)
+
+
+def writer_in_config(home: Path) -> str | None:
+    """The name of this machine's file of lines that `config.toml` in the root folder gives, as `writer` under `[log]`.
+    It holds wherever the folders of the log are."""
+    held = _log_in_config(home)
+    name = held.get("writer") if isinstance(held, dict) else None
+    if name is not None and not (isinstance(name, str) and name.strip()):
+        raise BadConfig(f"{home / 'config.toml'}: [log] writer must be a name")
+    return name
 
 
 def _fakes() -> dict[str, Callable[..., Any]]:
@@ -60,8 +75,9 @@ def _fakes() -> dict[str, Callable[..., Any]]:
 @dataclass
 class App:
     """The application. `home` is the root folder. `logs` are the log's folders, the first one written to and the others
-    only read; with none they are those in the config file, else `home/log`. `prices` is the path of a price table
-    file, or None for the packaged one; it is read at every command, and by `prices.load` alone."""
+    only read; with none they are those in the config file, else `home/log`. A writer's name in the config file is
+    given to the log as `writer`. `prices` is the path of a price table file, or None for the packaged one; it is read
+    at every command, and by `prices.load` alone."""
 
     use: dict[str, Callable[..., Any]]
     home: Path | None = None
@@ -85,7 +101,8 @@ class App:
     def log(self) -> Any:
         """The Log."""
         if "log" not in self._made:
-            self._made["log"] = self.use["log"](self.folders())
+            writer = writer_in_config(self.home) if self.home is not None else None
+            self._made["log"] = self.use["log"](self.folders(), **({"writer": writer} if writer else {}))
         return self._made["log"]
 
     @property
@@ -174,3 +191,13 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
         if not callable(made[name]):
             raise ValueError(f"{name}: \"fake\", \"real\" or a factory, got {wanted!r}")
     return App(made, Path(home) if home is not None else None, tuple(Path(x) for x in logs), prices)
+
+
+# The real stations, each added when its lane was merged (plans/02-thin-path.md section 6.4). They stand at the
+# end of the module, so that a station may import this one. Each of them imports the contracts and little else.
+from .decide import ThinPolicy  # noqa: E402
+from .describe import ThinDescriber  # noqa: E402
+from .experiment import PlainDesigner  # noqa: E402
+from .score import JudgeScorer  # noqa: E402
+
+REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber, scorer=JudgeScorer)

@@ -108,12 +108,23 @@ def main(argv: Sequence[str] | None = None, app: Any = None) -> int:
 
 
 def _guard(args: argparse.Namespace, app: Any) -> int:
+    from ..contracts.pipeline import Moved
+    from ..output import EXIT_LOCKED
     from .common import Stop, open_app
 
     try:
         return args._run(args, open_app(args, app))
-    except Stop as stop:
-        print(f"error: {stop}", file=sys.stderr)
-        if stop.hint:
-            print(f"hint: {stop.hint}", file=sys.stderr)
-        return stop.code
+    except Moved as moved:  # another call kept changing the store; nothing is wrong with the log
+        stop = Stop(str(moved), EXIT_LOCKED, "try again")
+    except Stop as given:
+        stop = given
+    except BrokenPipeError:  # nobody reads what is printed
+        raise
+    except OSError as exc:  # a folder or a file that cannot be read or written, wherever a command met it
+        where = f"{exc.filename}: " if exc.filename else ""
+        stop = Stop(f"{where}{exc.strerror or exc}", hint="nothing is wrong with the command; mend the file or folder "
+                    "and run it again. A line that is in the log already is left as it is")
+    print(f"error: {stop}", file=sys.stderr)
+    if stop.hint:
+        print(f"hint: {stop.hint}", file=sys.stderr)
+    return stop.code

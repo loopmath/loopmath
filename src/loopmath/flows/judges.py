@@ -178,6 +178,23 @@ def fit(flow: Flow, docs: Sequence[dict]) -> dict:
     return _fit(judges, _runs(docs, judges, flow.id), target, score.get("name") or flow.objective.score)
 
 
+def fit_readings(runs: Iterable[Mapping[str, Any]], readings: Iterable[Mapping[str, Any]],
+                 name: str | None = None) -> dict:
+    """The same fit from plain readings, for runs that are not documents of a flow.
+
+    Each run is `{id, arm, task, block}`. The task is the fit's input, and the fit has no term for the block. Each
+    reading is `{run, judge, by, value}`: a value on 0 to 1, one per run and judge. The judges are those that gave a
+    reading, by id, a person where `by` is `person`. A run with no reading is left out."""
+    known = {run["id"]: run for run in runs}
+    kinds: dict[str, str | None] = {}
+    values: dict[str, dict[str, float]] = {}
+    for reading in readings:
+        values.setdefault(reading["run"], {})[reading["judge"]] = float(reading["value"])
+        kinds[reading["judge"]] = reading.get("by")
+    return _fit([_Judge(judge, kinds[judge], name) for judge in sorted(kinds)],
+                [_Run(run, known[run]["arm"], known[run]["task"], values[run]) for run in sorted(values)], None, name)
+
+
 def combined_quality(flow: Flow, doc: dict, fit: Mapping[str, Any]) -> tuple[float | None, float | None]:
     """One run's combined quality and its sd under `fit`."""
     return _combined(_flow_judges(flow), doc, fit)
