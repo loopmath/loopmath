@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Prices
+
+What changes for you:
+
+- **GPT-6.2 Astra and GPT-6.2 Sol have prices.** Runs of these two models had no dollar figure. Rates were read on the provider pages on 2026-11-24.
+
 ## 0.4.6 (2026-11-19)
 
 ### `loopmath frontier` (experimental)
