@@ -25,6 +25,10 @@ from .seam import WON, Seam, Step, line_reports
 
 FIX_SHARE = 0.25  # under `correction`, the share of runs whose first reading is corrected later
 MAX_LAPS = 400
+RUNNERS = ("runner-a", "runner-b")  # the two runners that take runs: at one time, or each on a log of its own
+TAKEN = ("two_take", "two_logs")  # where runs are taken with `next --take`, so that their ids are new in every play
+SECOND = "machine-2"  # under `two_logs`, the machine with a log of its own
+OTHER_SEED = 7919  # added to the seed for the runs that the second machine makes
 DAY = 24 * 60  # minutes
 
 
@@ -45,6 +49,7 @@ class Customer:
     team: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
+        self.own_draws = self.runner is None  # the made up runner, which a second machine has with another seed
         self.runner = self.runner or made_up(self.frame)
         self.team = {} if self.team is None else self.team
         self.results = self.seam.scratch / "results" / self.experiment
@@ -73,19 +78,67 @@ class Customer:
 
     def lap(self) -> Step:
         """One lap: deliver corrections that are due, ask, and do what the answer says. Returns the answer."""
+        machines = self.frame.scenario.machines
+        if machines in TAKEN:
+            self.hand_in()
         self._deliver("fix")
         step = self.ask()
         if self.on_answer is not None:
             self.on_answer(step)
         answer = step.data or {}
         if answer.get("action") == "run":
-            made, size = self.launch(answer["runs"]), self.frame.bulk
-            for i in range(0, len(made), size):
-                self.record_all(made[i:i + size])
+            runs = answer["runs"]
+            if machines == "two_take":
+                runs = self.take()
+            elif machines == "two_logs" and not self.team.get("logs_joined"):
+                runs = self.apart()
+            self.hand_in(self.launch(runs))
         elif answer.get("action") == "wait":
             self._deliver("late")
             self.score_unscored()
         return step
+
+    def take(self) -> list[dict[str, Any]]:
+        """Two runners ask with `next --take` at one time, in one log folder. Gives the runs that both got: a runner
+        whose answer is to wait or to stop got none."""
+        asks = [("next", "--experiment", self.experiment, "--take", "--by", name) for name in RUNNERS]
+        got = self.seam.at_once(*asks)
+        return [run for step in got if (step.data or {}).get("action") == "run" for run in step.data["runs"]]
+
+    def apart(self) -> list[dict[str, Any]]:
+        """Two machines, each with a log of its own, ask with `next --take` on the same lines, so both get the same
+        keys (plans/01-contracts.md section 3.4). The second machine makes its runs and writes them to its own log.
+        Then this machine reads that log beside its own, and the second machine's result files are with the team's.
+        Gives the runs that this machine took, which it makes next."""
+        there = self.seam.second(SECOND)
+        runner = made_up(self.frame, self.frame.scenario.seed + OTHER_SEED) if self.own_draws else self.runner
+        other = Customer(there, self.frame, by=self.by, runner=runner, team=self.team)
+        ask = ("next", "--experiment", self.experiment, "--take", "--by")
+        mine, theirs = self.seam.cmd(*ask, RUNNERS[0]), there.cmd(*ask, RUNNERS[1])
+        if (theirs.data or {}).get("action") == "run":
+            other.hand_in(other.launch(theirs.data["runs"]))
+        self.seam.join(there)
+        for entry in other.entries():
+            self._save({**entry, "machine": 2})
+        self.recorded_now += len(other.entries())
+        self.receipts += other.receipts
+        self.seam.steps += there.steps
+        self.seam.unbuilt |= there.unbuilt
+        self.team["logs_joined"] = True
+        return list(mine.data["runs"]) if (mine.data or {}).get("action") == "run" else []
+
+    def second_runs(self) -> int:
+        """How many good runs a second machine made on a key that this machine has a good run on. Each of them
+        counts as `extra` and as not asked for (plans/01-contracts.md section 3.3)."""
+        return sum(counts["second"] for counts in self.tally().values())
+
+    def hand_in(self, made: Sequence[dict[str, Any]] | None = None) -> None:
+        """Record some runs that were made, a few at a time. With none given: those that a life before made and did
+        not record. A run that was taken is not handed out again, so the runner that comes back hands it in."""
+        if made is None:
+            made = [entry for entry in self.entries() if not entry["recorded"]]
+        for i in range(0, len(made), self.frame.bulk):
+            self.record_all(made[i:i + self.frame.bulk])
 
     def play(self, max_laps: int = MAX_LAPS) -> Step:
         """Laps until `next` says stop. Returns the stop answer."""
@@ -129,7 +182,11 @@ class Customer:
         path.write_text(json.dumps(entry, sort_keys=True, indent=1) + "\n", encoding="utf-8")
 
     def entries(self) -> list[dict[str, Any]]:
-        """Every run this customer made, in the order of the run ids."""
+        """Every run this customer made, in the order of the run ids. A run that was taken has an id that is new in
+        every play, so there the order is that of the starts of the runs, which is the same in every play."""
+        if self.frame.scenario.machines in TAKEN:
+            return sorted(self._known.values(), key=lambda entry: (entry["row"]["started_at"], entry.get("machine", 1),
+                                                                   entry["row"]["id"]))
         return [self._known[run_id] for run_id in sorted(self._known)]
 
     def make(self, runs: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -263,20 +320,30 @@ class Customer:
     def tally(self) -> dict[str, dict[str, int]]:
         """For each candidate, the runs the customer put in the log: `used` have a reading the belief can use,
         `no_score` wait for one, `failed` gave no result, `no_dollars` of all of them state no cost, and `priced`
-        of the used ones state one."""
+        of the used ones state one. `second` are the good runs of a second machine with a log of its own on a key
+        that the first machine, which took the key before it, has a good run on: they are no runs of the plan."""
         out: dict[str, dict[str, int]] = {}
+        first = {_key(e["row"]) for e in self.entries()
+                 if e["recorded"] and not failed(e) and e.get("machine", 1) == 1}
         for entry in self.entries():
             row = entry["row"]
             if not entry["recorded"]:
                 continue
-            counts = out.setdefault(row["arm"], {"used": 0, "no_score": 0, "failed": 0, "no_dollars": 0, "priced": 0})
+            counts = out.setdefault(row["arm"], {"used": 0, "no_score": 0, "failed": 0, "no_dollars": 0, "priced": 0,
+                                                 "second": 0})
             counts["no_dollars"] += "cost" not in row
             if failed(entry):
                 counts["failed"] += 1
+            elif entry.get("machine", 1) != 1 and _key(row) in first:
+                counts["second"] += 1
             else:
                 counts["used" if has_reading(entry) else "no_score"] += 1
                 counts["priced"] += has_reading(entry) and "cost" in row
         return out
+
+
+def _key(row: dict[str, Any]) -> tuple[Any, ...]:
+    return row["arm"], row["task_id"], row.get("pair")
 
 
 def failed(entry: dict[str, Any]) -> bool:

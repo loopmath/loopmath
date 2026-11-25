@@ -7,6 +7,7 @@ Every check returns plain sentences, one for each thing that does not hold. An e
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from typing import Any, Iterable
 
@@ -320,7 +321,10 @@ def at_end(c: Customer, final: Step) -> Named:
             out.append(f"no run of {name} has dollars and `describe` shows a cost of {shown}")
     check = c.seam.cmd("record", "check", keep=False)
     if c.frame.scenario.fault in CLEAN and check.code != 0 and not check.unbuilt:
-        out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
+        # Two machines that took the same keys made two good runs on a pair, and the check of the log names each.
+        told = [w.get("code") for w in (check.data or {}).get("problems") or []]
+        if not (c.frame.scenario.machines == "two_logs" and told and set(told) == {"rows_disagree"}):
+            out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
     return _named("end of scenario", out)
 
 
@@ -364,11 +368,35 @@ def held_back(c: Customer, final: Step, described: Step) -> list[str]:
     return out
 
 
-def same_end(straight: Step, killed: Step) -> Named:
-    """Check 9. The customer killed between two steps and started again ends in the same answer."""
+HANDED_OUT = re.compile(r"\b(?:run|d)_[0-9a-f]{12}\b")  # the id of a run that a take handed out, or of a take
+NEAR = 0.005  # how far `sure` may be apart in two plays whose runs were taken: a few of the engine's draws
+
+
+def _without_ids(answer: dict[str, Any]) -> Any:
+    """An answer without what is new in every play whose runs are taken: the ids of the takes and of their runs, and
+    with them the last digits of `sure`. The warning that a quality was cut to the range is left out too: the real
+    scorer gives it for a quality that is one step of a float above 1, and the order of the runs moves that step."""
+    held = json.loads(HANDED_OUT.sub("id", json.dumps(core(answer), sort_keys=True)))
+    held["warnings"] = [w for w in held.get("warnings") or [] if w.get("code") != "quality_cut"]
+    if isinstance(held.get("stop"), dict):
+        held["stop"] = {k: v for k, v in held["stop"].items() if k not in ("sure", "grounds")}
+    return held
+
+
+def same_end(straight: Step, killed: Step, taken: bool = False) -> Named:
+    """Check 9. The customer killed between two steps and started again ends in the same answer.
+
+    With `taken` the runs were handed out by `next --take`. A take has the time in its id, and its runs have their
+    ids from it, so the two plays are two logs with other ids. An engine takes its rows in the order of the ids
+    (`contracts.state.run_rows`), and its draws move in their last digits with that order. So there the two ends are
+    held together without the ids, and `sure` may be a few draws apart."""
     if core(straight.data) == core(killed.data):
         return []
     a, b = straight.data.get("stop") or {}, killed.data.get("stop") or {}
+    both = isinstance(a.get("sure"), (int, float)) and isinstance(b.get("sure"), (int, float))
+    near = a.get("sure") == b.get("sure") or (both and abs(a["sure"] - b["sure"]) <= NEAR)
+    if taken and near and _without_ids(straight.data) == _without_ids(killed.data):
+        return []
     return [("kill and restart", f"straight: {a.get('verdict')} {a.get('candidate')} sure {a.get('sure')}; "
              f"killed and started again: {b.get('verdict')} {b.get('candidate')} sure {b.get('sure')}")]
 
@@ -404,6 +432,74 @@ def one_line_each(c: Customer) -> Named:
     shown = Counter(json.loads(line).get("id") for line in c.seam.lines("run"))
     out += [f"the log shows run {i} {n} times" for i, n in shown.items() if n > 1]
     return _named("one line for each run", out)
+
+
+def taken(c: Customer, final: Step | None, added: int = 0) -> Named:
+    """Added in stage 3, for two runners that take runs at one time in one log folder: no key is handed to two
+    runners. No try of a key is in two takes, no id of a run is handed out twice, and so no run was made on a key
+    that had its run already. A fault added `added` runs of listed candidates, which may be such runs."""
+    if c.frame.scenario.machines != "two_take":
+        return []
+    takes = [line for line in map(json.loads, c.seam.lines("decision")) if line.get("did") == "take"]
+    held: dict[tuple[Any, ...], list[str]] = {}
+    for line in takes:
+        for run in line["runs"]:
+            held.setdefault((run["arm"], run["task_id"], run.get("pair"), run.get("replaces")), []).append(line["by"])
+    out = [f"{key[0]} on {key[1]} (pair {key[2]}, in place of {key[3]}) was handed out {len(by)} times: to "
+           f"{', '.join(by)}" for key, by in held.items() if len(by) > 1]
+    ids = Counter(run["id"] for line in takes for run in line["runs"])
+    out += [f"the run id {ident} was handed out {n} times" for ident, n in ids.items() if n > 1]
+    if not takes and any(entry["recorded"] for entry in c.entries()):
+        out.append("runs were made, and the log has no take")
+    asked = {run["id"] for line in takes for run in line["runs"]}
+    out += [f"run {entry['row']['id']} was made and no take handed it out" for entry in c.entries()
+            if entry["row"]["id"] not in asked]
+    extra = counted(final.data, "extra") if final is not None else 0
+    if extra > added:
+        out.append(f"`rests_on` counts {extra} runs on a key that had its run already; a fault added at most {added}")
+    return _named("no key to two runners", out)
+
+
+def joined(c: Customer, final: Step | None, added: int = 0) -> Named:
+    """Added in stage 3, for two machines with a log of their own each, which took the same keys, and whose logs
+    are read together afterwards (plans/01-contracts.md section 3.4): the take with the earlier time holds a key,
+    and the other machine's run of it is kept, used, and counted as `extra`. A fault added `added` runs of listed
+    candidates, which may be such runs too."""
+    if c.frame.scenario.machines != "two_logs":
+        return []
+    name = "two logs joined"
+    if not c.team.get("logs_joined"):
+        return _named(name, ["no runs were handed out, so the two machines took none and their logs were not joined"])
+    takes = sorted((line for line in map(json.loads, c.seam.lines("decision")) if line.get("did") == "take"),
+                   key=lambda line: (line["at"], line["id"]))
+    if len(takes) != 2:
+        return _named(name, [f"each of the two machines took runs once, and the joined log shows {len(takes)} takes"])
+
+    def key(run: dict[str, Any]) -> tuple[Any, ...]:
+        return run["arm"], run["task_id"], run.get("pair"), run.get("replaces")
+
+    held = {key(run): run["id"] for run in takes[0]["runs"]}
+    twice = [(held[key(run)], run["id"]) for run in takes[1]["runs"] if key(run) in held]
+    out = [] if twice else ["the two machines asked on the same lines, and no key is in both of their takes"]
+    counts, both = c.seam.evidence(c.experiment).state.counted, 0
+    for first, later in twice:
+        one, other = counts.get(first), counts.get(later)
+        if one is None or other is None:
+            out.append(f"the joined log does not show run {first if one is None else later}, which a machine took")
+        elif one.used and other.used:
+            both += 1
+            if "extra" not in other.counts:
+                out.append(f"run {later} is the later take's run of a key, and it counts as {', '.join(other.counts)}")
+            if "extra" in one.counts:
+                out.append(f"run {first} is the earlier take's run of its key, and it counts as extra")
+    extra = counted(final.data, "extra") if final is not None else 0
+    if final is not None and extra - both not in range(0, added + 1):
+        out.append(f"`rests_on` counts {extra} runs on a key that had its run already; the two machines made {both} "
+                   f"such runs, and a fault added at most {added}")
+    told = [w.get("code") for w in (final.data.get("warnings") or [])] if final is not None else []
+    if final is not None and twice and "key_taken_twice" not in told:
+        out.append(f"two takes hold the same keys, and `next` has no warning about it: {sorted(set(told))}")
+    return _named(name, out)
 
 
 def receipts(c: Customer) -> Named:

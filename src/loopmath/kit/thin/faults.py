@@ -147,9 +147,10 @@ def _unasked(c: Customer) -> Injected:
 
 def _unasked_holds(c: Customer, did: Injected, final: Step) -> list[str]:
     out = [] if did.steps[0].code == 0 else [f"`record add` of a run nobody asked for exited {did.steps[0].code}"]
-    if not_asked(final.data) != 1:
-        out.append(f"`rests_on` counts {not_asked(final.data)} runs not asked for, not 1")
-    if not_asked(did.after.data) != 1:
+    one = 1 + c.second_runs()  # with the runs of a second machine on keys that are filled
+    if not_asked(final.data) != one:
+        out.append(f"`rests_on` counts {not_asked(final.data)} runs not asked for, not {one}")
+    if not_asked(did.after.data) != one:
         out.append("the run nobody asked for is not counted in the next answer, whatever its action")
     if did.seen["belief"] == "left out":
         out.append("the run nobody asked for is counted and has a score, and it is not among the runs the belief "
@@ -205,8 +206,9 @@ def _invented_holds(c: Customer, did: Injected, final: Step) -> list[str]:
     out = []
     if any(run["id"] == did.ids[1] for run in did.after.data.get("runs") or []):
         out.append("`next` still asks for a key that a run under another id has filled")
-    if not_asked(final.data) != 1:
-        out.append(f"`rests_on` counts {not_asked(final.data)} runs not asked for, not 1")
+    one = 1 + c.second_runs()
+    if not_asked(final.data) != one:
+        out.append(f"`rests_on` counts {not_asked(final.data)} runs not asked for, not {one}")
     return out
 
 
@@ -225,15 +227,16 @@ def _good_retry(c: Customer) -> Injected:
 
 
 def _good_retry_holds(c: Customer, did: Injected, final: Step) -> list[str]:
-    out = []
+    out, others = [], c.second_runs()
     if did.steps[0].code != 0:
         out.append(f"`record add` of a retry of a run that did not fail exited {did.steps[0].code}; the line is kept")
     for when, answer in (("next", did.after.data), ("last", final.data)):
         if counted(answer, "replaced"):
             out.append(f"the {when} answer counts a run that did not fail as replaced")
-        if (not_asked(answer), counted(answer, "extra")) != (1, 1):
+        if (not_asked(answer), counted(answer, "extra")) != (1 + others, 1 + others):
             out.append(f"in the {when} answer `rests_on` counts {not_asked(answer)} runs not asked for and "
-                       f"{counted(answer, 'extra')} extra; the retry is 1 of each")
+                       f"{counted(answer, 'extra')} extra; the retry is 1 of each"
+                       + (f", and a second machine made {others} of each" if others else ""))
     return out
 
 

@@ -14,7 +14,7 @@ from typing import Any, Callable
 from loopmath.contracts.builders import generator
 
 from . import checks, events, later
-from .customer import MAX_LAPS, Customer, Killed
+from .customer import MAX_LAPS, TAKEN, Customer, Killed
 from .faults import FAULTS, Injected
 from .frame import Frame, frame
 from .guard import watch
@@ -163,6 +163,8 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
         note(_after_the_act(customer, played.final))
     note(checks.receipts(customer))
     note(checks.one_line_each(customer))
+    note(checks.taken(customer, played.final, added))
+    note(checks.joined(customer, played.final, added))
     note(checks.exits(seam.steps))
     played.commands, played.unbuilt = len(seam.steps), seam.unbuilt
 
@@ -211,7 +213,8 @@ def run(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kills: bool = T
                                              f"killed after {at} rows and started again: no stop"))
         else:
             straight.problems += [Problem(scenario.name, check, killed.commands, f"killed after {at} rows: {text}")
-                                  for check, text in checks.same_end(straight.final, killed.final)]
+                                  for check, text in checks.same_end(straight.final, killed.final,
+                                                                     scenario.machines in TAKEN)]
     return straight
 
 

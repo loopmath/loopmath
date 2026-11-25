@@ -349,6 +349,22 @@ class _QuietAboutPrices(_Policy):
         answer["warnings"] = [w for w in answer["warnings"] if "price" not in json.dumps(w)]
 
 
+class _BlindToTakes(fakes.FakePolicy):
+    """Hands out runs as if no runner had taken any."""
+
+    def next(self, experiment: Any, engine: Any, state: Any) -> dict[str, Any]:
+        from loopmath.contracts import state as states
+
+        return super().next(experiment, engine, dataclasses.replace(state, takes=states.Takes()))
+
+
+class _ReadsOneFolder(FakeLog):
+    """Reads the folder it writes to, and none of the others it was given."""
+
+    def _all(self) -> list[tuple[str, bytes]]:
+        return sorted(self.files.items())
+
+
 class _IgnoresPriors(fakes.FakeEngine):
     """Takes no stated prior."""
 
@@ -442,6 +458,7 @@ STATIONS: dict[str, dict[str, Any]] = {
     "shows_held_back": {"describer": _ShowsHeldBack, "policy": "fake"}, "hides_the_last": {"describer": _HidesTheLast},
     "verdict_on_no_run": {"policy": _VerdictOnNoRun}, "counts_every_reading": {"policy": _CountsEveryReading},
     "quiet_about_prices": {"policy": _QuietAboutPrices}, "ignores_priors": {"engine": _IgnoresPriors},
+    "blind_to_takes": {"policy": _BlindToTakes}, "reads_one_folder": {"log": _ReadsOneFolder},
     "pools_in_silence": {"designer": _PoolsInSilence}, "merges_in_silence": {"designer": _MergesInSilence},
     "writes_twice": {"log": _WritesTwice}, "in_its_hands": {"log": _InItsHands},
     "written_but_refused": {"log": _WrittenButRefused}, "receipt_without_id": {"log": _ReceiptWithoutId},

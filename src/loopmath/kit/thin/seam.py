@@ -60,6 +60,7 @@ class Seam:
     main: Callable[..., int | None] | None = None  # the command line; None means `loopmath.cmd.main`
     steps: list[Step] = field(default_factory=list)
     unbuilt: set[str] = field(default_factory=set)  # the commands the kit asked for that are not there yet
+    joined: list["Seam"] = field(default_factory=list)  # the machines whose logs this one reads beside its own
     _written: int = 0
     _colds: int = 0
     _can_forget: bool | None = None
@@ -98,6 +99,30 @@ class Seam:
         elif keep:
             self.steps.append(step)
         return step
+
+    def at_once(self, first: Sequence[str], second: Sequence[str]) -> tuple[Step, Step]:
+        """Run two commands as two processes do that run at one time: the second runs from its start to its end at
+        the moment the first is about to write to the log. So the first has read the log as it was before the
+        second wrote, and finds at its own write that the log moved. Where the first writes nothing, the second runs
+        after it. Like a new price table, this is nothing a customer does with one command: two processes do it.
+        The door is the log's own `append`."""
+        log, ran = self.app.log, []
+        append = log.append
+
+        def write(*args: Any, **more: Any) -> Any:
+            if not ran:
+                ran.append(None)  # before the command, so that its own write does not start it again
+                ran[0] = self.cmd(*second)
+            return append(*args, **more)
+
+        log.append = write
+        try:
+            one = self.cmd(*first)
+        finally:
+            del log.append
+        if not ran:
+            ran.append(self.cmd(*second))
+        return one, ran[0]
 
     def file(self, name: str, content: Any) -> str:
         """Write one input file under the scratch folder and return its path. Lines go one JSON object a line."""
@@ -166,6 +191,46 @@ class Seam:
         if hasattr(old, "forget_store"):  # a door a test put on the application
             self.app.forget_store = old.forget_store
 
+    def second(self, name: str) -> "Seam":
+        """A second machine: a root folder of its own under the scratch folder, a writer's name of its own, and a
+        copy of this machine's log as it is now, which it reads beside the log it writes. It sets both as a customer
+        does (`log.writer`, `log.folders`). What this machine writes from now on it does not see."""
+        from loopmath.app import App
+
+        if getattr(self.app, "home", None) is None:
+            raise Unwired("the application has no root folder, so no second machine's log can be read beside its own")
+        held, on_disk = self._files()
+        scratch = self.scratch / name
+        seen = scratch / "seen"
+        (scratch / "home").mkdir(parents=True)
+        other = Seam(App(dict(self.app.use), scratch / "home", (), self.app.prices, _own=self.app._own), scratch,
+                     self.main)
+        if on_disk:
+            seen.mkdir()
+            for path in held.glob("*.jsonl"):
+                shutil.copy2(path, seen / path.name)
+            if (held / "docs").is_dir():
+                shutil.copytree(held / "docs", seen / "docs")
+        else:
+            copy = type(self.app.log)([seen])
+            copy.files.update(held)
+            copy.docs.update(getattr(self.app.log, "docs", {}))
+        other.cmd("self", "config", "set", "log.writer", name)
+        other.cmd("self", "config", "set", "log.folders", json.dumps([str(other.app.folders()[0]), str(seen)]))
+        other.restart()  # a log has its writer's name and its folders from the start of its process
+        return other
+
+    def join(self, other: "Seam") -> None:
+        """Read another machine's log beside this one's, by the setting a customer has for it (`log.folders`), and
+        start again as a new process. This machine's own folder stays the one that is written to."""
+        mine, theirs = self.app.folders()[0], other.app.folders()[0]
+        if self.app.logs:  # an application that was given its folders reads no setting for them
+            self.app.logs = (*self.app.logs, theirs)
+        else:
+            self.cmd("self", "config", "set", "log.folders", json.dumps([str(mine), str(theirs)]))
+        self.joined.append(other)
+        self.restart()
+
     def can_forget(self) -> bool:
         """Whether the store can be thrown away in place: by `self rebuild`, or because it is the fake one."""
         from loopmath.contracts.fakes import FakeStore
@@ -224,7 +289,8 @@ class Seam:
 
     def cold(self) -> "Seam":
         """A new application that has a copy of the log and nothing else: no root folder, no store, and nothing
-        that this one kept. What it answers comes from the log alone."""
+        that this one kept. What it answers comes from the log alone. A log of several folders is copied folder by
+        folder."""
         from loopmath.app import App
 
         self._colds += 1
@@ -234,14 +300,22 @@ class Seam:
             fresh = App(dict(self.app.use), None, (), self.app.prices, _own=self.app._own)
             fresh.log.files.update(held)
             fresh.log.docs.update(getattr(self.app.log, "docs", {}))
+            for other in getattr(self.app.log, "others", ()):
+                beside = type(other)()
+                beside.files.update(other.files)
+                beside.docs.update(other.docs)
+                fresh.log.others.append(beside)
             return Seam(fresh, scratch, self.main)
-        folder = scratch / "log"
-        folder.mkdir(parents=True)
-        for path in held.glob("*.jsonl"):
-            shutil.copy2(path, folder / path.name)
-        if (held / "docs").is_dir():
-            shutil.copytree(held / "docs", folder / "docs")
-        return Seam(App(dict(self.app.use), None, (folder,), self.app.prices, _own=self.app._own), scratch, self.main)
+        folders = []
+        for i, held in enumerate(map(Path, self.app.folders())):
+            folders.append(scratch / ("log" if not i else f"log-{i + 1}"))
+            folders[-1].mkdir(parents=True)
+            for path in held.glob("*.jsonl"):
+                shutil.copy2(path, folders[-1] / path.name)
+            if (held / "docs").is_dir():
+                shutil.copytree(held / "docs", folders[-1] / "docs")
+        return Seam(App(dict(self.app.use), None, tuple(folders), self.app.prices, _own=self.app._own), scratch,
+                    self.main)
 
     def drop(self) -> None:
         """Remove the scratch folder of a cold copy, which nothing needs once it has answered."""
@@ -330,8 +404,12 @@ class Seam:
 
     def written(self) -> Iterator[tuple[str, dict[str, Any]]]:
         """Every whole JSON line that is written down in the log's files, with the name of its file. This is
-        what is there, before the log reads it: a line that is there twice comes twice."""
-        for name, text in self.files_text().items():
+        what is there, before the log reads it: a line that is there twice comes twice. What a machine wrote whose
+        log is read beside this one's comes too, under that machine's name."""
+        files = list(self.files_text().items())
+        for other in self.joined:
+            files += [(f"{other.scratch.name}/{name}", text) for name, text in other.files_text().items()]
+        for name, text in files:
             for line in text.splitlines():
                 found = _parse(line)
                 if isinstance(found, dict):

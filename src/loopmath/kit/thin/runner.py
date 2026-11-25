@@ -44,12 +44,13 @@ class RunnerFailed(Exception):
     """The runner did not give what it was asked for."""
 
 
-def made_up(fr: Frame) -> Runner:
-    """Draws each run from the truth the scenario plants."""
+def made_up(fr: Frame, seed: int | None = None) -> Runner:
+    """Draws each run from the truth the scenario plants. With a `seed` of its own it is the runner of a second
+    machine: its run of a key is another draw than the first machine's run of that key."""
+    seed = fr.scenario.seed if seed is None else seed
 
     def make(runs: Sequence[Mapping[str, Any]], minute: int) -> list[Drawn]:
-        return [draw_run(fr.truth, fr.plan, run, fr.scenario.seed, minute=minute + APART * i)
-                for i, run in enumerate(runs)]
+        return [draw_run(fr.truth, fr.plan, run, seed, minute=minute + APART * i) for i, run in enumerate(runs)]
 
     return make
 
