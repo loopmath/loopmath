@@ -219,23 +219,24 @@ def upgrade_command(kind: str | None = None) -> str:
     return f"{shlex.quote(sys.executable)} -m pip install -U loopmath"
 
 
-def details(state: dict, kind: str | None = None) -> dict:
-    """`state` for people and agents: the versions, whether an upgrade is available, and its commands."""
+def details(state: dict, kind: str | None = None, then: str = THEN) -> dict:
+    """`state` for people and agents: the versions, whether an upgrade is available, and its commands. `then` is the
+    command that installs the skill of the new version."""
     kind = installer() if kind is None else kind
     upgrade = upgrade_command(kind)
     latest = state.get("latest")
     return {"latest": latest, "installed": __version__, "available": newer(latest),
-            "command": f"{upgrade} && {THEN}", "checked_at": state.get("checked_at"),
-            "installer": kind, "upgrade": upgrade, "then": THEN,
+            "command": f"{upgrade} && {then}", "checked_at": state.get("checked_at"),
+            "installer": kind, "upgrade": upgrade, "then": then,
             "changes": CHANGES_URL.format(version=latest) if latest else None}
 
 
-def status_object() -> dict | None:
+def status_object(then: str = THEN) -> dict | None:
     """`status --json`'s `update`: null when the check is off or pypi.org has never answered."""
     if not enabled():
         return None
     try:
-        info = details(check())
+        info = details(check(), then=then)
     except Exception:  # noqa: BLE001 - the check never fails a command
         return None
     if info["latest"] is None:
@@ -246,20 +247,21 @@ def status_object() -> dict | None:
 def notice(info: dict) -> str | None:
     if not info.get("available"):
         return None
-    return f"loopmath {info['latest']} is out (you have {info['installed']}): {info['upgrade']}, then {THEN}"
+    return f"loopmath {info['latest']} is out (you have {info['installed']}): {info['upgrade']}, then {info['then']}"
 
 
-def _command_word(argv: list[str]) -> str | None:
-    return next((a for a in argv if not a.startswith("-")), None)
+def _is_update(argv: list[str]) -> bool:
+    words = [a for a in argv if not a.startswith("-")][:2]
+    return words[:1] == ["update"] or words == ["self", "update"]
 
 
-def after_command(argv: list[str], stream=None) -> None:
+def after_command(argv: list[str], stream=None, then: str = THEN) -> None:
     """After a command (`cli.main`): the daily check, then one line on stderr when a newer
     loopmath is out and stderr is a terminal. Silent on any error, Ctrl-C included."""
     try:
-        if not enabled() or _command_word(argv) == "update":  # `update` has just said it all
+        if not enabled() or _is_update(argv):  # `update` has just said it all
             return
-        line = notice(details(check()))
+        line = notice(details(check(), then=then))
         stream = sys.stderr if stream is None else stream
         if line and stream.isatty():
             print(line, file=stream)
@@ -267,21 +269,21 @@ def after_command(argv: list[str], stream=None) -> None:
         pass
 
 
-def command(args: argparse.Namespace) -> int:
+def command(args: argparse.Namespace, name: str = "loopmath update", then: str = THEN) -> int:
     """`loopmath update [--refresh] [--json]`: the installed and latest versions and the upgrade
     commands. It never upgrades. Exit 0 when the check worked (up to date, or a newer one shown),
-    1 when it failed."""
+    1 when it failed. `name` is the command's own name."""
     from .output import emit_json, fmt_time
 
     state = check(refresh=args.refresh)
-    info = details(state)
+    info = details(state, then=then)
     error = state.get("error") or (None if info["latest"] else "pypi.org gave no version")
     if args.json:
         emit_json(SCHEMA, {"ok": error is None, **info, "cached": state["cached"], "error": error,
                            **({"exit": 1} if error else {})})
         return 1 if error else 0
     if error:
-        when = f" (at {fmt_time(state['checked_at'])}; `loopmath update --refresh` asks again)" if state["cached"] else ""
+        when = f" (at {fmt_time(state['checked_at'])}; `{name} --refresh` asks again)" if state["cached"] else ""
         print(f"error: could not get the latest version from pypi.org: {error}{when}", file=sys.stderr)
         return 1
     checked = f"pypi.org, checked {fmt_time(state['checked_at'])}"
@@ -294,6 +296,6 @@ def command(args: argparse.Namespace) -> int:
     print(f"loopmath {info['latest']} is out (you have {__version__}; {checked})")
     print(f"what changed: {info['changes']}")
     print(f"upgrade: {info['upgrade']}")
-    print(f"then: {THEN}")
+    print(f"then: {then}")
     print("loopmath never upgrades itself; run these yourself, or have your agent run them")
     return 0

@@ -1,0 +1,158 @@
+{
+ "settings": [
+  {
+   "name": "one",
+   "model": "claude-sonnet-5-5",
+   "effort": "low",
+   "family": "claude"
+  },
+  {
+   "name": "two",
+   "model": "claude-sonnet-5-5",
+   "effort": "high",
+   "family": "claude"
+  }
+ ],
+ "tasks": [
+  {
+   "id": "b0",
+   "weight": 0.3333333333333333
+  },
+  {
+   "id": "b1",
+   "weight": 0.3333333333333333
+  },
+  {
+   "id": "b2",
+   "weight": 0.3333333333333333
+  }
+ ],
+ "budget_usd": 100.0,
+ "strategy": "adaptive-blocks",
+ "seed": 0,
+ "prices": "shipped",
+ "cost_model": "frontier-separate",
+ "mode": "product",
+ "config": {
+  "prices_digest": "9d57d2c8110054362d9fc1720b1a9f1715a1b1d15ab38fc01dd57dd1707f71ee",
+  "policy": {
+   "tasks": "chosen",
+   "pair_cap": 4,
+   "q0": 0.2,
+   "explore": 0.1,
+   "refit_every": 20
+  },
+  "run_budgets": [
+   0.0145,
+   0.017971,
+   0.022272,
+   0.027603,
+   0.03421,
+   0.042399,
+   0.052547,
+   0.065124,
+   0.080712,
+   0.100031,
+   0.123975,
+   0.153649,
+   0.190426,
+   0.236006,
+   0.292495,
+   0.362506,
+   0.449275,
+   0.556812,
+   0.690089,
+   0.855267,
+   1.059981,
+   1.313696,
+   1.628138,
+   2.017845,
+   2.50083,
+   3.099422,
+   3.841292,
+   4.760733,
+   5.900248,
+   7.312516,
+   9.062819,
+   11.232071,
+   13.920548,
+   17.252532,
+   21.382051,
+   26.5
+  ],
+  "quality_model": "task-laplace"
+ },
+ "schema": "loopmath.frontier/1",
+ "frontier": "frn_01M8A2K859950Z3B544NK9JF9M",
+ "created": "2026-11-25T19:23:22Z",
+ "trials": [
+  {
+   "trial": "trl_01M8A2K85FZDQWA3FMDYBGCQ6H",
+   "setting": 0,
+   "task": 1,
+   "p_task": 0.03333333333333333,
+   "why": {
+    "rule": "single",
+    "branch": "positive",
+    "t_rule": 0,
+    "gain": 0.0008653001131844213,
+    "score": 0.0002736749885456295,
+    "flag": false
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 4.4867794370011085,
+   "block": 1,
+   "pos": 0,
+   "explore": true,
+   "support": 3,
+   "p_pred": 0.5723563665579653,
+   "passed": 1,
+   "usd": 0.2,
+   "run": "run_hr_dcdd52ef34a174c1894a",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "1314d92d56d89408da38ce06126951e73856400e6117ef1c9686fadc4fb3a5de"
+  },
+  {
+   "trial": "trl_01M8A2K85VSAKAN2TKDWCXJM74",
+   "setting": 0,
+   "task": 0,
+   "p_task": 0.9333333333333333,
+   "why": {
+    "rule": "single",
+    "branch": "positive",
+    "t_rule": 0,
+    "gain": 0.004443653142883655,
+    "score": 0.007725246137348713,
+    "flag": false
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 0.6478157612886477,
+   "block": 2,
+   "pos": 0,
+   "explore": false,
+   "support": 0,
+   "p_pred": 0.7277973844106393,
+   "passed": 1,
+   "usd": 0.2,
+   "run": "run_hr_c9e320e5897e3c445a8f",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "a7c8c021ccdc62043e1ce3038afa745953a05b48156fba7325947ea3c1046648"
+  }
+ ],
+ "refits": [],
+ "rng": {
+  "explore": {
+   "bit_generator": "PCG64",
+   "state": {
+    "state": 126328974022733555446892590654743863867,
+    "inc": 153643060195968448847691158430832852865
+   },
+   "has_uint32": 1,
+   "uinteger": 2067459972
+  },
+  "balanced": {}
+ },
+ "fingerprint": "29a0b9d42521c700e543a48c33dbabdca437c99b4a3006dfbcf4241f46931cc2"
+}

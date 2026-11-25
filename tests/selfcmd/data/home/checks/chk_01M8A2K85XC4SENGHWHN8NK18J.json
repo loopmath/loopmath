@@ -1,0 +1,82 @@
+{
+ "schema": "loopmath.check/1",
+ "check": "chk_01M8A2K85XC4SENGHWHN8NK18J",
+ "created_at": "2026-11-25T19:23:22Z",
+ "base": {
+  "label": "main"
+ },
+ "cand": {
+  "label": "shorter prompt"
+ },
+ "rule": "accept",
+ "settings": {
+  "objective": "cpar",
+  "confidence": 0.9,
+  "seed": 5
+ },
+ "pairs": [
+  {
+   "pair": "p01",
+   "task": {
+    "id": "c1",
+    "type": "docs",
+    "repo": "r"
+   },
+   "order": [
+    "base",
+    "cand"
+   ],
+   "slate": null,
+   "runs": {
+    "base": "run_k_base_0",
+    "cand": "run_k_cand_0"
+   },
+   "ran": [
+    "base",
+    "cand"
+   ]
+  },
+  {
+   "pair": "p02",
+   "task": {
+    "id": "c2",
+    "type": "docs",
+    "repo": "r"
+   },
+   "order": [
+    "cand",
+    "base"
+   ],
+   "slate": null,
+   "runs": {
+    "base": "run_k_base_1",
+    "cand": "run_k_cand_1"
+   },
+   "ran": [
+    "base",
+    "cand"
+   ]
+  },
+  {
+   "pair": "p03",
+   "task": {
+    "id": "c2",
+    "type": "docs",
+    "repo": "r"
+   },
+   "order": [
+    "cand",
+    "base"
+   ],
+   "slate": null,
+   "runs": {
+    "base": "run_k_base_2",
+    "cand": "run_k_cand_2"
+   },
+   "ran": [
+    "base",
+    "cand"
+   ]
+  }
+ ]
+}

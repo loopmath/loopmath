@@ -1,0 +1,221 @@
+{
+ "ocp": "0.3",
+ "producer": {
+  "name": "loopmath/harness-runs",
+  "version": "0.4.6",
+  "source_contract": "loopmath.harness-runs/0.1",
+  "emitted_at": "2026-11-25T19:23:22Z",
+  "capabilities": {
+   "task": true,
+   "configuration": true,
+   "signals": true,
+   "slate": false,
+   "receipt": false,
+   "events": true,
+   "artifacts": false,
+   "cost_tokens": true,
+   "cost_usd": true,
+   "outcome_evidence": true
+  }
+ },
+ "privacy": {
+  "profile": "metadata_only"
+ },
+ "run": {
+  "id": "run_hr_4376c924aaf6b58c210a",
+  "task": {
+   "id": "f1",
+   "type": "research",
+   "repo": "unknown",
+   "source": {
+    "kind": "live"
+   },
+   "labeled_by": {
+    "how": "default"
+   }
+  },
+  "configuration": {
+   "id": "cfg_734f07f27d2e",
+   "workflow": {
+    "id": "solo",
+    "version": 1,
+    "title": "One agent implements",
+    "pieces": [
+     {
+      "id": "implement",
+      "role": "implementer",
+      "width": 1
+     }
+    ],
+    "artifacts": [
+     {
+      "id": "issue",
+      "kind": "issue"
+     },
+     {
+      "id": "repo",
+      "kind": "repo"
+     },
+     {
+      "id": "diff",
+      "kind": "diff"
+     }
+    ],
+    "edges": [
+     [
+      "issue",
+      "implement"
+     ],
+     [
+      "repo",
+      "implement"
+     ],
+     [
+      "implement",
+      "diff"
+     ]
+    ],
+    "control": {
+     "gates": [],
+     "repair": {},
+     "budget": 1,
+     "rescue": {
+      "kind": "configuration",
+      "ref": "usual"
+     }
+    }
+   },
+   "settings": {
+    "implement": {
+     "harness": "unknown",
+     "model": {
+      "raw": "claude-sonnet-5-5",
+      "id": "claude-sonnet-5-5"
+     },
+     "effort": "low",
+     "context_policy": "fresh",
+     "options": {}
+    }
+   },
+   "source": "habit"
+  },
+  "provenance": {
+   "kind": "logged",
+   "chooser": "user"
+  },
+  "acceptance_rule": {
+   "name": "accepted",
+   "definition": "the rollout's recorded verdict is accept",
+   "requires": [
+    "accepted"
+   ],
+   "score": null,
+   "excludes_events": [
+    "revert",
+    "incident"
+   ],
+   "window_days": 14
+  },
+  "signals": [
+   {
+    "id": "sig_run_hr_4376c924aaf6b58c210a_accepted",
+    "kind": "verdict",
+    "name": "accepted",
+    "value": "reject",
+    "observed_at": "2026-11-25T19:23:22Z",
+    "tier": "reported",
+    "at_attempt": "att_hr_4376c924aaf6b58c210a_1",
+    "source": {
+     "kind": "judge"
+    }
+   }
+  ],
+  "workspace": "unknown",
+  "ext": {
+   "dev.loopmath.adapter.harness-runs": {
+    "schema": "loopmath.harness-runs/0.1",
+    "row_id": "run_frontier_01M8A2K83BQ6ZK7VJ4Q137YC9E",
+    "status": "done",
+    "row_ext": {
+     "dev.loopmath.frontier": {
+      "frontier": "frn_01M8A2K830QZ652M0BETC5FB2H",
+      "trial": "trl_01M8A2K83BQ6ZK7VJ4Q137YC9E",
+      "setting": "model-low",
+      "task": "f1",
+      "p_task": 0.2
+     }
+    }
+   },
+   "dev.loopmath.frontier": {
+    "frontier": "frn_01M8A2K830QZ652M0BETC5FB2H",
+    "trial": "trl_01M8A2K83BQ6ZK7VJ4Q137YC9E",
+    "setting": "model-low",
+    "task": "f1",
+    "p_task": 0.2,
+    "digest": "6a63eeaaa0cd6d7a7f6b1cd181842abf24213c934f83d32ec9036293d269089e"
+   },
+   "dev.loopmath.store": {
+    "state": "finished",
+    "rev": 1
+   }
+  },
+  "ended_at": "2026-11-25T19:23:22Z"
+ },
+ "nodes": [
+  {
+   "id": "implement",
+   "kind": "impl",
+   "vertex": "implement",
+   "state": "done"
+  }
+ ],
+ "edges": [],
+ "attempts": [
+  {
+   "id": "att_hr_4376c924aaf6b58c210a_1",
+   "node": "implement",
+   "vertex": "implement",
+   "n": 1,
+   "round": 1,
+   "harness": "unknown",
+   "model": {
+    "raw": "claude-sonnet-5-5",
+    "id": "claude-sonnet-5-5"
+   },
+   "effort": "low",
+   "cause": {
+    "type": "initial"
+   },
+   "status": "done",
+   "outcome": {
+    "result": "done",
+    "evidence": "reported"
+   },
+   "cost": {
+    "usd": 0.1,
+    "basis": "measured"
+   },
+   "ext": {
+    "dev.loopmath.adapter.harness-runs": {
+     "cost": {
+      "recovered": false,
+      "usd_source": "reported",
+      "unpriced": null
+     }
+    }
+   }
+  }
+ ],
+ "artifacts": [],
+ "events": [
+  {
+   "at": "2026-11-25T19:23:22Z",
+   "type": "signal_observed",
+   "detail": "verdict accepted"
+  },
+  {
+   "at": "2026-11-25T19:23:22Z",
+   "type": "run_finished"
+  }
+ ]
+}

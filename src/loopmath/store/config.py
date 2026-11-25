@@ -67,7 +67,7 @@ CHOICES: dict[str, tuple[str, ...]] = {
 }
 LABELER_KINDS = ("claude", "codex", "command")
 LABELER_KEYS = ("onboard.labeler", "labeler")  # `labeler` is the spec 02 name; D39 stores `onboard.labeler`
-LIST_KEYS = ("models.allowed", "harnesses", "subtypes")
+LIST_KEYS = ("models.allowed", "harnesses", "subtypes", "log.folders")
 NUMBER_KEYS = ("rescue.person_usd_per_hour", "rescue.hours", "benchmark_prior_weight",
                "explore.auto_payback_runs", "budget.usd", "plan.time_budget_s", "belief.benchmark_effort_sd",
                "belief.cost_level_sd")
@@ -77,7 +77,7 @@ COUNT_KEYS = ("plan.exact_picks",)  # whole numbers >= 0; the recommender owns t
 RESCUE_KEYS = ("rescue.decay", "rescue.max_attempts", "rescue.min_chance")  # `check_rescue`
 KNOWN_ROOTS = ("org", "acceptance_rule", "rules", "goal", "rescue", "models", "harnesses", "subtypes", "belief",
                "labeler", "benchmark_prior_weight", "explore", "referee", "budget", "outcome", "usual",
-               "usual_meta", "research", "onboard", "plan", "efforts", "features", "harness")
+               "usual_meta", "research", "onboard", "plan", "efforts", "features", "harness", "log")
 STRING_ROOTS = ("research",)  # values stored as given, never parsed as JSON
 # Every key loopmath reads; a `<...>` part is a name of your choice. `config get` lists the unset ones and
 # `config set` refuses a key that is none of these nor a table above one (such as `rescue`).
@@ -89,7 +89,7 @@ KEYS = ("org", "acceptance_rule", "rules.<name>", "goal", "rescue.kind", "rescue
         "budget.usd", "budget.period", "outcome.q.<tier>", "onboard.labeler", "onboard.skip",
         "usual.<type>.<repo>", "usual_meta.<type>.<repo>", "research.sweep_dir", "research.e0_corpus",
         "features.min_tasks", "features.<key>.<field>", "plan.time_budget_s", "plan.exact_picks",
-        "efforts.<model>", "harness.record")
+        "efforts.<model>", "harness.record", "log.folders", "log.writer")
 UNLISTED_KEYS = ("labeler",)  # the spec 02 name of onboard.labeler: `config set` still takes it
 
 
@@ -315,6 +315,21 @@ def check_rescue(key: str, value: Any) -> Any:
     return int(value) if key == "rescue.max_attempts" else value
 
 
+def check_log(value: Any) -> None:
+    """ConfigError for a `[log]` table with which no command would start: each reads it first."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"log takes a table, got {value!r}")
+    writer, folders = value.get("writer", "a"), value.get("folders", [])
+    if not (isinstance(writer, str) and writer.strip()):
+        raise ConfigError(f"log.writer takes a name, got {writer!r}")
+    try:
+        fine = isinstance(folders, list) and all(v.strip() and Path(v).expanduser() for v in folders)
+    except (AttributeError, RuntimeError):  # no text, or the home of a user that is not known
+        fine = False
+    if not fine:
+        raise ConfigError(f"log.folders takes a list of folders, got {folders!r}")
+
+
 def _finite(value: int | float) -> bool:
     try:
         return math.isfinite(value)
@@ -341,6 +356,9 @@ def coerce(key: str, value: str) -> Any:
         return value.strip()
     if parts[0] in STRING_ROOTS:
         return value
+    if dotted == "log.writer" and value.strip() != "null":
+        check_log({"writer": value})
+        return value.strip()
     if dotted in LABELER_KEYS:
         return check_labeler(value)
     try:
@@ -349,6 +367,8 @@ def coerce(key: str, value: str) -> Any:
         parsed = value
     if (dotted in LIST_KEYS or (parts[0] == "efforts" and len(parts) == 2)) and isinstance(parsed, str):
         parsed = [v.strip() for v in parsed.split(",") if v.strip()]
+    if dotted in ("log", "log.folders") and parsed is not None:
+        check_log(parsed if dotted == "log" else {"folders": parsed})
     if dotted in NUMBER_KEYS and parsed is not None:
         if isinstance(parsed, bool) or not isinstance(parsed, (int, float)):
             raise ConfigError(f"{dotted} takes a number, got {value!r}")

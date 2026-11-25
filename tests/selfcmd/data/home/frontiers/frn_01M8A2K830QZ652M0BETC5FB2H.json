@@ -1,0 +1,191 @@
+{
+ "settings": [
+  {
+   "name": "model-low",
+   "model": "claude-sonnet-5-5",
+   "effort": "low",
+   "cost_hint": 0.1,
+   "family": "claude"
+  },
+  {
+   "name": "model-high",
+   "model": "claude-sonnet-5-5",
+   "effort": "high",
+   "family": "claude"
+  },
+  {
+   "name": "other-low",
+   "model": "gpt-6-astra",
+   "effort": "low",
+   "family": "gpt6"
+  }
+ ],
+ "tasks": [
+  {
+   "id": "f0",
+   "weight": 0.1
+  },
+  {
+   "id": "f1",
+   "weight": 0.2
+  },
+  {
+   "id": "f2",
+   "weight": 0.3
+  },
+  {
+   "id": "f3",
+   "weight": 0.4
+  }
+ ],
+ "budget_usd": 100.0,
+ "strategy": "kg+random",
+ "seed": 3,
+ "prices": "shipped",
+ "cost_model": "frontier",
+ "mode": "product",
+ "config": {
+  "prices_digest": "9d57d2c8110054362d9fc1720b1a9f1715a1b1d15ab38fc01dd57dd1707f71ee"
+ },
+ "schema": "loopmath.frontier/1",
+ "frontier": "frn_01M8A2K830QZ652M0BETC5FB2H",
+ "created": "2026-11-25T19:23:22Z",
+ "trials": [
+  {
+   "trial": "trl_01M8A2K83BQ6ZK7VJ4Q137YC9E",
+   "setting": 0,
+   "task": 1,
+   "p_task": 0.2,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 4.4867794370011085,
+   "passed": 0,
+   "usd": 0.1,
+   "run": "run_hr_4376c924aaf6b58c210a",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "6a63eeaaa0cd6d7a7f6b1cd181842abf24213c934f83d32ec9036293d269089e"
+  },
+  {
+   "trial": "trl_01M8A2K83QPPRDA5616RZ1SB63",
+   "setting": 0,
+   "task": 3,
+   "p_task": 0.4,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 0.4098813110565629,
+   "passed": 1,
+   "usd": 0.2,
+   "run": "run_hr_fea45e8e85cd229fb56e",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "578b63d9d95609edc3c55749d063a0edd3e732d3c00b803f27fbc481370b3560"
+  },
+  {
+   "trial": "trl_01M8A2K8401G9DKYTFQQPKM3TT",
+   "setting": 1,
+   "task": 3,
+   "p_task": 0.4,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 1.0355850759999805,
+   "passed": 1,
+   "usd": 0.30000000000000004,
+   "run": "run_hr_31a164c5c3a0bfcbc170",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "63969e12ac0d4bd0417564a65cc46f5fa05b95fedbbada4a15250cf17a1ff1e8"
+  },
+  {
+   "trial": "trl_01M8A2K849CNEXGRYZP69T979S",
+   "setting": 0,
+   "task": 2,
+   "p_task": 0.3,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 0.27163831737753913,
+   "passed": 0,
+   "usd": 0.4,
+   "run": "run_hr_7991e60234358fcdb43f",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "f3f34fbc9a54eaeed155599accdb4e117aaaa1f3f4720f1b0d345082fe86e59c"
+  },
+  {
+   "trial": "trl_01M8A2K84N9A7FA2EJ2MFJ0A5G",
+   "setting": 0,
+   "task": 1,
+   "p_task": 0.2,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 0.3326416906150042,
+   "passed": 1,
+   "usd": 0.5,
+   "run": "run_hr_1686044b866a6587d788",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "c1bdb3b1e1f76e7dfde42e6b38db539275cb491804e0d0c2d39907851dc48d9d"
+  },
+  {
+   "trial": "trl_01M8A2K850G2K5ASE7Q2NVCVT2",
+   "setting": 1,
+   "task": 1,
+   "p_task": 0.2,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "recorded",
+   "predicted_usd": 0.7215657230373167,
+   "passed": 1,
+   "usd": 0.6000000000000001,
+   "run": "run_hr_ee38a9f76a62451a07a2",
+   "recorded": "2026-11-25T19:23:22Z",
+   "digest": "178f4b1c3cabd9a9150d19fd39928732f2afe563dc8504476b3895fd24887bb7"
+  },
+  {
+   "trial": "trl_01M8A2K858WACVY385JGJBY0B1",
+   "setting": 0,
+   "task": 0,
+   "p_task": 0.1,
+   "why": {
+    "picker": "kg_dollar"
+   },
+   "issued": "2026-11-25T19:23:22Z",
+   "state": "pending",
+   "predicted_usd": 0.38569901996936623
+  }
+ ],
+ "refits": [],
+ "rng": {
+  "tasks": {
+   "bit_generator": "PCG64",
+   "state": {
+    "state": 225979402824612135764152224115526089400,
+    "inc": 53821425758432370524200419538339080961
+   },
+   "has_uint32": 0,
+   "uinteger": 0
+  },
+  "picker": {
+   "bit_generator": "PCG64",
+   "state": {
+    "state": 251051977137149128536346981470707508540,
+    "inc": 297008086866791503203111825041747494485
+   },
+   "has_uint32": 0,
+   "uinteger": 0
+  }
+ },
+ "fingerprint": "cf4260681458c0d145276677b14b67ba43983124a74c5cf1b76d6dda22f061b3"
+}
