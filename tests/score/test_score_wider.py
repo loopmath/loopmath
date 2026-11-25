@@ -216,6 +216,45 @@ def test_a_second_judge_on_five_tasks_of_forty_makes_the_stated_sd_right():
     assert np.mean(sds) == pytest.approx(math.sqrt(np.mean(np.square(errors))), rel=0.25)
 
 
+def test_a_refused_fit_says_the_stated_sds_of_the_readings():
+    runs = [run(f"r{k}", task=f"t{k}") for k in range(3)]
+    for stated, sd in ((0.01, 0.05 / math.sqrt(14)), (0.4, 0.4 / math.sqrt(14)), (None, 0.05 / math.sqrt(14))):
+        readings = [reading(r["id"], f"j{k:02d}", 0.5, sd=stated) for r in runs for k in range(14)]
+        result = score(runs, readings)
+        assert said(result, "judge_fit_refused")
+        assert {q for q, _ in result.quality.values()} == {0.5}
+        assert all(got == pytest.approx(sd) for _, got in result.quality.values())
+    # a run whose readings state an sd in part, and one with no spread at all in its readings
+    mixed = [reading("r0", f"j{k:02d}", 0.5, sd=0.4 if k < 7 else None) for k in range(14)]
+    result = score(runs, [*mixed, *(reading("r1", f"j{k:02d}", 0.5) for k in range(14)),
+                          *(reading("r2", f"j{k:02d}", 0.5) for k in range(14))])
+    assert result.quality["r0"][1] == pytest.approx(math.sqrt(7 * 0.16 + 7 * 0.0025) / 14)
+
+
+def test_repeats_and_versions_reach_the_scorer_through_the_log(tmp_path, capsys):
+    """Two calls of one judge on one run are averaged, with the sd of the average, and a third call under another
+    version of the rubric is of another judge."""
+    shell = Shell(build(use={"scorer": JudgeScorer}, home=tmp_path / "home"), capsys)
+    truth = testing.a_truth(judges={"j1": builders.Reader(noise=0.05)})
+    built = builders.build_log(truth, builders.Plan(blocks=1), 1)
+    scores = [x for x in built.lines if x.get("kind") == "score"]
+    twice = [{**s, "id": f"{s['id']}-{call}", "call": call, "value": value, "sd": sd, "rubric": "r@1"}
+             for s in scores for call, value, sd in (("1", 0.2, 0.3), ("2", 0.8, 0.4))]
+    built.lines = [x for x in built.lines if x.get("kind") != "score"] + twice
+    assert built.put(shell.app.log).ok
+    shown = shell.json("score", "show")
+    runs = {r["id"]: r for r in shown["runs"] if r["quality"] is not None}
+    assert runs and all(r["quality"] == pytest.approx(0.5) and r["sd"] == pytest.approx(0.25) for r in runs.values())
+    assert {w["code"] for w in shown["warnings"]} >= {"repeats_averaged"}
+    assert [j["rubric"] for j in shown["judges"]] == [None]
+
+    third = [{**s, "id": f"{s['id']}-3", "call": "3", "value": 0.5, "rubric": "r@2"} for s in scores[:4]]
+    assert shell.app.log.append(third).ok
+    shown = shell.json("score", "show")
+    assert [w["code"] for w in shown["warnings"]].count("rubric_versions") == 1
+    assert [(j["id"], j["rubric"]) for j in shown["judges"]] == [("j1", "r@1"), ("j1", "r@2")]
+
+
 def test_a_refused_fit_says_nothing_of_the_spread(tmp_path, capsys):
     payload, text = shown(tmp_path, capsys, {f"j{k:02d}": builders.Reader(noise=0.1) for k in range(14)})
     assert all(r["noise"] is None and r["noise_why"] is None for r in payload["judges"])

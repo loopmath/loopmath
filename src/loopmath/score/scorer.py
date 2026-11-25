@@ -135,18 +135,19 @@ def _judges(fitted: Mapping[str, Mapping[str, Any]], readings: Sequence[Reading]
 def _means(readings: Sequence[Reading], typical: float) -> dict[str, tuple[float, float]]:
     """Each run's mean reading and its sd. The sd comes from the spread of the readings, which counts as no less than
     `typical`, the middle of what the fit expects of a judge's noise: judges that agree by chance do not make a run
-    certain. With one reading it is the sd that the reading states, else `typical`."""
+    certain. It is no less than the sds that the readings state give their mean, and one that states none has `typical`.
+    With one reading it is the sd that the reading states, else `typical`."""
     by_run: dict[str, list[Reading]] = {}
     for reading in readings:
         by_run.setdefault(reading["run"], []).append(reading)
     out = {}
     for run, several in by_run.items():
-        values = [r["value"] for r in several]
-        mean = math.fsum(values) / len(values)
-        if len(values) > 1:
-            spread = math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (len(values) - 1))
-            out[run] = (mean, max(spread, typical) / math.sqrt(len(values)))
-        else:
-            stated = several[0].get("sd")
-            out[run] = (mean, typical if stated is None else stated)
+        values, n = [r["value"] for r in several], len(several)
+        mean = math.fsum(values) / n
+        stated = [typical if r.get("sd") is None else r["sd"] for r in several]
+        sd = math.sqrt(math.fsum(s * s for s in stated)) / n if n > 1 else stated[0]
+        if n > 1:
+            spread = math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (n - 1))
+            sd = max(sd, max(spread, typical) / math.sqrt(n))
+        out[run] = (mean, sd)
     return out
