@@ -2,13 +2,16 @@
 
 import io
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from loopmath import cmd
 from loopmath.app import build
-from loopmath.contracts import builders, readings, testing
+from loopmath.cmd.score.show import MADE_BY, TRIES
+from loopmath.contracts import answers, builders, pipeline, readings, testing
+from loopmath.contracts.fakes import FakeStore
 from loopmath.score import JudgeScorer
 
 TRUTH = testing.a_truth(judges={"j1": builders.Reader(noise=0.05), "ana": builders.Reader(noise=0.1, by="person")})
@@ -319,6 +322,109 @@ def test_two_experiments_and_two_scorers_do_not_share_a_report(tmp_path, capsys)
     fake = Shell(build(use={"log": lambda folders: shell.app.log}, home=tmp_path / "home"), capsys)
     other = fake.json("score", "show", "--experiment", "exp-1")
     assert other["as_of"] == one["as_of"] and other["judges"] != one["judges"]
+
+
+class Slipping(FakeStore):
+    """A store that another call of the same application refreshes once, in the middle of this one."""
+
+    slip = None  # where, and what the other call does to the store
+
+    def _slip(self, where):
+        if Slipping.slip is not None and Slipping.slip[0] == where:
+            (_, other), Slipping.slip = Slipping.slip, None
+            other(self)
+
+    def cached(self, key):
+        held = super().cached(key)
+        self._slip("after the lookup")
+        return held
+
+    def experiment(self, id):
+        return self._slip_back("while the experiment is read", super().experiment, id)
+
+    def runs(self, experiment):
+        return self._slip_back("while the runs are read", super().runs, experiment)
+
+    def _slip_back(self, where, read, given):
+        now = self._folded
+        self._slip(where)
+        out = read(given)
+        self._folded = now
+        return out
+
+    def decisions(self, experiment):
+        self._slip("between the runs and the stamp")
+        return super().decisions(experiment)
+
+
+def corrected(shell, store=FakeStore):
+    """An application whose log holds a reading of 0.2 and a run of a candidate that has not joined, the store's state
+    then, and the lines that come late: the reading is corrected to 0.8, and the candidate joins."""
+    shell.app = build(use={"scorer": JudgeScorer, "store": store}, home=shell.app.home)
+    run = rows(shell)[0].row["id"]
+    shell.app.log.append([testing.a_score("s-old", run, value=0.2),
+                          testing.a_row("r-third", experiment="exp-1", arm="third", pair="t1#1")])
+    pipeline.refresh(shell.app)
+    at = "2026-12-01T00:00:00+00:00"
+    late = [{**testing.a_score("s-new", run, value=0.8, replaces="s-old"), "at": at},
+            {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "experiment": "exp-1", "id": "e-9",
+             "candidate": {"name": "third", "parts": {"v": "v3"}}, "at": at}]
+    return run, shell.app.store._folded, late
+
+
+def anew(shell, home):
+    """The report of an application with a store of its own on the same log."""
+    app = build(use={"scorer": JudgeScorer, "log": lambda folders: shell.app.log}, home=home)
+    return Shell(app, shell.capsys).json("score", "show")
+
+
+@pytest.mark.parametrize("where, older", [
+    ("after the lookup", True), ("while the experiment is read", True), ("while the runs are read", True),
+    ("between the runs and the stamp", False)])
+def test_a_report_is_of_the_state_it_is_kept_under(shell, tmp_path, monkeypatch, where, older):
+    run, before, late = corrected(shell, Slipping)
+    if older:  # a refresh that began before the correction ends now
+        assert shell.app.log.append(late).ok
+        monkeypatch.setattr(Slipping, "slip", (where, lambda store: setattr(store, "_folded", before)))
+    else:  # the correction is written and folded now
+        monkeypatch.setattr(Slipping, "slip", (where, lambda store: (
+            shell.app.log.append(late), pipeline.refresh(shell.app))))
+    said = shell.json("score", "show")
+    assert Slipping.slip is None and said == shell.json("score", "show") == anew(shell, tmp_path / "anew")
+    assert of_run(said, run)["quality"] > 0.7 and len(of_run(said, run)["readings"]) == 2
+    assert of_run(said, "r-third")["used"]
+    key = answers.key("score show", "exp-1", {}, {m: shell.app.name_of(m) for m in MADE_BY}, shell.app.store.as_of)
+    assert shell.app.store._answers == {key: said}
+
+
+def test_a_kept_report_of_another_state_is_not_used(shell, tmp_path):
+    run, _, late = corrected(shell)
+    stale = shell.json("score", "show")
+    assert shell.app.log.append(late).ok
+    pipeline.refresh(shell.app)
+    key = answers.key("score show", "exp-1", {}, {m: shell.app.name_of(m) for m in MADE_BY}, shell.app.store.as_of)
+    shell.app.store.cache(key, stale)
+    said = shell.json("score", "show")
+    assert said == anew(shell, tmp_path / "anew") != stale and said["as_of"]["log"] != stale["as_of"]["log"]
+    assert shell.app.store.cached(key) == said and of_run(said, run)["quality"] > 0.7
+
+
+class Restless(FakeStore):
+    """A store that is put in another state each time its decisions are read."""
+
+    reads = 0
+
+    def decisions(self, experiment):
+        Restless.reads += 1
+        self._folded = replace(self._folded, as_of={**self._folded.as_of, "log": f"sha256:{Restless.reads:064d}"})
+        return super().decisions(experiment)
+
+
+def test_a_report_that_is_never_of_one_state_is_not_given(shell, monkeypatch):
+    monkeypatch.setattr(Restless, "reads", 0)
+    corrected(shell, Restless)
+    said = shell.json("score", "show", code=4)
+    assert "try again" in said["hint"] and Restless.reads == TRIES and shell.app.store._answers == {}
 
 
 def test_show_works_with_the_fake_scorer(tmp_path, capsys):

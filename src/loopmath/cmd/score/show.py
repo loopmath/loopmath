@@ -7,6 +7,7 @@ from typing import Any, Mapping
 SCHEMA = "loopmath.scores/1"
 AS_GIVEN = ("id", "judge", "name", "criterion", "value", "sd", "scale", "range", "better", "at")
 MADE_BY = ("scorer", "designer")  # what a report is made with: the numbers are the first's, and both give warnings
+TRIES = 3  # how often a report is made again when another call refreshed the store in between
 
 
 def add(group: Any) -> None:
@@ -24,18 +25,34 @@ def run(args: Any, app: Any) -> int:
 
 
 def report_of(app: Any, experiment: str) -> dict[str, Any]:
-    """The report, from the cache when the state and what it is made with are the same (D9)."""
+    """The report, from the cache when the state and what it is made with are the same (D9). Another call of the same
+    application may refresh the store meanwhile, so a report that is not of the state of its key is made again."""
     from ...contracts import answers, pipeline
+    from ...output import EXIT_LOCKED
+    from ..common import Stop
 
-    table = pipeline.refresh(app)
-    found = app.store.experiment(experiment)
-    key = answers.key("score show", experiment, {}, {name: app.name_of(name) for name in MADE_BY}, app.store.as_of)
-    held = app.store.cached(key)
-    if held is not None:
-        return held
-    shown = answers.seal(shown_of(pipeline.look_at(app, found, table)))
-    app.store.cache(key, shown)
-    return shown
+    made_by = {name: app.name_of(name) for name in MADE_BY}
+    for _ in range(TRIES):
+        table = pipeline.refresh(app)
+        as_of = app.store.as_of
+        key = answers.key("score show", experiment, {}, made_by, as_of)
+        held = app.store.cached(key)
+        if held is not None and answers.plain_as_of(held["as_of"]) == answers.plain_as_of(as_of):
+            return held
+        look = pipeline.look_at(app, app.store.experiment(experiment), table)
+        if _is_of(look, app.store, as_of):
+            shown = answers.seal(shown_of(look))
+            app.store.cache(key, shown)
+            return shown
+    raise Stop(f"the log moved {TRIES} times while the report was made, so there is none", EXIT_LOCKED, "try again")
+
+
+def _is_of(look: Any, store: Any, as_of: Mapping[str, Any]) -> bool:
+    """Whether a look rests on the state that its key names. It reads the store more than once, so the stamp alone does
+    not tell: the experiment and the runs it read must still be those of the store."""
+    ident = look.experiment.id
+    return (look.state.as_of == as_of and look.experiment == store.experiment(ident)
+            and list(look.state.documents.values()) == list(store.runs(ident)))
 
 
 def shown_of(look: Any) -> dict[str, Any]:
