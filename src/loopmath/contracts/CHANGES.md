@@ -1,0 +1,79 @@
+# Changes to the contracts
+
+What changed in the shared code after a stage was tagged: `loopmath/contracts/`, the shared helpers of the commands
+(`loopmath/cmd/common.py`) and the application (`loopmath/app.py`). One line for each change, the newest stage last.
+A lane reads the lines after the tag it starts from. Each change has a test in `tests/contracts/`.
+
+This file is not packaged.
+
+## After `stage-1`, in `stage-2`
+
+Asked for by the lanes of stage 2 in their reports, or found by their reviews. The commit is on `rewrite-05`.
+
+### Interfaces
+
+- `Store.rebuild(log, prices)` is new, and `FakeStore` has it: throw away what was folded and fold again, whatever
+  the stamps say; the kept answers stay. `self rebuild` calls it. `StoreContract` tests it on every store. (`903a37e`)
+- `Scorer.score`: the docstring says what the sd of a quality means. It is the judges' part alone. With one judge
+  per run a scorer cannot tell the judge's noise from the spread between runs, and the sd holds a part of both; an
+  engine that is told the spread between runs must not add such an sd to it. No code changed. (`838738d`)
+- `ScoreResult`: the docstring says when a judge's bias and noise are None. (`41a66fa`)
+
+### Answers and the pipeline
+
+- `pipeline.next_answer` and `pipeline.describe_answer` read the stamp once, make the key of it, and keep the
+  answer only when what it was made from is still what the store holds at that stamp. A kept answer of another
+  stamp is not served. After three tries the call raises `pipeline.Moved`, and a command exits 4. (`d680341`)
+- `pipeline.is_of(seen, store, as_of)` is that check, for any command that keeps what it makes. `score show` uses
+  it. (`d680341`, `41a66fa`)
+- `pipeline.key_of` names the key under which an answer is kept. (`4d33538`)
+- `answers.criteria_means` leaves out a run the belief does not use, and holds a candidate that is not listed
+  after the listed ones. (`214f158`)
+- `answers.engine_says(engine, names)` is the one place for the engine's notes, a misfit and a prior alone. `next`
+  and `describe` both use it. (`41a66fa`)
+
+### Warnings
+
+- `run_not_asked` says how many of the runs the belief uses, counted from the rows handed to the engine:
+  "runs of {experiment} that were not asked for: {count}; the belief uses {used} of them".
+  `state.not_asked_warning(state, experiment, used)` makes it, and `next` has it too. (`214f158`, `10458a4`)
+- `run_of_no_experiment` is gone. The count is `numbers["runs"]` of the report on everything, and its text prints
+  it. (`41a66fa`)
+- `warnings.about(report, experiment)` is the public rule of which store warnings belong to an experiment.
+  (`41a66fa`)
+- The hint of `torn_line` says on which machine `record repair` cuts it. (`41a66fa`)
+
+### What is printed
+
+- The text of `next` and of `describe` has a line `fit` with the engine and the kind of the fit. (`214f158`)
+- The text of `describe` gives the count of runs of each candidate that is not listed, when the describer gives the
+  count. (`214f158`, `ff54187`)
+- Under the base, `sure` says that it is the base. An engine with no check of the fit is said once, and not under
+  every candidate. (`41a66fa`)
+- `goals.describe_goal(experiment, written=None)` prints every digit of a number, names a score for which lower is
+  better as the quality in it, and takes a number as written. (`41a66fa`)
+
+### Input and lines
+
+- `experiment.input_problems` names the member for a score's name that is a list or an object, for task ids that
+  are not text, and for text with half a character in it. It raised before. `usd_per_point` times the range of the
+  score has the same largest value as every amount. (`f0168d6`)
+- `values.loads` is the one reader of JSON text. A value nested deeper than 100 is refused, the same on every
+  version of Python. `lines.check_line` holds the same rule for a line that is given as an object. (`f0168d6`)
+
+### The shared helpers of the commands (`cmd/common.py`)
+
+- `read_json` refuses a member given twice. `read_lines` cuts a file as the log cuts its own, and changes no
+  byte. `append` ends with words when the log cannot be written. (`f0168d6`)
+- An `OSError` that reaches the entry point is said in words, with the file. (`d680341`)
+- `printable(line)`: a line whose kind or id has half a character in it is refused as its text, by itself, in
+  every command that appends. (`6a937ab`)
+
+### The application (`app.py`)
+
+- A station that is merged is the default of `build`. All seven are real now: `designer`, `policy`, `describer`,
+  `scorer`, `log`, `store`, `engine`. A test that needs a fake names it: `build({"engine": "fake"})`.
+- `tests/contracts/` runs under a fixture where nothing is real, since those tests hold the fakes to the last bit
+  of a number. (`ff54187`)
+- `[log] writer` in the root config is read by the application and handed to the log's factory as `writer`. A log
+  reads no config itself. (`254da6a`, `6a937ab`)
