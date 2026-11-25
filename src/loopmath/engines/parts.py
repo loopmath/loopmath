@@ -6,7 +6,10 @@ has a term of its own besides, as each setting had: on a grid of models and effo
 has the prior of the frontier before the rewrite, to the bit (D19, `tests/engines/test_engines_pin.py`).
 
 Which keys there are and what the columns are comes from the design. A column that marks the keys with one model, or
-with one effort the prior knows, is what the tuned terms are for. It has no term of its own.
+with one effort the prior knows, is what the tuned terms are for, and has no term of its own. The design does not say
+which part a column is for, so what a column marks is read off the parts: it is dropped when a model or a known effort
+marks it and no other part does. A column that another part marks as well is kept, since two effects that always come
+together are two. Only the words in `LEVELS` are efforts the prior knows. Any other is an ordinary part.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import numpy as np
 
 from .. import frontier
 from ..contracts.canon import canonical
+from ..contracts.values import same_json
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design
 from ..frontier.cost import FrontierCost, anchors
@@ -81,19 +85,45 @@ def read(design: Design, experiment: Experiment, keys: Sequence[str]) -> Terms:
     usual = LEVELS[""] if tuned else N_EFFORT - 1
     effort = np.array([usual if w is None else LEVELS[w] for w in words], int)
 
-    known = [[MODEL in p and m == v for p, m in zip(parts.values(), models)] for v in sorted(taken)]
-    known += [[w == v for w in words] for v in sorted({w for w in words if w is not None})]
     rows = np.array([tuple(design.rows.get(k) or (0.0,) * len(design.columns)) for k in keys], float)
     rows = rows.reshape(len(keys), len(design.columns))
-    own_term = [bool(x.any()) and not any(np.array_equal(x, np.array(marks, float)) for marks in known) for x in rows.T]
-    return Terms(models, [MODEL in p for p in parts.values()], effort, rows[:, np.array(own_term, bool)],
+    marks = _marks(list(parts.values()))
+    own, taken_up = np.zeros(len(design.columns), bool), []
+    for j, x in enumerate(rows.T):
+        marked_by = [_is_tuned(part, value) for (part, value), mark in marks if np.array_equal(x, mark)]
+        only_tuned = bool(marked_by) and all(marked_by)
+        again = any(np.array_equal(x, y) for y in taken_up)  # a column that is another one over again has its term
+        own[j] = x.any() and not only_tuned and not again
+        if own[j]:
+            taken_up.append(x)
+    return Terms(models, [MODEL in p for p in parts.values()], effort, rows[:, own],
                  [] if design.columns else _unused([p for p, is_one in zip(parts.values(), described) if is_one]))
+
+
+def _marks(held: Sequence[Mapping[str, Any]]) -> list[tuple[tuple[str, Any], np.ndarray]]:
+    """Each part with each of its values, and which keys have it."""
+    out: list[tuple[tuple[str, Any], np.ndarray]] = []
+    for part in dict.fromkeys(name for p in held for name in p):
+        values: list[Any] = []
+        for p in held:
+            if part in p and not any(same_json(p[part], v) for v in values):
+                values.append(p[part])
+        out += [((part, v), np.array([float(part in p and same_json(p[part], v)) for p in held])) for v in values]
+    return out
+
+
+def _is_tuned(part: str, value: Any) -> bool:
+    """Whether the prior has a term of its own for a part's value."""
+    return part == MODEL or (part == EFFORT and _known(value))
+
+
+def _known(value: Any) -> bool:
+    return isinstance(value, str) and value in LEVELS
 
 
 def _word(parts: Mapping[str, Any]) -> str | None:
     """The effort that parts name, when the prior knows it."""
-    word = parts.get(EFFORT)
-    return word if isinstance(word, str) and word in LEVELS else None
+    return parts.get(EFFORT) if _known(parts.get(EFFORT)) else None
 
 
 def _unused(held: Sequence[Mapping[str, Any]]) -> list[str]:
