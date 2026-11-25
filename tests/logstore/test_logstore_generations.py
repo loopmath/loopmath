@@ -13,6 +13,7 @@ from logstore_helpers import TABLE, filled, files_of, generation, held, log_of, 
 from loopmath.contracts import builders, fakes
 from loopmath.contracts import prices as price_tables
 from loopmath.contracts.testing import a_row, a_score, a_truth, dearer
+from loopmath.contracts.values import is_name
 from loopmath.logstore import LogStore
 from loopmath.logstore import generation as generations
 from loopmath.store import lock
@@ -264,14 +265,14 @@ IDS = ["a:b", "A", "a", "B-1", "b-1", "B-1 ", "_x", ".x", "-x", "r" * 300, "é",
 
 def test_any_id_of_a_run_is_found_warm_and_cold(tmp_path):
     log = fakes.FakeLog()
-    scores = [a_score(f"s {i}", i) for i in IDS if len(i) < 100]  # a score line names no longer id than 200
+    scores = [a_score(f"s {i}", i) for i in IDS if is_name(i) and len(i) < 150]  # not every id of a run is a name
     report = log.append([*map(a_row, IDS), *scores])
     assert report.ok, report.to_dict()
     for store in (filled(tmp_path, log, LogStore), filled(tmp_path, log, LogStore)):
         for ident in IDS:
             doc = store.run(ident)
             assert doc["run"]["ext"]["dev.loopmath.log"]["run"] == ident
-            assert len(doc["run"]["signals"]) == (len(ident) < 100)
+            assert [s["value"] for s in doc["run"]["signals"]] == [0.5 for s in scores if s["run"] == ident]
     assert store.folds == 0 and len(run_files(tmp_path)) == len(IDS)
     assert all(p.resolve().parent.name == "runs" for p in (generation(tmp_path) / "runs").iterdir())
 
