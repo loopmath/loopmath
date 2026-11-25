@@ -22,6 +22,8 @@ from loopmath.contracts.testing import a_row, a_score, an_input
 from loopmath.log import FolderLog, folder as module
 
 SPAWN = multiprocessing.get_context("spawn")
+PAID = a_row("paid", cost={"usd": 7.0}, ended_at="2026-01-01T00:00:00Z")
+EARLIER = a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")  # of two with one id the earlier holds
 
 
 def put(path, *given):
@@ -241,6 +243,12 @@ def test_a_line_in_the_file_of_another_writer_is_synced_before_it_is_acknowledge
         held = at(*paths)
         return lambda found: (found.st_dev, found.st_ino) in held
 
+    def read_and_gone(path):  # by the time it is synced
+        data = read_bytes(path)
+        if path.name == "one.jsonl":
+            path.rename(tmp_path / "gone")
+        return data
+
     with monkeypatch.context() as broken:
         put(here / "one.jsonl", a_row("r-0"), a_row())  # what an append leaves whose sync and whose cut both failed
         syncs(broken, of(here / "one.jsonl"))
@@ -249,8 +257,7 @@ def test_a_line_in_the_file_of_another_writer_is_synced_before_it_is_acknowledge
                 two.append(given)
         assert not (here / "two.jsonl").exists()
         assert two.append([a_row("r-3"), a_row("r-4")]).count("unchanged") == 2  # these are in other files
-        broken.setattr(module.Path, "read_bytes", lambda of: of.rename(tmp_path / "gone") and read_bytes(tmp_path / "gone")
-                       if of.name == "one.jsonl" else read_bytes(of))  # it is read, and gone by the time it is synced
+        broken.setattr(module.Path, "read_bytes", read_and_gone)
         with pytest.raises(FileNotFoundError, match="one.jsonl"):
             two.append([a_row()])
         (tmp_path / "gone").rename(here / "one.jsonl")
@@ -314,9 +321,10 @@ def test_a_folder_above_that_only_others_write_in_need_not_be_opened(tmp_path):
     try:
         assert log.append([a_row()]).ok and log.attached(log.attach(b"1")) == b"1"
         above.chmod(0o300)  # in this one it may have made one
-        for what in (lambda: FolderLog([above / "me" / "log"]).attach(b"2"), lambda: FolderLog([above / "new"]).append([a_row()])):
-            with pytest.raises(PermissionError, match="home"):
-                what()
+        with pytest.raises(PermissionError, match="home"):
+            log.attach(b"2")
+        with pytest.raises(PermissionError, match="home"):
+            FolderLog([above / "new"]).append([a_row()])
     finally:
         above.chmod(0o755)
 
@@ -415,12 +423,11 @@ def test_only_files_of_lines_are_read(tmp_path):
 
 
 def test_a_file_whose_name_begins_with_a_dot_is_one_of_the_log(tmp_path):
-    paid = a_row("paid", cost={"usd": 7.0})
-    put(tmp_path / "a" / ".runner.jsonl", paid)
+    put(tmp_path / "a" / ".runner.jsonl", PAID)
     put(tmp_path / "b" / ".jsonl", a_row("r-2"))
     log = FolderLog([tmp_path / "a", tmp_path / "b"])
-    assert log.append([a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")]).count("refused") == 1
-    assert [x for x in log.read() if x["id"] == "paid"] == [paid] and ids(log) == {"paid", "r-2"}
+    assert log.append([EARLIER]).count("refused") == 1
+    assert [x for x in log.read() if x["id"] == "paid"] == [PAID] and ids(log) == {"paid", "r-2"}
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
@@ -473,15 +480,14 @@ def take_the_file_away(place):  # what a link in the folder points at
                                          ("b", take_the_file_away)])
 def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, place, hide):
     """The id that is sent may be in it, with another cost."""
-    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
-    put(tmp_path / place / "theirs.jsonl", paid)
+    put(tmp_path / place / "theirs.jsonl", PAID)
     log = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine")
     (tmp_path / "b").mkdir(exist_ok=True)
     assert log.append([a_row()]).ok
     stamp = log.stamp()
     path, show = hide(tmp_path / place)
     try:
-        for given in ([other], [a_row("r-2")]):
+        for given in ([EARLIER], [a_row("r-2")]):
             for expect in (None, log.stamp(), stamp):
                 with pytest.raises(OSError) as said:
                     log.append(given, expect)
@@ -489,17 +495,16 @@ def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, pla
         assert ids(log) == {"r-1"} and "log_unreadable" in codes(log)  # what can be read is read
     finally:
         show()
-    assert log.stamp() == stamp and [x for x in log.read() if x["id"] == "paid"] == [paid]
-    assert [i.status for i in log.append([other, a_row("r-2")]).items] == ["refused", "written"]
+    assert log.stamp() == stamp and [x for x in log.read() if x["id"] == "paid"] == [PAID]
+    assert [i.status for i in log.append([EARLIER, a_row("r-2")]).items] == ["refused", "written"]
 
 
 @pytest.mark.parametrize("when", ["listed", "opened"])
 @pytest.mark.parametrize("what", ["a/theirs.jsonl", "b/theirs.jsonl", "b"])
 def test_nothing_is_written_when_a_part_of_the_log_goes_away_while_it_is_read(tmp_path, monkeypatch, what, when):
     """A folder is moved, or a disk is taken out, after its files were listed, or just before one of them is opened."""
-    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
     path = tmp_path / what[0] / "theirs.jsonl"
-    put(path, paid)
+    put(path, PAID)
     (tmp_path / "b").mkdir(exist_ok=True)
     log, away = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine"), tmp_path / "away"
     log.append([a_row()])
@@ -525,22 +530,21 @@ def test_nothing_is_written_when_a_part_of_the_log_goes_away_while_it_is_read(tm
             finally:
                 away.rename(tmp_path / what)  # it did go away, and is back
 
-    for given, expect in (([other], None), ([other], before), ([a_row("r-2")], None)):
+    for given, expect in (([EARLIER], None), ([EARLIER], before), ([a_row("r-2")], None)):
         with pytest.raises(OSError) as said:
             gone(lambda: log.append(given, expect))
         assert str(path) in str(said.value)
     assert (tmp_path / "a" / "mine.jsonl").read_bytes() == lines.to_bytes(a_row())
     found = gone(log.snapshot)  # a read says it
     assert [w["code"] for w in found.problems] == ["log_unreadable"] and [x["id"] for x in found.lines] == ["r-1"]
-    assert [i.status for i in log.append([other, a_row("r-2")]).items] == ["refused", "written"]
-    assert [x for x in log.read() if x["id"] == "paid"] == [paid] and not log.diagnostics()
+    assert [i.status for i in log.append([EARLIER, a_row("r-2")]).items] == ["refused", "written"]
+    assert [x for x in log.read() if x["id"] == "paid"] == [PAID] and not log.diagnostics()
 
 
 def test_nothing_is_written_when_the_first_folder_is_away_while_it_is_listed(tmp_path, monkeypatch):
     """Before its first line it need not be there. An append has made it, and its lock."""
     folder, listdir = tmp_path / "a", os.listdir
-    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
-    put(folder / "theirs.jsonl", paid)
+    put(folder / "theirs.jsonl", PAID)
     log = FolderLog([folder], writer="mine")
 
     def away(of):
@@ -554,8 +558,8 @@ def test_nothing_is_written_when_the_first_folder_is_away_while_it_is_listed(tmp
     with monkeypatch.context() as patch:
         patch.setattr(module.os, "listdir", away)
         with pytest.raises(OSError) as said:
-            log.append([other])
-    assert str(folder) in str(said.value) and log.read() == [paid]
+            log.append([EARLIER])
+    assert str(folder) in str(said.value) and log.read() == [PAID]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
