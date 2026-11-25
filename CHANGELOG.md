@@ -24,6 +24,12 @@ Known limits:
 - **`rows next` reads a file that exists.** Start a comparison from an empty file.
 - **A score name with a colon cannot be named in a rule.** `score:<name>` ends the name at the next colon.
 
+### Prices
+
+What changes for you:
+
+- **GPT-6.2 Astra and GPT-6.2 Sol have prices.** Runs of these two models had no dollar figure. Rates were read on the provider pages on 2026-11-24.
+
 ## 0.4.6 (2026-11-19)
 
 ### `loopmath frontier` (experimental)
