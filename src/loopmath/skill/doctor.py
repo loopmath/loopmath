@@ -36,6 +36,7 @@ from . import install as _install
 
 SCAN_DAYS = 30
 VERSION_TIMEOUT_S = 10
+INSTALL = "loopmath skill install"  # the command that installs the skill, as a check says it
 
 
 def _check(name: str, status: str, summary: str, **detail) -> dict:
@@ -188,8 +189,8 @@ def check_prices(models: Counter, parse: dict) -> dict:
                   f"(table as of {table.as_of})", **detail)
 
 
-def _install_cmd(place: dict) -> str:
-    return f"loopmath skill install --target {place['target']} --scope {place['scope']}"
+def _install_cmd(place: dict, command: str = INSTALL) -> str:
+    return f"{command} --target {place['target']} --scope {place['scope']}"
 
 
 def _folders(paths: list[str]) -> str:
@@ -203,28 +204,28 @@ def _folders(paths: list[str]) -> str:
     return ", ".join(names)
 
 
-def check_skill(cwd: Path | None, env: Mapping[str, str] | None) -> dict:
+def check_skill(cwd: Path | None, env: Mapping[str, str] | None, command: str = INSTALL) -> dict:
     """`ok` when the skill is installed and current for some target, with nothing old, partial or
     retired left anywhere; else a warning with the exact install command. Retired files loopmath still
     owns go with that command; the others were kept, and the warning says why."""
     places = _install.status(cwd=cwd, env=env)
     seen = [p for p in places if p["any"]]
     if not seen:
-        return _check("skill", "warn", "not installed: run `loopmath skill install`", places=places)
+        return _check("skill", "warn", f"not installed: run `{command}`", places=places)
     problems = []
     for p in seen:
         where = f"{p['target']} {p['scope']}"
         retired = p["retired"]
         if p["old"]:
-            problems.append(f"{where} still has the 0.1 single skill: run `{_install_cmd(p)}`")
+            problems.append(f"{where} still has the 0.1 single skill: run `{_install_cmd(p, command)}`")
         elif p["missing"]:
-            problems.append(f"{where} lacks the loopmath skill: run `{_install_cmd(p)}`")
+            problems.append(f"{where} lacks the loopmath skill: run `{_install_cmd(p, command)}`")
         elif not p["current"]:
             problems.append(f"{where} has a loopmath skill that differs from the one loopmath {__version__} writes: "
-                            f"run `{_install_cmd(p)}`")
+                            f"run `{_install_cmd(p, command)}`")
         if retired["owned"]:
             problems.append(f"{where} still has the job skills 0.3.3 and older installed "
-                            f"({_folders(retired['owned'])}): run `{_install_cmd(p)}` to remove them")
+                            f"({_folders(retired['owned'])}): run `{_install_cmd(p, command)}` to remove them")
         if retired["changed"]:
             problems.append(f"{where} kept {', '.join(retired['changed'])}: changed since loopmath wrote "
                             f"{'them' if len(retired['changed']) > 1 else 'it'}; move "
@@ -242,9 +243,11 @@ def check_skill(cwd: Path | None, env: Mapping[str, str] | None) -> dict:
 
 def run_checks(home: Path, *, env: Mapping[str, str] | None = None, cwd: Path | None = None,
                now: float | None = None, run: Callable = subprocess.run,
-               progress: Callable[[str], None] | None = None) -> dict:
+               progress: Callable[[str], None] | None = None,
+               held: Callable[[], list[dict]] | None = None, install: str = INSTALL) -> dict:
     """Every check in order. `progress` hears one line before the recent logs are read,
-    which is the slow part on a large history."""
+    which is the slow part on a large history. `held` gives the checks of what the root folder holds, in
+    place of the fit's. `install` is the command that installs the skill."""
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     roots = log_roots(env)
@@ -258,9 +261,9 @@ def run_checks(home: Path, *, env: Mapping[str, str] | None = None, cwd: Path | 
         check_logs(roots, files, recent),
         check_agents(run),
         check_store(home),
-        check_fit(home, now),
+        *(held() if held is not None else [check_fit(home, now)]),
         check_prices(models, parse),
-        check_skill(cwd, env),
+        check_skill(cwd, env, install),
     ]
     from ..onboard.history import cache_size
 
