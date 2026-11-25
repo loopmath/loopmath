@@ -180,6 +180,7 @@ def test_a_candidate_that_joined_a_hint_and_parts_of_every_kind(shell):
     assert shell.app.log.append([line]).ok
     text = shell("experiment", "show", "exp-1").splitlines()
     assert "candidate   old (base): a run may cost 0.25 USD" in text and "candidate   late (joined later)" in text
+    assert "planned     60 runs, 20 for each of 3 candidates" in text
     assert f'candidate   new: deep={{"x": 1.5}}, long={"y" * 57}..., on=true, prompt="one\\ntwo", tools=["a", "b"]' in text
     assert shell.json("experiment", "show", "exp-1")["candidates"][1]["parts"] == parts
 

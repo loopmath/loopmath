@@ -182,10 +182,15 @@ def test_each_refusal_names_the_member_and_nothing_is_written(shell, case):
     before = shell.in_the_log
     said = shell.define(made(), code=1)
     assert said["schema"] == "loopmath.error/1" and message in said["error"]
-    assert "$[" not in said["error"] and "['flow']" not in said["error"], "in the words of the input"
+    assert "$[" not in said["error"] and "flow" not in said["error"], "in the words of the input"
     shell("experiment", "define", "--file", shell.file(made()), code=1)
     assert shell.err.startswith("error: ")
     assert shell.in_the_log == before == ({}, {})
+
+
+def test_text_that_cannot_be_printed_is_never_quoted(shell):
+    said = shell.define(json.dumps(given(tasks={"ids": [{"\ud800": 1}]})), code=1)["error"]
+    assert said == "tasks.ids.0.'\\ud800': text with half a character in it (a lone surrogate)"
 
 
 def test_no_file_and_no_flag(shell):
@@ -206,6 +211,7 @@ def test_a_small_margin_is_judged_in_the_units_of_the_score(shell, units, least)
 
 
 PLACES = {
+    "$['flow']['objective']['margin']": "goal.margin",
     "$['flow']['objective']['cost_cap_usd']": "goal.cost_cap_usd",
     "$['flow']['objective']['score']": "goal.score",
     "$['flow']['objective']": "goal",
