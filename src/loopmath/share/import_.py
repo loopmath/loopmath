@@ -321,7 +321,22 @@ def check_share(obj: Any) -> list[str]:
         ids = [d["run"]["id"] for d in obj["runs"]]
         if len(ids) != len(set(ids)):
             errs.append("share.runs: the same run id appears twice")
+        _check_times(obj, errs)
     return errs[:MAX_PROBLEMS]
+
+
+def _check_times(obj: dict, errs: list) -> None:
+    """The times that order the runs, read by what orders them: the form of a time does not make it one."""
+    times = [("share.created_at", obj["created_at"])]
+    for i, doc in enumerate(obj["runs"]):
+        when = doc["run"]["ext"][EXT_KEY].get("shared_at")
+        if when is not None:
+            times.append((f"share.runs[{i}].run.ext.{EXT_KEY}.shared_at", when))
+    for where, text in times:
+        try:
+            _time(text)
+        except ValueError:
+            _fail(errs, where, "not a time")
 
 
 def ocp_problems(obj: dict) -> list[str]:

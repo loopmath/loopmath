@@ -103,9 +103,107 @@ def test_our_own_runs_are_not_imported(shell):
     assert active(shell) == []
 
 
+def test_our_own_runs_are_not_imported_when_the_organization_is_set_later(shell):
+    """The ids of runs are hashed with a salt that stays, so a file is known as ours whatever its organization is."""
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    first = shell.folder / "first.json"
+    shell.json("prior", "export", "--out", first)
+    (shell.app.home / "config.toml").write_text('org = "one"\n')
+    assert "in the log already" in shell.json("prior", "import", first, code=1)["error"] and active(shell) == []
+    second = shell.folder / "second.json"
+    shell.json("prior", "export", "--out", second)
+    (shell.app.home / "config.toml").write_text('org = "two"\n')
+    assert "in the log already" in shell.json("prior", "import", second, code=1)["error"]
+    assert shell.lines == [] and shell.app.prior_source.documents() == []
+
+
+def test_part_of_our_own_runs_is_ours(shell):
+    """A file that mixes our runs with others' would count ours twice."""
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    path = shell.folder / "mine.json"
+    shell.json("prior", "export", "--out", path)
+    held = json.loads(path.read_text())
+    held["org_hash"], held["runs"] = "0" * 16, held["runs"][:1]
+    assert "in the log already" in shell.json("prior", "import", written(shell, held), code=1)["error"]
+
+
+def test_the_runs_of_another_are_not_ours(shell, docs):
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    shell.json("prior", "export", "--out", shell.folder / "mine.json")
+    assert imported(shell, a_share(docs, b"b" * 32))["written"]  # the same run ids, another salt
+    assert len(active(shell)) == 1
+
+
 def test_before_the_first_export_there_is_no_own_organization(shell, docs):
     imported(shell, a_share(docs))
     assert not export.salt_path(shell.app.home).exists()
+
+
+def inconsistent(held):
+    """A share whose first run has a configuration id that is not the hash of its contents."""
+    held = copy.deepcopy(held)
+    held["runs"][0]["run"]["configuration"]["id"] = "cfg_" + "0" * 12
+    assert import_.check_share(held) == [] and import_.ocp_problems(held)
+    return held
+
+
+def test_a_share_with_an_inconsistent_run_is_refused(shell, docs):
+    said = shell.json("prior", "import", written(shell, inconsistent(a_share(docs))), code=1)["error"]
+    assert "OCP rule E190" in said and shell.lines == []
+
+
+def test_a_share_with_an_inconsistent_run_that_is_attached_is_not_read(make_shell, docs):
+    """What the command refuses, a line from elsewhere must not bring in."""
+    shell = make_shell(log="real", store="real")
+    sha = shell.app.log.attach(json.dumps(inconsistent(a_share(docs))).encode())
+    line = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "prior_import", "experiment": None,
+            "id": "p-1", "document": {"sha256": sha}, "at": "2026-11-02T00:00:00+00:00"}
+    assert shell.app.log.append([line]).ok
+    (one,) = active(shell)
+    assert "OCP rule E190" in one.problem and one.runs == 0 and shell.app.prior_source.documents() == []
+    held = shell.json("prior", "show")["shared"]
+    assert "OCP rule E190" in held[0]["problem"]
+
+
+@pytest.mark.parametrize("member", ["created_at", "shared_at"])
+@pytest.mark.parametrize("when", ["2026-02-30T12:00:00+00:00", "2026-13-01T12:00:00+00:00", "2026-11-05T25:00:00Z",
+                                  "2026-11-05T12:60:00+00:00", "2026-11-05T12:00:00+99:00", "0000-11-05T12:00:00Z"])
+def test_a_date_that_is_none_is_refused(shell, docs, member, when):
+    """The form of a time is not a time. What orders the runs must be able to read it."""
+    held = a_share(docs)
+    if member == "created_at":
+        held["created_at"] = when
+    else:
+        held["runs"][0]["run"]["ext"][import_.EXT_KEY]["shared_at"] = when
+    assert import_.check_share(held) and "is no shared prior" in shell.json(
+        "prior", "import", written(shell, held), code=1)["error"]
+    assert shell.lines == []
+
+
+@pytest.mark.parametrize("member", ["created_at", "shared_at"])
+def test_a_date_that_is_none_in_an_attached_share_is_not_read(make_shell, docs, member):
+    shell = make_shell(log="real", store="real")
+    held = a_share(docs[:1])
+    if member == "created_at":
+        held["created_at"] = "2026-02-30T12:00:00+00:00"
+    else:
+        held["runs"][0]["run"]["ext"][import_.EXT_KEY]["shared_at"] = "2026-02-30T12:00:00+00:00"
+    sha = shell.app.log.attach(json.dumps(held).encode())
+    line = {"schema": "loopmath.log/0.1", "kind": "experiment", "event": "prior_import", "experiment": None,
+            "id": "p-1", "document": {"sha256": sha}, "at": "2026-11-02T00:00:00+00:00"}
+    assert shell.app.log.append([line]).ok
+    (one,) = active(shell)
+    assert one.problem and one.runs == 0 and shell.app.prior_source.documents() == []
+
+
+@pytest.mark.parametrize("when", ["2026-11-05T12:00:00Z", "2026-11-05T12:00:00.5+05:30", "0001-01-01T00:00:00+23:59",
+                                  "9999-12-31T23:59:59-23:59"])
+def test_a_date_that_is_one_is_taken(shell, docs, when):
+    first = a_share(docs)
+    held = copy.deepcopy(first)
+    held["created_at"] = when
+    assert imported(shell, held, "a.json")["written"] and imported(shell, first, "b.json")["written"]
+    assert len(shell.app.prior_source.documents()) == len(docs)
 
 
 # Remove.
@@ -231,6 +329,34 @@ def test_a_mistyped_folder_gets_no_salt(shell, tmp_path):
     shell.app.home = home
     assert "there is no root folder" in shell.json("prior", "export", "--preview", code=2)["error"]
     assert not home.exists()
+
+
+def verified_pass(docs):
+    """A run whose outcome is a verified pass."""
+    doc = copy.deepcopy(docs[0])
+    run = doc["run"]
+    run["acceptance_rule"] = {"definition": "the tests pass", "name": "tests", "requires": ["tests"]}
+    run["signals"] = [{"id": "s_1", "kind": "verdict", "name": "tests", "value": "pass", "tier": "verified",
+                       "observed_at": "2026-11-01T00:03:00+00:00", "source": {"kind": "ci", "ref": "j1"}}]
+    return doc
+
+
+@pytest.mark.parametrize("config, q", [(None, 0.98), ("[outcome.q]\nverified = 0.9\n", 0.9)])
+def test_export_carries_the_configured_confidence(shell, docs, monkeypatch, config, q):
+    """The confidence of a verified outcome is what the config says, as for every reader of a run."""
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    if config is not None:
+        (shell.app.home / "config.toml").write_text(config)
+    monkeypatch.setattr(shell.app.store, "runs", lambda experiment=None: [verified_pass(docs)])
+    out = json.loads(shell("prior", "export", "--preview"))
+    (one,) = out["runs"]
+    assert one["run"]["ext"][import_.EXT_KEY]["outcome"] == {"z": 1.0, "q": q, "tier": "verified"}
+
+
+def test_export_says_when_the_config_cannot_be_read(shell):
+    testing.play(shell.app, testing.a_truth(), builders.Plan())
+    (shell.app.home / "config.toml").write_text("outcome = [\n")
+    shell("prior", "export", "--preview", code=1)
 
 
 def test_the_two_ways_out_exclude_each_other(shell, tmp_path):

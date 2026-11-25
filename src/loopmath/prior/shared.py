@@ -4,6 +4,7 @@ into such a file. What a file may hold, and what of a run may leave, is today's 
 from __future__ import annotations
 
 import datetime as dt
+import functools
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -30,9 +31,8 @@ class Later(ValueError):
 def read(data: bytes) -> dict[str, Any]:
     """The share a file holds, checked. Raises BadShare."""
     held = share_of(data)
-    problems = [held] if isinstance(held, str) else share.ocp_problems(held)
-    if problems:
-        raise BadShare(problems)
+    if isinstance(held, str):
+        raise BadShare([held])
     return held
 
 
@@ -74,20 +74,31 @@ def remove_line(target: Line, at: str) -> Line:
     return line
 
 
-def own(home: Path | None) -> str | None:
-    """The hash of our own organization in the files we write, or None before the first one. Nothing is made."""
+def ours(held: dict[str, Any], documents: Iterable[dict[str, Any]], home: Path | None) -> bool:
+    """Whether a share holds runs of this root folder: it is of our organization, or one of its runs is one of these by
+    the id our salt gives it. The salt stays when the organization is set or renamed. Nothing is made, and before the
+    first export there is no salt and nothing is ours."""
     if home is None or not export.salt_path(home).is_file():
-        return None
+        return False
     try:
-        return export.org_hash(export.load_salt(home), export.store_org(home))
+        salt, org = export.load_salt(home), export.store_org(home)
     except (OSError, ValueError):
-        return None
+        return False
+    if held["org_hash"] == export.org_hash(salt, org):
+        return True
+    known = {export.hashed(salt, "run", doc["run"]["id"]) for doc in documents}
+    return any(doc["run"]["id"] in known for doc in held["runs"])
 
 
 def share_out(documents: Iterable[dict[str, Any]], home: Path, since: dt.datetime | None,
               now: dt.datetime) -> tuple[dict[str, Any], dict[str, int]]:
-    """Our own runs as a share, and the runs left out, counted by why."""
-    from ..belief import rules
+    """Our own runs as a share, and the runs left out, counted by why. An outcome is read with the configured
+    confidence of its tier, as everywhere."""
+    from ..belief import outcome, rules
+    from ..store.config import Config
 
-    return export.build_share(documents, salt=export.load_salt(home), org=export.store_org(home),
-                              evidence_fn=rules.evidence, since=since, now=now)
+    config = Config.load(home / "config.toml")
+    q_by_tier = {tier: config.q_for_tier(tier) for tier in outcome.TIER_Q}
+    evidence = functools.partial(rules.evidence, q_by_tier=q_by_tier)
+    return export.build_share(documents, salt=export.load_salt(home), org=export.store_org(home), evidence_fn=evidence,
+                              since=since, now=now)

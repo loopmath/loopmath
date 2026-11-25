@@ -24,10 +24,10 @@ def run(args: Any, app: Any) -> int:
         held = shared.read(data)
     except shared.BadShare as exc:
         raise Stop(f"{args.file} is no shared prior: {exc}", hint="nothing was imported") from None
-    if held["org_hash"] == shared.own(app.home):
+    pipeline.refresh(app)  # a log that cannot be read is told before a file is attached
+    if shared.ours(held, app.store.runs(None), app.home):
         raise Stop(f"{args.file} holds the runs of this root folder, which are in the log already",
                    hint="nothing was imported, so no run counts twice")
-    pipeline.refresh(app)  # a log that cannot be read is told before a file is attached
     sha, at, made = app.log.attach(data), now(), {}
 
     def make() -> list[dict[str, Any]]:
