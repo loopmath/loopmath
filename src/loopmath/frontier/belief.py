@@ -15,8 +15,10 @@ task difficulties) with an inert cost head, so that it stands alone. Read as:
 Scores. A run's outcome is a pass or fail, or a score from 0 to 1. Around its mean p a score has the variance p(1-p) of
 a pass or fail run times a dispersion of 4 (spread + sd^2), where sd is its own and `run_spreads` learns the spread of a
 run of each setting from the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail
-run counts as one, and everything above then holds to the bit. (The lookaheads still take the next run for a pass or
-fail one.)
+run counts as one, and everything above then holds to the bit. The lookaheads take the next run of setting s for one
+that counts as `worth[s]`, and as one where no `worth` is set: Var(e) is larger by E[p(1-p)] (1 / worth - 1).
+
+Stated priors on quality (`stated`) are in the success posterior: see `TaskPosterior`.
 
 Cost model (`frontier-separate`): `FrontierCost` from `commands.frontier_cost`, fed and refitted apart from the
 success model. c() is the posterior expected mean cost per run; c_interval is exact for the lognormal mean.
@@ -82,10 +84,12 @@ class InertCost:
 class AdaptiveBelief:
     """The success posterior `post`, the cost head `cost` and the misfit `monitor`, fed run by run."""
 
-    def __init__(self, prior, weights, cost, models, *, tau: float = 1.5, refit_every: int = REFIT_EVERY):
+    worth = None  # (S,): as how many pass or fail runs the lookaheads count the next run of each setting
+
+    def __init__(self, prior, weights, cost, models, *, tau: float = 1.5, refit_every: int = REFIT_EVERY, stated=()):
         W = np.asarray(weights, float)
         S, T = W.shape
-        self.post = TaskPosterior(prior, W, tau=tau, cost=InertCost(S))
+        self.post = TaskPosterior(prior, W, tau=tau, cost=InertCost(S), stated=stated)
         self.cost = cost
         self.monitor = Monitor(list(models), T)
         self.refit_every = int(refit_every)
@@ -225,6 +229,15 @@ class AdaptiveBelief:
     def q_sd(self):
         return np.sqrt(np.maximum(np.diag(self._lin()[1]), 0.0))
 
+    def _information(self, s, t, count=1):
+        """What the planned runs of the pairs (s, t) say about their d, as a precision. `s` may be one setting."""
+        pbar, beta, vd = self._mom()
+        slope = beta[s, t] * self.post.a[t]                    # d E[y] / d d, the expected slope
+        resid = pbar[s, t] * (1 - pbar[s, t]) - slope ** 2 * vd[s, t]
+        if self.worth is not None:
+            resid = resid + beta[s, t] * (1 / self.worth[s] - 1)
+        return count * slope ** 2 / np.maximum(resid, 1e-300)
+
     def lookahead(self, s, tasks):
         """(shift (S,), var_after (S,)) for one run of setting s on each of `tasks` (repeats allowed)."""
         post = self.post
@@ -233,10 +246,7 @@ class AdaptiveBelief:
         G, Sig = self._lin()
         var = np.diag(Sig).copy()
         tt, cnt = np.unique(np.asarray(tasks, dtype=int), return_counts=True)
-        pbar, beta, vd = self._mom()
-        slope = beta[s, tt] * post.a[tt]                       # d E[y] / d d, the expected slope
-        resid = np.maximum(pbar[s, tt] * (1 - pbar[s, tt]) - slope ** 2 * vd[s, tt], 1e-300)
-        w = cnt * slope ** 2 / resid                           # information of the planned runs on d_t
+        w = self._information(s, tt, cnt)                      # information of the planned runs on d_t
         keep = w > 1e-14
         if not keep.any():
             return np.zeros(S), var
@@ -260,10 +270,7 @@ class AdaptiveBelief:
         var = np.diag(Sig)
         if not len(tasks):
             return np.zeros((0, S)), np.zeros((0, S))
-        pbar, beta, vd = self._mom()
-        slope = beta[s, tasks] * post.a[tasks]
-        resid = np.maximum(pbar[s, tasks] * (1 - pbar[s, tasks]) - slope ** 2 * vd[s, tasks], 1e-300)
-        w = slope ** 2 / resid
+        w = self._information(s, tasks)
         keep = w > 1e-14
         Cz = post.Cz
         X = G[:, [s]] - G[:, S + tasks]                        # (S, n)
@@ -274,6 +281,23 @@ class AdaptiveBelief:
         ok = keep & (dss > 0)
         shift = np.where(ok, X * Y[s] / np.sqrt(np.where(ok, dss, 1.0)), 0.0)
         return shift.T.copy(), np.maximum(var[:, None] - X * Y, 0.0).T.copy()
+
+    def lookahead_block(self, pairs):
+        """Sigma (S, S) after one run on every pair (s, t), all together (repeats allowed)."""
+        post = self.post
+        S = post.S_
+        G, Sig = self._lin()
+        at, count = np.unique(np.asarray(pairs, dtype=int).reshape(-1, 2), axis=0, return_counts=True)
+        w = self._information(at[:, 0], at[:, 1], count)
+        keep = w > 1e-14
+        if not keep.any():
+            return Sig.copy()
+        s, t, w = at[keep, 0], S + at[keep, 1], w[keep]
+        Cz = post.Cz
+        X = G[:, s] - G[:, t]                                  # J Cz U, U the columns e_s - e_(S+t)
+        UCU = Cz[np.ix_(s, s)] - Cz[np.ix_(s, t)] - Cz[np.ix_(t, s)] + Cz[np.ix_(t, t)]
+        out = Sig - X @ np.linalg.solve(UCU + np.diag(1.0 / w), X.T)
+        return (out + out.T) / 2
 
     def misfit(self):
         return self.monitor.misfit()

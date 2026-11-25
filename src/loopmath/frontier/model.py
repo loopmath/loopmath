@@ -172,8 +172,13 @@ def _components(pool):
     return models, Ff, Fm, E, Ef
 
 
-def build_prior(pool, tb, cfg):
-    """Gaussian prior over (eta, mu) for the pool's settings. Returns dict m0, S0, mc0, Sc0, sigma0."""
+def build_prior(pool, tb, cfg, parts=None):
+    """Gaussian prior over (eta, mu) for the pool's settings. Returns dict m0, S0, mc0, Sc0, sigma0.
+
+    `parts` (S, S), with learned effort steps only: the covariance, on the scale of eta, of what the settings share
+    beside their models and efforts. It is in the part of the prior that a refit of the step spreads keeps."""
+    if parts is not None and not (cfg.option in ("A", "B") and cfg.effort_prior == "learned"):
+        raise ValueError("parts need option A or B with learned effort steps")
     S = pool.S
     models, Ff, Fm, E, Ef = _components(pool)
     Mi = np.array([models.index(m) for m in pool.model])
@@ -198,6 +203,8 @@ def build_prior(pool, tb, cfg):
                 base_m = a0 + bb * zs
                 base_S = (sa ** 2 * np.ones((S, S)) + sbb ** 2 * np.outer(zs, zs) + (bb ** 2 + sbb ** 2) * Vs
                           + sf ** 2 * Ff @ Ff.T + tw ** 2 * Fm @ Fm.T + tu ** 2 * np.eye(S))
+                if key == "q" and parts is not None:
+                    base_S = base_S + parts
                 st = step_parts(base_m, base_S, E, Ef, Fm, cfg, key)
                 steps[key] = st
                 out[key] = step_prior(st, st["spread0"])
@@ -588,11 +595,18 @@ class TaskPosterior(PoolMixin, Posterior):
     when unknown). theta's prior is the option's structured Gaussian rescaled from the marginal-logit scale by
     k = sqrt(1 + pi tau^2 / 8) (logistic-normal approximation). Laplace over (theta, b); cost as in Posterior.
     m and Sq expose a delta-method Gaussian view of logit q_s for the KG lookahead.
+
+    `stated` are priors on q itself, each (s, r, value, sd): q_s, or q_s - q_r where r is not None, was seen at `value`
+    with a normal error of sd `sd`. They are terms of the posterior beside the runs, so a refit of the prior, the slopes
+    or tau keeps them, and they count as no run. Their curvature is that of Gauss and Newton.
     """
 
     k1 = n1 = None  # kst and nst with at most one pass or fail run per draw, from the first draw that is worth more on
+    stated = ()
 
-    def __init__(self, prior, weights, tau=1.5, slope=None, cost=None):
+    def __init__(self, prior, weights, tau=1.5, slope=None, cost=None, stated=()):
+        if len(stated):
+            self.stated = tuple((int(s), None if r is None else int(r), float(v), float(sd)) for s, r, v, sd in stated)
         self.W = np.asarray(weights, float)                       # S x T, rows sum to 1
         self.S_, self.T = self.W.shape
         S, T = self.S_, self.T
@@ -690,7 +704,8 @@ class TaskPosterior(PoolMixin, Posterior):
         for _ in range(self.inc_steps):
             p = self._p(z)
             r = (self.kst - self.nst * p) * self.a[None, :]
-            step = Cz @ (np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0))
+            g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0)
+            step = Cz @ (g + self._stated_pull(p)[0] if self.stated else g)
             z = z + step
         if np.abs(step).max() > self.step_tol:
             return False
@@ -712,8 +727,16 @@ class TaskPosterior(PoolMixin, Posterior):
             r = (self.kst - self.nst * p) * self.a[None, :]
             g = np.concatenate([r.sum(1), -r.sum(0)]) - self.Pz @ (z - self.z0)
             H = self._hess(p)
+            if self.stated:
+                g = g + self._stated_pull(p)[0]
             step = np.linalg.solve(H, g)
             step *= min(1.0, 2.0 / max(np.abs(step).max(), 1e-12))   # damped: at most 2 logit units per step
+            if self.stated:                                          # no longer a sum of concave terms
+                before = self._log_posterior(z)
+                for _ in range(40):
+                    if self._log_posterior(z + step) >= before - 1e-12 * abs(before):
+                        break
+                    step = step / 2
             z = z + step
             if np.abs(step).max() < 1e-8:
                 break
@@ -747,7 +770,35 @@ class TaskPosterior(PoolMixin, Posterior):
         H[S + np.arange(self.T), S + np.arange(self.T)] += Wf.sum(0)
         H[:S, S:] -= Wf
         H[S:, :S] -= Wf.T
+        if self.stated:
+            H = H + self._stated_pull(p)[1]
         return H
+
+    def _stated_pull(self, p):
+        """The gradient of the stated priors at the pass chances p, and their curvature."""
+        S = self.S_
+        g, H = np.zeros(S + self.T), np.zeros((S + self.T, S + self.T))
+        q, d = (self.W * p).sum(1), self.W * p * (1 - p) * self.a[None, :]
+        for s, r, value, sd in self.stated:
+            away, x = value - q[s], np.zeros(S + self.T)
+            x[s], x[S:] = d[s].sum(), -d[s]
+            if r is not None:
+                away += q[r]
+                x[r] -= d[r].sum()
+                x[S:] += d[r]
+            g += x * away / sd ** 2
+            H += np.outer(x, x) / sd ** 2
+        return g, H
+
+    def _log_posterior(self, z):
+        """The log of the posterior density at z, up to a constant."""
+        S, p = self.S_, self._p(z)
+        q, away = (self.W * p).sum(1), z - self.z0
+        m = self.a[None, :] * (z[:S, None] - z[None, S:])
+        out = np.sum(self.kst * m - self.nst * np.logaddexp(0.0, m)) - 0.5 * away @ self.Pz @ away
+        for s, r, value, sd in self.stated:
+            out -= 0.5 * ((q[s] - (0.0 if r is None else q[r]) - value) / sd) ** 2
+        return out
 
     def _fit_cost(self):
         self.cost.fit()
