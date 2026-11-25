@@ -11,7 +11,7 @@ from loopmath.cmd import main
 from loopmath.contracts import answers, builders, fakes, pipeline
 from loopmath.contracts.canon import sha256
 from loopmath.contracts.testing import a_row, a_truth
-from loopmath.logstore import LogStore
+from loopmath.logstore import LogStore, kept
 from loopmath.logstore import generation as generations
 from loopmath.score import JudgeScorer
 
@@ -145,6 +145,15 @@ def test_a_key_record_of_another_key_is_no_answer(what, tmp_path):
     assert json.dumps(again) == json.dumps(new) and again["as_of"] != old["as_of"]
 
 
+def test_a_record_under_the_name_of_another_key_is_no_answer(tmp_path):
+    store = LogStore(tmp_path)
+    for n in (1, 2):
+        store.cache(f"key_{n}", answers.seal({"schema": "loopmath.next/1", "n": n}))
+    one, two = ((tmp_path / "store" / "answers" / kept._file("key", f"key_{n}")) for n in (1, 2))
+    two.write_bytes(one.read_bytes())
+    assert store.cached("key_1")["n"] == 1 and store.cached("key_2") is None
+
+
 @pytest.mark.parametrize("schema", ["loopmath.next/1", "loopmath.describe/1", "loopmath.pick/1", "loopmath.scores/1",
                                     "loopmath.of-tomorrow/7", None])
 @pytest.mark.parametrize("on_disk", [True, False])
@@ -169,7 +178,7 @@ def test_an_answer_that_is_not_sealed_is_not_kept(wrong, tmp_path):
 
 def test_an_answer_that_cannot_be_written_as_json_is_not_kept(tmp_path):
     deep = []
-    for _ in range(100_000):
+    for _ in range(1_000_000):  # as deep as no Python writes it
         deep = [deep]
     for more in (float("nan"), {3, 4}, deep, "\ud800"):
         for store in (LogStore(tmp_path), LogStore()):
