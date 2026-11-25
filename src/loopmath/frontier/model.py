@@ -432,10 +432,11 @@ class Posterior:
         self.fit()
         return dict(q=iq, c=ic)
 
-    def add(self, s, y, cost):
-        self._pending.append(s)
-        self.k[s] += y
-        self.n[s] += 1
+    def add(self, s, y, cost, weight=1.0):
+        """One draw: y from 0 to 1, worth `weight` pass or fail runs."""
+        self._pending.append((s, weight))
+        self.k[s] += weight * y
+        self.n[s] += weight
         self.cost.add(s, cost)
 
     def _use_inc(self):
@@ -451,9 +452,9 @@ class Posterior:
     def _fit_inc(self):
         """F1: rank-1 covariance update per pending run, then warm Newton steps. False asks for a full fit."""
         Sq, m = self.Sq.copy(), self.m.copy()
-        for s in self._pending:
+        for s, weight in self._pending:
             p = 1 / (1 + np.exp(-m[s]))
-            w = p * (1 - p)
+            w = weight * p * (1 - p)
             col = Sq[:, s].copy()
             Sq -= np.outer(col, col) * (w / (1 + w * col[s]))
         step = np.zeros(1)
@@ -600,6 +601,8 @@ class TaskPosterior(PoolMixin, Posterior):
         self.z0 = np.concatenate([self.th0, np.zeros(T)])
         self.kst = np.zeros((S, T))
         self.nst = np.zeros((S, T))
+        self.k1 = np.zeros((S, T))                                # the same, with at most one pass or fail run per draw
+        self.n1 = np.zeros((S, T))
         self.z = self.z0.copy()
         self.csum = np.zeros(S)
         super().__init__(prior, cost=cost)
@@ -625,24 +628,31 @@ class TaskPosterior(PoolMixin, Posterior):
         self._set_hyper(self.tau, self.a)
 
     def refit(self, model="2pl", min_runs=100):
-        """Plug in slopes and tau from loopmath.tasks.fit.fit_bank on the drawn runs. Returns its summary or None."""
+        """Plug in slopes and tau from loopmath.tasks.fit.fit_bank on the drawn runs. Returns its summary or None.
+
+        Where scores are worth more than a pass or fail run each, the slopes take each as one run only, and tau comes
+        from all they are worth, at equal slopes: plugged in without an uncertainty, the slopes would use them twice."""
         seen = self.nst.sum(1) > 0
         if seen.sum() < 2 or self.nst.sum() < min_runs:
             return None
         lm = task_fit
-        tasks = [str(t) for t in range(self.T)]
-        bank = lm.Bank([str(s) for s in np.flatnonzero(seen)], tasks, self.kst[seen], self.nst[seen])
-        f = lm.fit_bank(bank, model=model)
-        self._set_hyper(f.tau, f.a)
+        settings, tasks = [str(s) for s in np.flatnonzero(seen)], [str(t) for t in range(self.T)]
+        f = lm.fit_bank(lm.Bank(settings, tasks, self.k1[seen], self.n1[seen]), model=model)
+        tau = f.tau
+        if (self.nst > self.n1).any():
+            tau = lm.fit_bank(lm.Bank(settings, tasks, self.kst[seen], self.nst[seen]), model="rasch").tau
+        self._set_hyper(tau, f.a)
         self.fit()
-        return f.summary()
+        return dict(f.summary(), tau=round(tau, 3))
 
-    def add(self, s, y, cost, t=None):
-        Posterior.add(self, s, y, cost)
-        self._pending[-1] = (s, t)
+    def add(self, s, y, cost, t=None, weight=1.0):
+        Posterior.add(self, s, y, cost, weight)
+        self._pending[-1] = (s, t, weight)
         self.csum[s] += cost
-        self.kst[s, t] += y
-        self.nst[s, t] += 1
+        self.kst[s, t] += weight * y
+        self.nst[s, t] += weight
+        self.k1[s, t] += min(weight, 1.0) * y
+        self.n1[s, t] += min(weight, 1.0)
 
     def _p(self, z):
         S = self.S_
@@ -662,10 +672,10 @@ class TaskPosterior(PoolMixin, Posterior):
         covariance takes a rank-1 Sherman-Morrison update; then warm Newton steps with it. False asks for a full fit."""
         S = self.S_
         Cz, z = self.Cz.copy(), self.z.copy()
-        for s, t in self._pending:
+        for s, t, weight in self._pending:
             j = S + t
             p = 1 / (1 + np.exp(-self.a[t] * (z[s] - z[j])))
-            w = p * (1 - p) * self.a[t] ** 2
+            w = weight * p * (1 - p) * self.a[t] ** 2
             v = Cz[:, s] - Cz[:, j]
             Cz -= np.outer(v, v) * (w / (1 + w * (v[s] - v[j])))
         step = np.zeros(1)

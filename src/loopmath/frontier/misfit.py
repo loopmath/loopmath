@@ -3,7 +3,8 @@
 A probe is a run whose task was drawn at equal chance from its support without looking at the posterior, scored
 against the model's own prediction from before the outcome. Three families of statistics over the probes, each
 turned into an e-value that is valid at every look (a mixture of likelihood ratios against logit shifts, Ville's
-inequality):
+inequality). An outcome may be a score from 0 to 1: exp is convex, so the ratio of a pass or fail run has a mean of
+at most 1 for every such score with the predicted mean, and the test stays valid:
 
   level    per setting, two-sided: are the passes more or fewer than predicted.
   group    per setting, one-sided: residuals on tasks where the same model has so far done better than predicted,
@@ -59,21 +60,21 @@ class Monitor:
         self.epochs = 0                    # ticks that closed an epoch with a probe in it
         self.ticks = 0                     # all calls of tick()
 
-    def _add(self, i: int, g: float, y: int, p: float) -> None:
+    def _add(self, i: int, g: float, y: float, p: float) -> None:
         lg = self._lam * g
         self._acc[i] += np.exp(lg * y - np.log1p(p * np.expm1(lg)))    # the Bernoulli likelihood ratio at each tilt
         self._cnt[i] += 1
         self._sum[i] += g * (y - p)
         self._var[i] += p * (1 - p)
 
-    def probe(self, s: int, t: int, y: int, p_pred: float) -> None:
-        """One probe: setting s, task t drawn at equal chance without looking at the posterior, outcome y, and the
-        model's pass chance p_pred for (s, t) from before the block began."""
-        s, t, y, p = int(s), int(t), int(y), float(p_pred)
+    def probe(self, s: int, t: int, y: float, p_pred: float) -> None:
+        """One probe: setting s, task t drawn at equal chance without looking at the posterior, outcome y from 0 to 1,
+        and the mean p_pred the model gave (s, t) before the block began."""
+        s, t, y, p = int(s), int(t), float(y), float(p_pred)
         if not 0.0 <= p <= 1.0:            # also refuses nan; no clipping, so each ratio has mean exactly 1
             raise ValueError("a prediction must be a probability in [0, 1]")
-        if y not in (0, 1):
-            raise ValueError("the outcome of a probe is 0 or 1")
+        if not 0.0 <= y <= 1.0:
+            raise ValueError("the outcome of a probe is from 0 to 1")
         self._add(s, 1.0, y, p)
         g = float(np.sign(self.mem[self.unit[s], t]))          # from closed epochs only
         if g != 0.0:

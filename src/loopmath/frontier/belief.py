@@ -12,6 +12,11 @@ task difficulties) with an inert cost head, so that it stands alone. Read as:
              (s, t) is the linear observation y = E[p] + a_t E[p(1-p)] (d - E d) + e, d = ability - difficulty,
              Var(e) = E[p](1 - E[p]) - (a_t E[p(1-p)])^2 Var(d), so one run has the predictive variance p(1-p).
 
+Scores. A run's outcome is a pass or fail, or a score from 0 to 1. Around its mean p a score has the variance of a pass or
+fail run times a dispersion, 4 (spread + sd^2) p(1-p), where sd is its own and `run_spread` learns the spread of a run from
+the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail run counts as one, and
+everything above then holds to the bit.
+
 Cost model (`frontier-separate`): `FrontierCost` from `commands.frontier_cost`, fed and refitted apart from the
 success model. c() is the posterior expected mean cost per run; c_interval is exact for the lognormal mean.
 
@@ -35,6 +40,15 @@ GH_NODES = 32
 _GH_X, _GH_W = np.polynomial.hermite_e.hermegauss(GH_NODES)
 _GH_W = _GH_W / _GH_W.sum()
 REFIT_EVERY = 20
+RUN_VARIANCE = 0.25  # the variance of a pass or fail run at a half, the largest a score can have
+SPREAD_START = 1 / 12  # the spread of a run before its residuals are seen: that of a score anywhere from 0 to 1 ...
+SPREAD_RUNS = 1.0  # ... and how many runs say so
+
+
+def run_weight(sd, spread=RUN_VARIANCE):
+    """How many pass or fail runs a score is worth: its sd is `sd`, and `spread` is the variance of a run around its
+    mean where the mean is a half. With the spread of a pass or fail run and no sd that is exactly 1."""
+    return RUN_VARIANCE / (spread + sd ** 2)
 
 
 class InertCost:
@@ -86,14 +100,19 @@ class AdaptiveBelief:
 
     # ---- feeding
 
-    def add(self, s, t, y, usd, probe=None):
-        """One recorded run. probe=p_pred for a run whose task was drawn at equal chance: the monitor scores it."""
-        s, t, y = int(s), int(t), int(y)
+    def add(self, s, t, y, usd, probe=None, weight=1.0):
+        """One recorded run, with its score y from 0 to 1. usd=None: the run says nothing about cost. weight: how many
+        pass or fail runs the score is worth; `n` counts it as one run all the same. probe=p_pred for a run whose task
+        was drawn at equal chance: the monitor scores it."""
+        s, t, y = int(s), int(t), float(y)
+        if not 0.0 <= y <= 1.0:
+            raise ValueError("the score of a run is from 0 to 1")
         if probe is not None:
             self.monitor.probe(s, t, y, probe)
-        self.post.add(s, y, 1.0, t)
+        self.post.add(s, y, 1.0, t, weight)
         self.post.fit()
-        self.cost.add(s, float(usd))
+        if usd is not None:
+            self.cost.add(s, float(usd))
         self.n[s, t] += 1
         self.n_runs += 1
         self._cache = {}
@@ -121,6 +140,17 @@ class AdaptiveBelief:
         self.last_full = self.n_runs
         self._cache = {}
 
+    def run_spread(self, s, t, y, sd, weight):
+        """The spread of a run, from the residuals of the runs taken in (arrays): their settings, tasks, scores, the sds
+        of these, and their weights. Each residual counts for the share of it that the fit has not taken up."""
+        post, j = self.post, self.S + t
+        p = post._p(post.z)[s, t]
+        var = np.maximum(p * (1 - p), 1e-9)
+        taken = weight * var * post.a[t] ** 2 * (post.Cz[s, s] + post.Cz[j, j] - 2 * post.Cz[s, j])
+        left = 1 - np.minimum(taken, 1.0)
+        seen = np.sum((y - p) ** 2 / (4 * var) - left * sd ** 2)
+        return min((SPREAD_START * SPREAD_RUNS + max(seen, 0.0)) / (SPREAD_RUNS + left.sum()), RUN_VARIANCE)
+
     # ---- reading the success model
 
     def _mom(self):
@@ -137,29 +167,38 @@ class AdaptiveBelief:
             self._cache["mom"] = (p @ _GH_W, (p * (1 - p)) @ _GH_W, vd)
         return self._cache["mom"]
 
+    def _lin_at(self, W):
+        """J Cz (S, S + T) and Sigma = J Cz J' (S, S), with the task weights W (S, T)."""
+        post = self.post
+        S = post.S_
+        _, beta, _ = self._mom()
+        d = W * beta * post.a[None, :]
+        J = np.zeros((S, S + post.T))
+        J[np.arange(S), np.arange(S)] = d.sum(1)
+        J[:, S:] = -d
+        G = J @ post.Cz
+        Sig = G @ J.T
+        return G, (Sig + Sig.T) / 2
+
     def _lin(self):
-        """J Cz (S, S + T) and Sigma = J Cz J' (S, S)."""
         if "lin" not in self._cache:
-            post = self.post
-            S = post.S_
-            _, beta, _ = self._mom()
-            d = post.W * beta * post.a[None, :]
-            J = np.zeros((S, S + post.T))
-            J[np.arange(S), np.arange(S)] = d.sum(1)
-            J[:, S:] = -d
-            G = J @ post.Cz
-            Sig = G @ J.T
-            self._cache["lin"] = (G, (Sig + Sig.T) / 2)
+            self._cache["lin"] = self._lin_at(self.post.W)
         return self._cache["lin"]
 
     def p(self):
         return self._mom()[0]
 
-    def q(self):
-        return (self.post.W * self._mom()[0]).sum(1)
+    def p_sd(self):
+        """The sd of every pair's p, through the same slope as `normal`."""
+        _, beta, vd = self._mom()
+        return np.abs(beta * self.post.a[None, :]) * np.sqrt(vd)
 
-    def normal(self):
-        return self.q(), self._lin()[1].copy()
+    def q(self, W=None):
+        """Read with the belief's own task weights, or with others (S, T)."""
+        return ((self.post.W if W is None else W) * self._mom()[0]).sum(1)
+
+    def normal(self, W=None):
+        return self.q(W), (self._lin() if W is None else self._lin_at(W))[1].copy()
 
     def q_sd(self):
         return np.sqrt(np.maximum(np.diag(self._lin()[1]), 0.0))
@@ -240,10 +279,13 @@ class AdaptiveBelief:
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(sd > 0, norm.cdf(x / np.where(sd > 0, sd, 1.0)), (x >= 0).astype(float))
 
-    def worlds(self):
-        """A TaskPosterior view whose cost is the cost head, for the shipped sampling and check code."""
+    def worlds(self, W=None):
+        """A TaskPosterior view whose cost is the cost head, for the shipped sampling and check code. With other task
+        weights W (S, T), `sample_latent` reads quality under those."""
         view = object.__new__(TaskPosterior)
         view.__dict__.update(self.post.__dict__)
+        if W is not None:
+            view.W = W
         view.cost = self.cost
         view.mc, view.Sc, view.sig2 = self.cost.mc, self.cost.Sc, self.cost.sig2
         view._Lq = view._Lc = view._Lz = None
