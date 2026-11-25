@@ -51,8 +51,8 @@ def _not_listed(linked: Linked) -> list[dict[str, Any]]:
 
 
 def _off_scale(linked: Linked, attached: Attached) -> list[dict[str, Any]]:
-    """The scores whose scale or direction is not the experiment's. Pass or fail is a score when a judge of the
-    experiment says it."""
+    """The scores whose scale or direction is not the experiment's, and those that the selector leaves out since they are
+    outside its range. Pass or fail is a score when a judge of the experiment says it."""
     out = []
     for run, row in linked.runs.items():
         experiment = linked.experiments.get(row.get("experiment") or "")
@@ -64,9 +64,13 @@ def _off_scale(linked: Linked, attached: Attached) -> list[dict[str, Any]]:
         judge = told.get("by") or readings.OUTCOME if isinstance(told, dict) and "accepted" in told else None
         if judge is not None and judge not in [j.id for j in experiment.judges]:
             found = [r for r in found if r["id"] != lines.outcome_id(run, judge, experiment.goal.score)]
-        for reading in {r["id"]: r for r in found}.values():
+        found = list({r["id"]: r for r in found}.values())
+        skipped = {s["id"]: s["why"] for s in readings.select(found, experiment)[1]}
+        for reading in found:
             scoring = None if reading.get("study") else experiment.scoring_of(reading["name"])
             why = readings.scale_differs(reading, scoring) if scoring is not None else None
+            if why is None and skipped.get(reading["id"]) == readings.OUTSIDE:
+                why = readings.OUTSIDE
             if why is not None:
                 out.append(warnings.make("score_off_scale", id=reading["id"], run=run, judge=reading["judge"], why=why))
     return out

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
 from ..contracts import lines, warnings
-from ..contracts.canon import sha256
+from ..contracts.canon import canonical, sha256
 from ..contracts.lines import AppendReport, Attached, Line, Snapshot
 from ..contracts.values import is_sha256
 from ..ocp import finite
@@ -58,7 +58,7 @@ class FolderLog:
     def snapshot(self) -> Snapshot:
         """Everything read at one moment."""
         with self._reading():
-            return self._read(self.attached)
+            return self._read(self.attached)[0]
 
     def read(self, kinds: Iterable[str] | None = None) -> list[Line]:
         """The lines that can be used."""
@@ -92,38 +92,37 @@ class FolderLog:
         problems += found
         return None
 
-    def _read(self, attached: Attached) -> Snapshot:
-        listed, problems = self._listed()
+    def _read(self, attached: Attached, made: bool = False) -> tuple[Snapshot, list[tuple[Path, bytes]]]:
+        """Everything, and the files it was read from."""
+        listed, problems = self._listed(made)
         read: list[tuple[Path, bytes]] = []
         for path, _ in listed:
             try:
                 read.append((path, path.read_bytes()))
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
+            except OSError as exc:  # one that was listed and is gone was not read either
                 problems.append(_unreadable(path, exc))
         names = Counter(path.name for path, _ in read)  # two folders may each hold a file of one name
         found = lines.read([(_shown(p.name if names[p.name] == 1 else os.path.realpath(p)), data) for p, data in read],
                            attached)
         found.problems = warnings.unique(found.problems + problems)
-        return found
+        return found, read
 
-    def _listed(self) -> tuple[list[tuple[Path, os.stat_result]], list[dict[str, Any]]]:
-        """The files of lines in every folder, and the folders that cannot be read."""
+    def _listed(self, made: bool = False) -> tuple[list[tuple[Path, os.stat_result]], list[dict[str, Any]]]:
+        """The files of lines in every folder, and what cannot be read. The first folder need not be there before its
+        first line, unless it was `made`."""
         out, problems = [], []
         for folder in self.folders:
             try:
                 names = sorted(n for n in os.listdir(folder) if n.endswith(SUFFIX))
             except OSError as exc:
-                if folder != self.folder or not isinstance(exc, FileNotFoundError):
+                if made or folder != self.folder or not isinstance(exc, FileNotFoundError):
                     problems.append(_unreadable(folder, exc))
                 continue
             for path in (folder / n for n in names):
                 try:
                     held = path.stat()
                 except OSError as exc:
-                    if path.is_symlink() or not isinstance(exc, FileNotFoundError):  # else it went away just now
-                        problems.append(_unreadable(path, exc))
+                    problems.append(_unreadable(path, exc))
                     continue
                 if stat.S_ISREG(held.st_mode):
                     out.append((path, held))
@@ -152,7 +151,7 @@ class FolderLog:
                     seen[sha] = self._find(sha, hidden)
                 return seen[sha]
 
-            before = self._read(once)
+            before, files = self._read(once, made=True)
             for part in [*before.problems, *hidden]:
                 if part["code"] == "log_unreadable":
                     raise OSError(errno.EIO, f"nothing was written, since a part of the log cannot be read "
@@ -160,12 +159,13 @@ class FolderLog:
             if expect is not None and expect != before.stamp:
                 return AppendReport(moved=True, stamp=before.stamp)
             write, items = lines.plan_append(before, new, once)
+            same = [line for line, item in zip(new, items) if item.status == "unchanged"]
+            if same:  # the append that wrote them may have been killed, or failed, before they were synced
+                _sync(*self._holding(same, files), self.folder, *self._above())
             if not write:
-                if any(item.status == "unchanged" for item in items):  # an append that was killed may not have synced
-                    _sync(self._own(), self.folder, *self.folder.parents)
                 return AppendReport(items, False, before.stamp)
             self._add(b"".join(map(lines.to_bytes, write)))
-            return AppendReport(items, False, self._read(self.attached).stamp)
+            return AppendReport(items, False, self._read(self.attached)[0].stamp)
 
     def attach(self, data: bytes) -> str:
         """Keep a file."""
@@ -175,13 +175,13 @@ class FolderLog:
             if _held(self.folder, sha) is None:
                 docs.mkdir(exist_ok=True)
                 _put(docs / f"{sha}{KINDS[0] if _is_json(data) else KINDS[1]}", data)
-            _sync(docs, self.folder, *self.folder.parents)  # also when it is there: the attach before may have failed
+            _sync(docs, self.folder, *self._above())  # also when it is there: the attach before may have failed
         return sha
 
     def repair(self) -> list[str]:
         """Cut a torn last line of this machine's file. The names of the files that were cut."""
         self.cuts = {}
-        path = self._own()
+        path = self.folder / f"{self.writer}{SUFFIX}"
         if path.is_file():
             with self._writing():
                 rest = _cut(path)
@@ -198,13 +198,26 @@ class FolderLog:
                                         "under [log]", str(path))
         return path
 
+    def _holding(self, wanted: Sequence[Line], files: list[tuple[Path, bytes]]) -> list[Path]:
+        """Those files of the first folder that hold one of some lines."""
+        texts, out = set(map(canonical, wanted)), []
+        for path, data in files:
+            found = lines.read([(path.name, data)] if path.parent == self.folder else [], lambda sha: None)
+            if any(canonical(line) in texts for line in (*found.lines, *found.held)):  # held: it names a file
+                out.append(path)
+        return out
+
+    def _above(self) -> list[Path]:
+        """The folders above the first that this user may write in. There is no name of this log's making in others."""
+        return [path for path in self.folder.parents if os.access(path, os.W_OK)]
+
     def _add(self, data: bytes) -> None:
         """Write lines at the end of this writer's file, with one write that is cut back when it stops short. The file's
         name lasts before a line is in it."""
         path = self._own()
         with _locked(path, os.O_RDWR | os.O_APPEND | os.O_CREAT) as fd:  # `harness_runs.rows.append` takes it too
             start, done = os.fstat(fd).st_size, 0
-            _sync(self.folder, *(() if start else self.folder.parents))
+            _sync(self.folder, *(() if start else self._above()))
             if start and os.pread(fd, 1, start - 1) != b"\n":
                 data = b"\n" + data  # what was torn is a line of its own from here on, and is refused by itself
             try:
@@ -310,14 +323,15 @@ def _put(path: Path, data: bytes) -> None:
 
 
 def _cut(path: Path) -> bytes:
-    """Cut a file's torn last line off. Gives what was cut, nothing when the line is being written just now."""
+    """Cut a file's torn last line off. Gives what was cut: nothing when the line is being written just now, and when the
+    file has another name, as some disks give the file of `rack` for `Rack` too."""
     if not lines.split(path.read_bytes())[1]:
         return b""
     with _locked(path, os.O_RDWR) as fd:  # `harness_runs.rows.append` takes it too
         with open(fd, "rb", closefd=False) as file:
             data = file.read()
         rest = lines.split(data)[1]
-        if not rest or os.fstat(fd).st_size != len(data):
+        if not rest or os.fstat(fd).st_size != len(data) or path.name not in os.listdir(path.parent):
             return b""
         os.ftruncate(fd, len(data) - len(rest))
         os.fsync(fd)
@@ -325,17 +339,14 @@ def _cut(path: Path) -> bytes:
 
 
 def _sync(*paths: Path) -> None:
-    """Make files last, and the names in folders. A disk that has no way to sync a folder is taken as it is, and so is a
-    folder that may not be opened; one that fails is an OSError."""
+    """Make files last, and the names in folders. A disk that has no way to sync one is taken as it is. Any other error
+    is raised, also when the folder may not be opened."""
     for path in paths:
-        try:
-            fd = os.open(path, os.O_RDONLY)
-        except (FileNotFoundError, PermissionError):
-            continue
+        fd = os.open(path, os.O_RDONLY)
         try:
             os.fsync(fd)
         except OSError as exc:
-            if exc.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EROFS):
+            if exc.errno not in (errno.EINVAL, errno.EBADF, errno.ENOTSUP, errno.EOPNOTSUPP):
                 raise OSError(exc.errno, exc.strerror, str(path)) from None
         finally:
             os.close(fd)

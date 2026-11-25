@@ -1,5 +1,6 @@
 """The log in folders: its files, its lock, what a kill leaves behind, and what it is like to read."""
 
+import contextlib
 import errno
 import gc
 import itertools
@@ -226,11 +227,98 @@ def test_a_line_that_may_not_last_is_synced_before_it_is_acknowledged(tmp_path, 
     assert at(tmp_path / f"{log.writer}.jsonl") <= seen
 
 
+def test_a_line_in_the_file_of_another_writer_is_synced_before_it_is_acknowledged(tmp_path, monkeypatch):
+    """Sent again by another writer of the folder. A file that does not hold the line, and one of a folder that is only
+    read, are left alone."""
+    here, there = tmp_path / "a", tmp_path / "b"
+    one, two = (FolderLog([here, there], writer=name) for name in ("one", "two"))
+    put(here / "third.jsonl", a_row("r-3"), a_row("r-1", cost={"usd": 9.0}, ended_at="2027-01-01T00:00:00Z"))
+    put(there / "theirs.jsonl", a_row(), a_row("r-4"))
+    one.append([a_row("r-0")])
+    read_bytes = module.Path.read_bytes
+
+    def of(*paths):
+        held = at(*paths)
+        return lambda found: (found.st_dev, found.st_ino) in held
+
+    with monkeypatch.context() as broken:
+        put(here / "one.jsonl", a_row("r-0"), a_row())  # what an append leaves whose sync and whose cut both failed
+        syncs(broken, of(here / "one.jsonl"))
+        for given in ([a_row()], [a_row("r-2"), a_row()]):
+            with pytest.raises(OSError, match="one.jsonl"):
+                two.append(given)
+        assert not (here / "two.jsonl").exists()
+        assert two.append([a_row("r-3"), a_row("r-4")]).count("unchanged") == 2  # these are in other files
+        broken.setattr(module.Path, "read_bytes", lambda of: of.rename(tmp_path / "gone") and read_bytes(tmp_path / "gone")
+                       if of.name == "one.jsonl" else read_bytes(of))  # it is read, and gone by the time it is synced
+        with pytest.raises(FileNotFoundError, match="one.jsonl"):
+            two.append([a_row()])
+        (tmp_path / "gone").rename(here / "one.jsonl")
+    seen = syncs(monkeypatch, of(here / "third.jsonl", there / "theirs.jsonl"))
+    assert [i.status for i in two.append([a_row("r-2"), a_row()]).items] == ["written", "unchanged"]
+    assert at(here / "one.jsonl", here / "two.jsonl", here) <= seen
+    seen.clear()
+    assert two.append([a_row("r-4")]).count("unchanged") == 1 and not at(here / "one.jsonl", here / "two.jsonl") & seen
+
+
+def test_a_line_that_names_a_file_is_synced_before_it_is_acknowledged_too(tmp_path, monkeypatch):
+    line, data = builders.define_line(an_input())
+    one, two = (FolderLog([tmp_path], writer=name) for name in ("one", "two"))
+    one.attach(data)
+    one.append([line])
+    seen = syncs(monkeypatch)
+    assert two.append([line]).count("unchanged") == 1 and at(tmp_path / "one.jsonl", tmp_path) <= seen
+
+
 @pytest.mark.parametrize("code", [errno.EINVAL, errno.EBADF, errno.ENOTSUP])
 def test_a_disk_that_cannot_sync_a_folder_is_taken_as_it_is(tmp_path, monkeypatch, code):
     syncs(monkeypatch, is_folder, code)
     log = FolderLog([tmp_path])
     assert log.append([a_row()]).ok and log.attached(log.attach(b"1")) == b"1"
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EIO, errno.EROFS, errno.ENOSPC, errno.ENOENT])
+def test_a_sync_that_fails_is_told(tmp_path, monkeypatch, code):
+    FolderLog([tmp_path]).attach(b"1")
+    syncs(monkeypatch, is_folder, code)
+    for what in (lambda log: log.append([a_row()]), lambda log: log.attach(b"1"), lambda log: log.attach(b"2")):
+        with pytest.raises(OSError) as said:
+            what(FolderLog([tmp_path]))
+        assert said.value.errno == code
+    assert not ids(FolderLog([tmp_path]))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_an_attached_file_whose_folder_may_not_be_opened_is_not_acknowledged(tmp_path, monkeypatch):
+    """The file can be written there, and its name cannot be synced."""
+    log, docs = FolderLog([tmp_path]), tmp_path / "docs"
+    docs.mkdir()
+    docs.chmod(0o300)
+    try:
+        for _ in range(2):
+            with pytest.raises(PermissionError, match="docs"):
+                log.attach(b"1")
+    finally:
+        docs.chmod(0o755)
+    seen = syncs(monkeypatch)
+    assert log.attached(log.attach(b"1")) == b"1" and at(docs, tmp_path) <= seen
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+def test_a_folder_above_that_only_others_write_in_need_not_be_opened(tmp_path):
+    """Homes on shared machines are in one. The log made no name in it."""
+    above = tmp_path / "home"
+    log = FolderLog([above / "me" / "log"])
+    (above / "me").mkdir(parents=True)
+    above.chmod(0o111)
+    try:
+        assert log.append([a_row()]).ok and log.attached(log.attach(b"1")) == b"1"
+        above.chmod(0o300)  # in this one it may have made one
+        for what in (lambda: FolderLog([above / "me" / "log"]).attach(b"2"), lambda: FolderLog([above / "new"]).append([a_row()])):
+            with pytest.raises(PermissionError, match="home"):
+                what()
+    finally:
+        above.chmod(0o755)
 
 
 def test_another_program_may_hold_the_lock_of_a_file_as_today(tmp_path):
@@ -403,6 +491,71 @@ def test_nothing_is_written_while_a_part_of_the_log_cannot_be_read(tmp_path, pla
         show()
     assert log.stamp() == stamp and [x for x in log.read() if x["id"] == "paid"] == [paid]
     assert [i.status for i in log.append([other, a_row("r-2")]).items] == ["refused", "written"]
+
+
+@pytest.mark.parametrize("when", ["listed", "opened"])
+@pytest.mark.parametrize("what", ["a/theirs.jsonl", "b/theirs.jsonl", "b"])
+def test_nothing_is_written_when_a_part_of_the_log_goes_away_while_it_is_read(tmp_path, monkeypatch, what, when):
+    """A folder is moved, or a disk is taken out, after its files were listed, or just before one of them is opened."""
+    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
+    path = tmp_path / what[0] / "theirs.jsonl"
+    put(path, paid)
+    (tmp_path / "b").mkdir(exist_ok=True)
+    log, away = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine"), tmp_path / "away"
+    log.append([a_row()])
+    before, listdir, read_bytes = log.stamp(), os.listdir, module.Path.read_bytes
+
+    def listed(folder):
+        names = listdir(folder)
+        if when == "listed" and str(folder) == str(path.parent):
+            (tmp_path / what).rename(away)
+        return names
+
+    def opened(at_path):
+        if when == "opened" and at_path == path:
+            (tmp_path / what).rename(away)
+        return read_bytes(at_path)
+
+    def gone(call):
+        with monkeypatch.context() as patch:
+            patch.setattr(module.os, "listdir", listed)
+            patch.setattr(module.Path, "read_bytes", opened)
+            try:
+                return call()
+            finally:
+                away.rename(tmp_path / what)  # it did go away, and is back
+
+    for given, expect in (([other], None), ([other], before), ([a_row("r-2")], None)):
+        with pytest.raises(OSError) as said:
+            gone(lambda: log.append(given, expect))
+        assert str(path) in str(said.value)
+    assert (tmp_path / "a" / "mine.jsonl").read_bytes() == lines.to_bytes(a_row())
+    found = gone(log.snapshot)  # a read says it
+    assert [w["code"] for w in found.problems] == ["log_unreadable"] and [x["id"] for x in found.lines] == ["r-1"]
+    assert [i.status for i in log.append([other, a_row("r-2")]).items] == ["refused", "written"]
+    assert [x for x in log.read() if x["id"] == "paid"] == [paid] and not log.diagnostics()
+
+
+def test_nothing_is_written_when_the_first_folder_is_away_while_it_is_listed(tmp_path, monkeypatch):
+    """Before its first line it need not be there. An append has made it, and its lock."""
+    folder, listdir = tmp_path / "a", os.listdir
+    paid, other = a_row("paid", cost={"usd": 7.0}), a_row("paid", cost={"usd": 2.0}, ended_at="2020-01-01T00:00:00Z")
+    put(folder / "theirs.jsonl", paid)
+    log = FolderLog([folder], writer="mine")
+
+    def away(of):
+        patch.undo()
+        folder.rename(tmp_path / "away")
+        try:
+            return listdir(of)
+        finally:
+            (tmp_path / "away").rename(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, "listdir", away)
+        with pytest.raises(OSError) as said:
+            log.append([other])
+    assert str(folder) in str(said.value) and log.read() == [paid]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
@@ -622,11 +775,45 @@ def test_two_writers_whose_names_differ_only_in_case(tmp_path):
         return
     path.write_bytes(lines.to_bytes(a_row()) + b"{torn")
     before = path.read_bytes()
-    for what in (lambda: other.append([a_row("r-2")]), lambda: other.append([a_row()]), other.repair):
-        with pytest.raises(OSError, match="it is rack.jsonl.*Rack.jsonl"):
-            what()
-    assert path.read_bytes() == before
+    with pytest.raises(OSError, match="it is rack.jsonl.*Rack.jsonl"):
+        other.append([a_row("r-2")])
+    assert other.repair() == [] and not other.cuts and path.read_bytes() == before
     assert FolderLog([tmp_path], writer="rack").repair() == ["rack.jsonl"]
+
+
+def test_repair_cuts_no_file_that_came_after_it_looked(tmp_path, monkeypatch):
+    """`Rack` has no file. While it looks, `rack` writes one, which some disks give for `Rack` too."""
+    path, is_file, torn = tmp_path / "rack.jsonl", module.Path.is_file, lines.to_bytes(a_row()) + b"{torn"
+
+    def looks(of):
+        if not path.exists():
+            assert FolderLog([tmp_path], writer="rack").append([a_row()]).ok
+            path.write_bytes(torn)
+        return is_file(of)
+
+    monkeypatch.setattr(module.Path, "is_file", looks)
+    log = FolderLog([tmp_path], writer="Rack")
+    assert log.repair() == [] and not log.cuts and path.read_bytes() == torn and codes(log) == ["torn_line"]
+
+
+def test_repair_looks_for_the_name_of_its_file_right_before_the_cut(tmp_path, monkeypatch):
+    """As on a disk that takes two names for one: the file it holds the lock of has the name of another by then."""
+    path, locked, listdir, names = tmp_path / "Rack.jsonl", module._locked, os.listdir, {}
+    path.write_bytes(lines.to_bytes(a_row()) + b"{torn")
+
+    @contextlib.contextmanager
+    def holds(of, *how):
+        with locked(of, *how) as fd:
+            if of.name == path.name:
+                names[path.name] = "rack.jsonl"
+            yield fd
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_locked", holds)
+        patch.setattr(module.os, "listdir", lambda of: [names.get(n, n) for n in listdir(of)])
+        log = FolderLog([tmp_path], writer="Rack")
+        assert log.repair() == [] and not log.cuts and path.read_bytes().endswith(b"{torn")
+    assert log.repair() == ["Rack.jsonl"] and path.read_bytes() == lines.to_bytes(a_row())
 
 
 def test_repair_cuts_this_machines_file_and_no_other(tmp_path):

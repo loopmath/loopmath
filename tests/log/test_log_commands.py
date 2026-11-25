@@ -31,8 +31,8 @@ class Shell:
         assert got == code, (argv, got, self.said)
         return self.said.out
 
-    def json(self, *argv, code=0):
-        return json.loads(self(*argv, "--json", code=code))
+    def json(self, *argv, **how):
+        return json.loads(self(*argv, "--json", **how))
 
     def file(self, *given):
         self.count += 1
@@ -100,6 +100,30 @@ def test_add_changes_no_byte_of_the_last_line_either(shell, bad, end):
     found = shell.json("record", "add", shell.file(a_row(), last), code=1)
     assert [x["status"] for x in found["lines"]] == ["written", "refused"]
     assert (shell.folder / f"{shell.app.log.writer}.jsonl").read_bytes() == lines.to_bytes(a_row())
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+@pytest.mark.parametrize("end", [b"", b"\n"])
+@pytest.mark.parametrize("old, new", [
+    (b'"note":"clear"', b'"note":"\xff","note":"clear"'),  # a later member hides it
+    (b'"note":"clear"', b'"no\xffte":1,"note":"clear"'), (b'"r-2"', b'"r-\xff"'), (b'"r-2"', b'"r-\\udcff"'),
+    (b'"note":"clear"', b'"note":"\\udcff"'), (b'"note":"clear"', b'"no\\udcff":1')])
+def test_add_refuses_a_line_that_is_no_utf8_wherever_it_is_not_and_can_print_it(shell, old, new, end, flags):
+    """The bytes of a line are read before its JSON is, and what is said of it can be printed. So is half a character
+    that is written as an escape."""
+    bad = lines.to_bytes(a_row("r-2", note="clear")).rstrip(b"\n")
+    assert bad.count(old) == 1
+    said = shell("record", "add", shell.file(a_row(), bad.replace(old, new) + (end and end + lines.to_bytes(a_row("r-3")))),
+                 *flags, code=1)
+    said.encode("utf-8")
+    held = [a_row(), a_row("r-3")] if end else [a_row()]
+    if flags:
+        found = json.loads(said)
+        assert [x["status"] for x in found["lines"]] == ["written", "refused", "written"][:len(held) + 1]
+        assert found["lines"][1]["reason"]
+    else:
+        assert said.startswith(f"written {len(held)}, unchanged 0, refused 1\nrefused  ")
+    assert (shell.folder / f"{shell.app.log.writer}.jsonl").read_bytes() == b"".join(map(lines.to_bytes, held))
 
 
 def test_add_takes_a_last_line_with_no_newline_and_line_ends_of_any_kind(shell):
@@ -221,7 +245,8 @@ def test_check_reads_the_scores_on_a_row_too(shell):
 
 
 def test_check_names_what_the_selector_does_not_take_for_its_scale(shell):
-    """A listed judge's pass or fail on a run whose score has a scale of its own, and a score in a run's document."""
+    """A listed judge's pass or fail on a run whose score has a scale of its own, and scores in a run's document: one
+    on another scale, some outside the range."""
     shell.define(range=(1.0, 5.0))
     store, table = shell.app.store, prices.load()
     store.refresh(shell.app.log, table)
@@ -230,6 +255,11 @@ def test_check_names_what_the_selector_does_not_take_for_its_scale(shell):
     on = {"run": "run_b", "judge": judge, "name": name, "better": "higher", "at": testing.AT}
     document = project.project_run(a_run("run_b", arm="old"), experiment, [
         {**on, "id": "in-doc", "value": 0.5, "scale": "fraction"},
+        {**on, "id": "too-high", "value": 6, "scale": "linear", "range": [1.0, 5.0]},
+        {**on, "id": "too-low", "value": 0.5, "scale": "linear", "range": [1.0, 5.0], "criterion": "c"},
+        {**on, "id": "wrong", "value": 7, "scale": "linear", "range": [1.0, 5.0], "criterion": "d"},
+        {**on, "id": "right", "value": 4, "scale": "linear", "range": [1.0, 5.0], "criterion": "d", "replaces": "wrong"},
+        {**on, "id": "none", "value": None, "scale": "linear", "range": [1.0, 5.0], "criterion": "e"},
         {**on, "id": "good", "value": 3, "scale": "linear", "range": [1.0, 5.0]}], table)
     document["run"]["id"] = "run_b"
     sha = shell.app.log.attach(json.dumps(document).encode())
@@ -239,11 +269,33 @@ def test_check_names_what_the_selector_does_not_take_for_its_scale(shell):
         a_run("r-4", arm="old", task="t2", pair="t2#1", outcome={"accepted": True, "by": "not-listed"})))
     found = shell.json("record", "check", code=1)
     assert {p["code"] for p in found["problems"]} == {"score_off_scale"}
-    named = {(p["run"], p["judge"], p["id"]) for p in found["problems"]}
-    assert len(named) == 2 and ("run_b", judge, "in-doc") in named
+    named = {(p["run"], p["judge"], p["id"], p["why"]) for p in found["problems"]}
+    assert len(named) == 4 and {x[2] for x in named} >= {"in-doc", "too-high", "too-low"}
     store.refresh(shell.app.log, table)
     held = state.loop_state(store, experiment)
-    assert named == {(s["run"], s["judge"], s["id"]) for s in held.skipped if s["why"] == readings.SCALE}
+    off = (readings.SCALE, readings.DIRECTION, readings.OUTSIDE)
+    assert named == {(s["run"], s["judge"], s["id"], s["why"]) for s in held.skipped if s["why"] in off}
+
+
+def test_check_names_a_score_outside_the_range_of_its_experiment(shell):
+    """As in the review: a listed judge, the right scale, and a value that no reading of it can have."""
+    shell.define(range=(1.0, 5.0))
+    store, table = shell.app.store, prices.load()
+    store.refresh(shell.app.log, table)
+    experiment, = store.experiments()
+    for n, (value, ok) in enumerate(((6, False), (5, True), (1, True), (0.99, False))):
+        run = f"run_{n}"
+        row = a_run(run, arm=("old", "new")[n % 2], task=f"t{1 + n // 2}", pair=f"t{1 + n // 2}#1")
+        document = project.project_run(row, experiment, [
+            {"id": f"s-{n}", "run": run, "judge": experiment.judges[0].id, "name": experiment.goal.score, "value": value,
+             "better": "higher", "scale": "linear", "range": [1.0, 5.0], "at": testing.AT}], table)
+        document["run"]["id"] = run
+        sha = shell.app.log.attach(json.dumps(document).encode())
+        shell("record", "add", shell.file({**row, "document": {"sha256": sha}}))
+    found = shell.json("record", "check", code=1)
+    assert [(p["code"], p["id"], p["why"]) for p in found["problems"]] == [
+        ("score_off_scale", "s-0", readings.OUTSIDE), ("score_off_scale", "s-3", readings.OUTSIDE)]
+    assert readings.OUTSIDE in shell("record", "check", code=1)
 
 
 def test_check_holds_the_rows_against_each_other_as_rows_check_does(shell):
@@ -324,6 +376,15 @@ def test_repair_says_what_it_leaves_to_another_writer(shell):
     assert "left  runner.jsonl" in said and "left  theirs.jsonl" in said
     assert (two / "theirs.jsonl").read_bytes() == b"{torn"
     assert (shell.folder / "runner.jsonl").read_bytes().endswith(b"{torn")
+
+
+def test_repair_leaves_the_file_of_a_writer_whose_name_differs_only_in_case(shell):
+    shell.put("rack.jsonl", a_row(), b"{torn")
+    other = build({"log": lambda folders: FolderLog(folders, writer="Rack")}, home=shell.root / "home")
+    found = shell.json("record", "repair", app=other)
+    assert (found["cut"], found["left"]) == ([], ["rack.jsonl"])
+    assert "left  rack.jsonl" in shell("record", "repair", app=other)
+    assert (shell.folder / "rack.jsonl").read_bytes().endswith(b"{torn")
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")

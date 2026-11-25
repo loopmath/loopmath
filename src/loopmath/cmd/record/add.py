@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 
@@ -13,27 +14,18 @@ def add(group: Any) -> None:
 
 def run(args: Any, app: Any) -> int:
     """Append the lines of a file. Exit 1 when a line was refused; the others are taken."""
-    from ..common import Stop, append, read_bytes
+    from ..common import append, read_lines
 
-    lines = given(read_bytes(args.file))
+    return append(args, app, [_shown(line) for line in read_lines(args.file)])
+
+
+def _shown(line: Any) -> Any:
+    """A line, or its text when its id cannot be printed, since it has half a character in it. No such line is taken, and
+    its refusal is printed."""
+    from ...contracts.lines import kind_of, line_id
+
     try:
-        return append(args, app, lines)
-    except BrokenPipeError:  # nobody reads what is printed; the lines are written
-        raise
-    except OSError as exc:
-        raise Stop(f"the log cannot be written: {exc}") from None
-
-
-def given(data: bytes) -> list[Any]:
-    """The JSON lines of a file, read by the rules of the log. A line that is not JSON is given as its text, so that it
-    is refused by itself."""
-    from ...contracts.lines import split
-    from ...ocp import finite
-
-    out: list[Any] = []
-    for _, text in split(data + b"\n")[0]:  # the last line of a file that is given whole is a line like the others
-        try:
-            out.append(finite.loads(text))
-        except (ValueError, RecursionError):
-            out.append(text)
-    return out
+        str(kind_of(line) and line_id(line)).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(line)
+    return line
