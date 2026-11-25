@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .study import STUDY_HELP, fit_of, refusals, study_folder, the_study
+from .study import STUDY_HELP, append, fit_of, refusals, study_folder, the_study
 
 BLANK_SCHEMA = "loopmath.score-sheet-blank/1"
 READ_SCHEMA = "loopmath.score-sheet-read/1"
@@ -60,7 +60,6 @@ def read(args: Any, app: Any) -> int:
     """Take the rows of filled forms into the log, and say which lines gave none. A form that is read again adds
     nothing."""
     from ...contracts import pipeline
-    from ...output import EXIT_OK, EXIT_USER
     from ...score import sheet, study
     from ..common import emit, now
 
@@ -70,12 +69,9 @@ def read(args: Any, app: Any) -> int:
         found = study.tables(app.store, app.log, name)
         given, not_used = sheet.read(found, [str(Path(f).expanduser()) for f in args.forms], args.plan)
         plan = study.plan(app.store, app.log, name, given, now(), allow_simulated=True)
-        report = app.log.append(plan.lines)
+        report = append(app, plan)
     counts = {k: v for k, v in plan.counts.items() if k != "runs"}
     payload = {"schema": READ_SCHEMA, "study": name, "new": counts, "not_used": not_used, "log": report.to_dict()}
     text = [f"study {name}: " + ", ".join(f"{n} new {what}" for what, n in counts.items())]
     text += [f"not used: {entry['kind']} {entry['id']!r} ({entry['source']}): {entry['reason']}" for entry in not_used]
-    text += [f"refused  {item.kind or 'line'} {item.id}: {item.reason}" for item in report.items
-             if item.status == "refused"]
-    emit(args, payload, "\n".join(text))
-    return EXIT_OK if report.ok else EXIT_USER
+    return emit(args, payload, "\n".join(text))

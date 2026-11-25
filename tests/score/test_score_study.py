@@ -7,9 +7,11 @@ from dataclasses import replace
 import pytest
 from study_shell import SMALL, Shell, change_rows, rows_of, same_tables, simulated
 
+from loopmath.app import build
 from loopmath.contracts import builders, pipeline, readings, state, testing
 from loopmath.eval import contracts as C
 from loopmath.eval.adapters import log as adapter
+from loopmath.output import EXIT_LOCKED
 from loopmath.score import study
 
 PLANTED = builders.Study(
@@ -171,6 +173,200 @@ def test_the_definition_of_a_study_can_change_and_its_rows_stay(shell, tmp_path)
     found = shell.tables("s")
     assert found.value["weights"] == {"clarity": 3.0} and len(found.scores) == 305
     assert len(study.known(shell.app.store)["s"]) == 2
+
+
+# What a folder holds, kept as it is.
+
+
+def edited(tmp_path, **changes):
+    """A copy of the small study with some of its tables changed: a function of the rows, by table file."""
+    folder = tmp_path / "study"
+    shutil.copytree(SMALL, folder)
+    for file, change in changes.items():
+        change_rows(folder, f"{file}.jsonl", change)
+    return folder
+
+
+def test_an_extension_is_there_after_as_it_was_before(shell, tmp_path):
+    folder = edited(tmp_path, scores=lambda rows: [{**rows[0], "ext": {}}, {**rows[1], "ext": {"a": {}}}, *rows[2:]])
+    shell.json("study", "import", folder, "--study", "s")
+    assert shell.json("study", "import", folder, "--study", "s")["log"]["written"] == 0
+    back = tmp_path / "back"
+    shell.json("study", "export", "s", "--out", back)
+    held = {r["id"]: r.get("ext") for r in rows_of(back, C.SCORES_FILE)}
+    given = {r["id"]: r.get("ext") for r in rows_of(folder, C.SCORES_FILE)}
+    assert held == given and held["s0001"] == {} and same_tables(study.read_folder(back), study.read_folder(folder))
+
+
+@pytest.mark.parametrize("before, after", [(True, 1), (False, 0), (1, True), ({"a": True}, {"a": 1})])
+def test_a_change_of_type_is_a_change(shell, tmp_path, before, after):
+    folder = edited(tmp_path, scores=lambda rows: [{**rows[0], "ext": {"flag": before}}, *rows[1:]])
+    shell.json("study", "import", folder, "--study", "s")
+    stamp = shell.stamp()
+    change_rows(folder, C.SCORES_FILE, lambda rows: [{**rows[0], "ext": {"flag": after}}, *rows[1:]])
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert "already with other content" in shell.err and shell.stamp() == stamp
+
+
+def test_a_number_that_is_the_same_is_no_change(shell, tmp_path):
+    folder = edited(tmp_path, scores=lambda rows: [{**rows[0], "ext": {"n": 1}}, *rows[1:]])
+    shell.json("study", "import", folder, "--study", "s")
+    change_rows(folder, C.SCORES_FILE, lambda rows: [{**rows[0], "ext": {"n": 1.0}}, *rows[1:]])
+    assert shell.json("study", "import", folder, "--study", "s")["log"]["written"] == 0
+
+
+def test_a_run_whose_id_looks_like_a_line_is_one_run_of_its_own(shell, tmp_path):
+    """A run named as the line of another one is, in a pair and in a reading."""
+    folder = simulated("pairs", tmp_path / "study")
+    run = rows_of(folder, C.RUNS_FILE)[0]["run"], rows_of(folder, C.RUNS_FILE)[1]["run"]
+    ids = {run[0]: "r1", run[1]: "s/run/r1"}
+
+    def named(row):
+        return {**row, **{m: ids.get(row[m], row[m]) for m in ("run", "a", "b") if m in row}}
+
+    for file in (C.RUNS_FILE, C.SCORES_FILE, C.PAIRS_FILE):
+        change_rows(folder, file, lambda rows: [named(row) for row in rows])
+    pair = {**rows_of(folder, C.PAIRS_FILE)[0], "id": "both", "call": "both", "a": "r1", "b": "s/run/r1"}
+    change_rows(folder, C.PAIRS_FILE, lambda rows: [*rows, pair])
+    shell.json("study", "import", folder, "--study", "s", "--allow-simulated")
+    back = tmp_path / "back"
+    shell.json("study", "export", "s", "--out", back)
+    assert same_tables(study.read_folder(back), study.read_folder(folder))
+    assert shell.json("study", "check", "s")["ok"]
+
+
+def test_a_run_added_later_with_the_name_of_a_line_is_another_run(shell, tmp_path):
+    first = study.read_folder(SMALL).runs[0]
+    folder = edited(tmp_path, runs=lambda rows: [{**first, "run": "r1"}], scores=lambda rows: [
+        {**r, "run": "r1"} for r in rows if r["run"] == first["run"]], pairs=lambda rows: [])
+    shell.json("study", "import", folder, "--study", "s")
+    change_rows(folder, C.RUNS_FILE, lambda rows: [*rows, {**first, "run": "s/run/r1", "cost_usd": 3.0}])
+    change_rows(folder, C.SCORES_FILE, lambda rows: [
+        *rows, {**rows[0], "id": "other", "call": "other", "run": "s/run/r1"}])
+    shell.json("study", "import", folder, "--study", "s")
+    assert same_tables(shell.tables("s"), study.read_folder(folder)) and shell.json("study", "check", "s")["ok"]
+
+
+def test_a_correction_of_a_reading_with_a_long_id_finds_it(shell, tmp_path):
+    long = "x" * 202
+    folder = edited(tmp_path, scores=lambda rows: [
+        {**rows[0], "id": long, "call": "first"}, *rows[1:],
+        {**rows[0], "id": "fix", "call": "fix", "replaces": long, "value": 1 - rows[0]["value"],
+         "observed_at": "2026-01-16T09:00:00-08:00"}])
+    shell.json("study", "import", folder, "--study", "s")
+    back = tmp_path / "back"
+    assert shell.json("study", "export", "s", "--out", back)["not_used"] == []
+    assert same_tables(study.read_folder(back), study.read_folder(folder))
+    assert shell.json("study", "check", "s")["ok"]
+
+
+def test_an_import_that_a_log_would_refuse_in_part_is_refused_whole(shell, tmp_path):
+    judge = "j" * 201
+    folder = tmp_path / "study"
+    shutil.copytree(SMALL, folder)
+    judges = json.loads((folder / "judges.json").read_text())
+    judges["judges"][1]["id"] = judge
+    (folder / "judges.json").write_text(json.dumps(judges))
+    for file in (C.SCORES_FILE, C.PAIRS_FILE):
+        change_rows(folder, file,
+                    lambda rows: [{**r, "judge": judge if r["judge"] == "judge-strong" else r["judge"]} for r in rows])
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert "140 problems; nothing was written" in shell.err and "judge: a name of at most 200" in shell.err
+    assert not list(shell.app.log.read()) and study.known(shell.app.store) == {}
+
+
+def test_an_import_is_not_written_to_a_log_that_moved(shell, monkeypatch):
+    real = study.plan
+
+    def plan(*args):
+        made = real(*args)
+        assert shell.app.log.append([testing.a_row("other")]).ok
+        return made
+
+    monkeypatch.setattr(study, "plan", plan)
+    shell("study", "import", SMALL, "--study", "s", code=EXIT_LOCKED)
+    assert "the log moved" in shell.err and [x["id"] for x in shell.app.log.read()] == ["other"]
+    monkeypatch.undo()
+    shell.json("study", "import", SMALL, "--study", "s")
+    assert same_tables(shell.tables("s"), study.read_folder(SMALL))
+
+
+# Several definitions of one study.
+
+
+def part(tmp_path, name, runs):
+    """A folder with some of the runs of the small study, and what was read of them."""
+    folder = tmp_path / name
+    shutil.copytree(SMALL, folder)
+    change_rows(folder, C.RUNS_FILE, lambda rows: [r for r in rows if r["run"] in runs])
+    change_rows(folder, C.SCORES_FILE, lambda rows: [r for r in rows if r["run"] in runs])
+    change_rows(folder, C.PAIRS_FILE, lambda rows: [r for r in rows if r["a"] in runs and r["b"] in runs])
+    return folder
+
+
+def joined(tmp_path, capsys, folders):
+    """Two machines that import parts of a study under one id, and the log that joins them."""
+    shells = [Shell(tmp_path / f"home{n}", capsys) for n in range(len(folders))]
+    for shell_, folder in zip(shells, folders):
+        shell_.json("study", "import", folder, "--study", "s")
+    return Shell(tmp_path / "joined", capsys, build(home=None, logs=[s.app.log.folder for s in shells]))
+
+
+def test_the_parts_of_a_study_in_two_logs_are_one_study(tmp_path, capsys):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    halves = runs[:8], runs[8:]
+    folders = [part(tmp_path, f"part{n}", half) for n, half in enumerate(halves)]
+    (folders[1] / "value.json").unlink()  # the newest definition has no value file, and that of the other is kept
+    shell_ = joined(tmp_path, capsys, folders)
+    found, whole = shell_.tables("s"), study.read_folder(SMALL)
+    inside = {pair["id"] for pair in whole.pairs if any({pair["a"], pair["b"]} <= set(half) for half in halves)}
+    whole.pairs = [pair for pair in whole.pairs if pair["id"] in inside]
+    assert found.not_used == [] and same_tables(found, whole)
+    back = tmp_path / "back"
+    shell_.json("study", "export", "s", "--out", back)
+    assert same_tables(study.read_folder(back), whole)
+
+
+def test_a_run_that_two_logs_describe_differently_is_reported_and_not_guessed(tmp_path, capsys):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    one, two = part(tmp_path, "one", runs[:2]), part(tmp_path, "two", runs[:2])
+    change_rows(two, C.RUNS_FILE, lambda rows: [{**rows[0], "cost_usd": 9.0}, *rows[1:]])
+    shell_ = joined(tmp_path, capsys, [one, two])
+    found = shell_.tables("s")
+    assert [r["run"] for r in found.runs] == [runs[1]] and runs[0] in {e["id"] for e in found.not_used}
+    assert not [r for r in found.scores if r["run"] == runs[0]]
+    said = shell_("study", "export", "s", "--out", tmp_path / "back")
+    assert f"not used: {runs[0]}" in said and "different content" in said
+    shell_("study", "import", one, "--study", "s", code=1)
+    assert f'"{runs[0]}": {adapter.UNLIKE}; give it a new run' in shell_.err
+
+
+def test_an_item_that_two_logs_describe_differently_is_reported_and_not_guessed(tmp_path, capsys):
+    folder, other = simulated("case-items", tmp_path / "one"), tmp_path / "two"
+    change_rows(folder, C.RUNS_FILE, lambda rows: [{**r, "simulated": False} for r in rows])
+    shutil.copytree(folder, other)
+    item = rows_of(folder, C.ITEMS_FILE)[0]["id"]
+    change_rows(other, C.ITEMS_FILE, lambda rows: [{**rows[0], "ext": {"n": 2}}, *rows[1:]])
+    shell_ = joined(tmp_path, capsys, [folder, other])
+    found, whole = shell_.tables("s"), study.read_folder(folder)
+    assert {e["id"] for e in found.not_used if e["reason"] == adapter.UNLIKE} == {item}
+    assert [r["id"] for r in found.items] == [r["id"] for r in whole.items if r["id"] != item]
+    of = {r["id"] for r in whole.scores if r.get("item") == item}
+    assert of and {r["id"] for r in found.scores} == {r["id"] for r in whole.scores} - of
+    assert len(found.not_used) == 1 + len(of)
+
+
+def test_a_definition_that_would_leave_readings_out_is_refused(shell, tmp_path):
+    shell.json("study", "import", SMALL, "--study", "s")
+    folder = tmp_path / "study"
+    shutil.copytree(SMALL, folder)
+    rubric = json.loads((folder / "rubric.json").read_text())
+    next(c for c in rubric["components"] if c["id"] == "depth")["scale"]["range"] = [0, 20]
+    (folder / "rubric.json").write_text(json.dumps(rubric))
+    stamp, before = shell.stamp(), shell.tables("s")
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert "77" in shell.err and "leave" in shell.err and "nothing was written" in shell.err
+    assert shell.stamp() == stamp and same_tables(shell.tables("s"), before) and len(before.scores) == 305
 
 
 # A study that others wrote.

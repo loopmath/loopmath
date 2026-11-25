@@ -7,7 +7,7 @@ The mapping
 -----------
 - A study has an id. Its definition is one document, `{rubric, judges, value, items, runs}`: the rubric, the judges and
   the value file, and the rows of items.jsonl and of runs.jsonl, whole, in the schemas of `contracts.py`. Only the
-  rubric and the judges are required.
+  rubric and the judges are required. A log that was joined of two has a definition of each: `join` makes one of them.
 - A run is a run line. A run that the definition lists has that row. Any other is made from its document by
   `ocp.run_row`.
 - A reading with a number is a score line: `name` is the component, and `judge`, `value`, `call`, `step`, `item`,
@@ -48,6 +48,7 @@ SCALE = "its scale is not the component's"
 DIRECTION = "its direction is not the component's"
 NO_RUN_ROW = "its run cannot be read as a run of a study"
 TWICE = "another line of the study has its id"
+UNLIKE = "the definitions of the study in the log give it different content"
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})")
 _FILE = "the definition"
 
@@ -131,17 +132,40 @@ def definition_of(value: Any, file: str = _FILE) -> Tables:
     return out
 
 
+def join(definitions: Sequence[Any]) -> tuple[Any, dict[str, list[str]]]:
+    """The definitions of one study, the newest last, as one, and the ids of the items and of the runs that two of them
+    give different content. Such a row is not in it: which of the two is right is not guessed. The other items and runs
+    are those of all of them, the rubric and the judges those of the newest, and the value file the newest there is."""
+    if len(definitions) == 1:
+        return definitions[0], {}
+    found = [definition_of(value) for value in definitions]
+    out: dict[str, Any] = {"rubric": found[-1].rubric, "judges": found[-1].judges}
+    out["value"] = next((one.value for one in reversed(found) if one.value is not None), None)
+    unlike: dict[str, list[str]] = {}
+    for name, key in (("items", "id"), ("runs", "run")):
+        rows: dict[str, dict] = {}
+        given = [row for one in found for row in getattr(one, name)]
+        bad = {row[key] for row in given if not same(rows.setdefault(row[key], row), row)}
+        out[name] = [row for ident, row in rows.items() if ident not in bad]
+        unlike[name] = sorted(bad)
+    return out, unlike
+
+
 # ---------------------------------------------------------------------------------------------------
 # A log's lines to the tables
 
-def tables(study: str, definition: Any, documents: Mapping[str, dict], readings: Iterable[Mapping[str, Any]]) -> Tables:
+def tables(study: str, definition: Any, documents: Mapping[str, dict], readings: Iterable[Mapping[str, Any]],
+           unlike: Mapping[str, Sequence[str]] | None = None) -> Tables:
     """The tables of a study, from its definition, the document of every run by the id of its line, and its readings (a
     score line without `schema` and `kind`). The answer does not depend on the order of the readings. The runs that the
-    definition lists come first, in its order, then the others in the order of the documents."""
+    definition lists come first, in its order, then the others in the order of the documents. What `unlike` names, as
+    `join` gives it, is not used, nor is a reading of it."""
     out = definition_of(definition)
     readings = sorted(readings, key=lambda r: (_instant(r["at"]), r["id"]))
-    names = _run_names(study, out.runs, documents, readings)
-    listed = {row["run"] for row in out.runs}
+    bad = {name: set((unlike or {}).get(name, ())) for name in ("items", "runs")}
+    out.not_used += [{"id": ident, "reason": UNLIKE} for name in ("runs", "items") for ident in sorted(bad[name])]
+    names = _run_names(study, [*out.runs, *({"run": ident} for ident in sorted(bad["runs"]))], documents, readings)
+    listed = {row["run"] for row in out.runs} | bad["runs"]
     unread: set[str] = set()
     for line, document in documents.items():
         if line not in names or names[line] in listed:
@@ -152,17 +176,21 @@ def tables(study: str, definition: Any, documents: Mapping[str, dict], readings:
         except C.ContractError:
             unread.add(line)
     ids = _names(study, "score", [r["id"] for r in readings])
+    for reading in readings:  # a whole record says its own id, also where its line's id is a digest
+        record = reading.get("raw")
+        if isinstance(record, dict) and record.get("schema") == C.SCHEMA_SCORES and isinstance(record.get("id"), str):
+            ids[reading["id"]] = record["id"]
     taken: dict[str, set[str]] = {"scores": set(), "pairs": set()}
     for reading in readings:
         try:
             why = NO_RUN_ROW if reading["run"] in unread else None
             if why is None:
-                table, row = _record(reading, names) or ("scores", None)
+                table, row = _record(study, reading, names) or ("scores", None)
                 why = _why_not(reading, out.rubric) if row is None else None
                 if why is None:
                     row = row or C.validate_score(_score(study, reading, out.rubric, names, ids),
                                                   f"line {reading['id']}")
-                    why = TWICE if row["id"] in taken[table] else None
+                    why = TWICE if row["id"] in taken[table] else _of_unlike(row, bad)
                 if why is None:
                     taken[table].add(row["id"])
                     getattr(out, table).append(row)
@@ -173,15 +201,26 @@ def tables(study: str, definition: Any, documents: Mapping[str, dict], readings:
     return out
 
 
-def _record(reading: Mapping[str, Any], names: Mapping[str, str]) -> tuple[str, dict] | None:
-    """The table and the row of a reading that holds a whole record, else None. Its runs may be named by their lines."""
+def _of_unlike(row: Mapping[str, Any], bad: Mapping[str, set[str]]) -> str | None:
+    """Why a row cannot be used that is about a run or an item which the definitions give different content, or None."""
+    for what, name, members in (("run", "runs", ("run", "a", "b")), ("item", "items", ("item",))):
+        found = [row[m] for m in members if row.get(m) in bad[name]]
+        if found:
+            return f'its {what} "{found[0]}" is not used: {UNLIKE}'
+    return None
+
+
+def _record(study: str, reading: Mapping[str, Any], names: Mapping[str, str]) -> tuple[str, dict] | None:
+    """The table and the row of a reading that holds a whole record, else None. The runs of one that others wrote may be
+    named by their lines."""
     record = reading.get("raw")
     schema = record.get("schema") if isinstance(record, dict) else None
     if schema not in (C.SCHEMA_SCORES, C.SCHEMA_PAIRS):
         return None
     pair = schema == C.SCHEMA_PAIRS
-    runs = {m: names.get(record[m], record[m]) for m in (("a", "b") if pair else ("run",))
-            if isinstance(record.get(m), str)}
+    ours = own_id(study, "pair" if pair else "score", reading["id"]) is not None
+    runs = {} if ours else {m: names.get(record[m], record[m]) for m in (("a", "b") if pair else ("run",))
+                            if isinstance(record.get(m), str)}
     row = {**copy.deepcopy(record), **runs}
     place = f"line {reading['id']}: raw"
     return ("pairs", C.validate_pair(row, place)) if pair else ("scores", C.validate_score(row, place))
@@ -212,7 +251,10 @@ def _run_names(study: str, runs: Sequence[Mapping[str, Any]], documents: Mapping
     for reading in readings:  # both runs of a comparison
         record = reading.get("raw")
         if isinstance(record, dict) and record.get("schema") == C.SCHEMA_PAIRS:
-            named += [record[m] for m in ("a", "b") if isinstance(record.get(m), str) and record[m] in documents]
+            both = [record[m] for m in ("a", "b") if isinstance(record.get(m), str)]
+            if own_id(study, "pair", reading["id"]) is not None:
+                both = [run_line(study, run, documents) for run in both]
+            named += [line for line in both if line in documents]
     rest = [line for line in dict.fromkeys(named) if line not in out]
     taken = {*out.values(), *(row["run"] for row in runs)}
     for line, own in _names(study, "run", rest).items():
@@ -280,7 +322,7 @@ def _score(study: str, reading: Mapping[str, Any], rubric: dict, runs: Mapping[s
     cost = reading.get("cost")
     if isinstance(cost, dict) and cost.get("usd") is not None:
         row["cost_usd"] = cost["usd"]
-    if reading.get("ext"):
+    if isinstance(reading.get("ext"), dict):
         row["ext"] = copy.deepcopy(reading["ext"])
     return row
 
@@ -306,12 +348,15 @@ def to_lines(study: str, given: Tables, before: Any = None, documents: Mapping[s
             definition[name] = merged
     out = Lines(definition)
     at: dict[str, str] = {}
+    taken: set[str] = set()  # the lines of other runs of the study
     for row in definition.get("runs", []):
         line = run_line(study, row["run"], held)
-        if line is None or (line == row["run"] and place_of(held[line]) != (row["input"], row["arm"])):
+        if line is None or line in taken or (
+                line == row["run"] and place_of(held[line]) != (row["input"], row["arm"])):
             line = line_id(study, "run", row["run"])
             out.runs.append(_row(study, line, row))
         at[row["run"]] = line
+        taken.add(line)
 
     def of(run: str) -> str:
         """The line of a run: one the definition lists, or one that is in the log alone."""
@@ -330,7 +375,7 @@ def to_lines(study: str, given: Tables, before: Any = None, documents: Mapping[s
         line.update(value=row["value"], **scale, better=comp["better"], call=row["call"])
         if target is not None:
             line["replaces"] = scores[target]["id"]
-        line.update({m: copy.deepcopy(row[m]) for m in ("item", "assignment", "ext") if row.get(m)})
+        line.update({m: copy.deepcopy(row[m]) for m in ("item", "assignment", "ext") if row.get(m) is not None})
         if row["step"] != C.FINAL:
             line["step"] = row["step"]
     out.scores += scores.values()
@@ -352,11 +397,20 @@ def _plain(study: str, row: Mapping[str, Any], comp: Mapping[str, Any] | None, l
     return scale if fine and low <= row["value"] <= high else None
 
 
+def same(one: Any, two: Any) -> bool:
+    """Whether two JSON values are equal. A truth value is no number: `true` is not 1, as 1 is 1.0."""
+    if isinstance(one, dict) and isinstance(two, dict):
+        return one.keys() == two.keys() and all(same(one[k], two[k]) for k in one)
+    if isinstance(one, list) and isinstance(two, list):
+        return len(one) == len(two) and all(map(same, one, two))
+    return isinstance(one, bool) == isinstance(two, bool) and one == two
+
+
 def merge(old: Sequence[dict], new: Sequence[dict], name: str, key: str) -> list[dict]:
     """The rows of a table and new ones, by their key. One that is there with other content is a refusal."""
     held = {row[key]: row for row in old}
     for row in new:
-        if held.setdefault(row[key], row) != row:
+        if not same(held.setdefault(row[key], row), row):
             raise C.ContractError(name, f'"{row[key]}"', "it is in the study already with other content",
                                   f"give a changed one a new {key}", "changed")
     return list(held.values())

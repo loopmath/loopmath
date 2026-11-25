@@ -60,7 +60,7 @@ def import_(args: Any, app: Any) -> int:
     """Take the study of a folder. It is taken whole or refused, and what the log has already is not written again."""
     from ...contracts import pipeline
     from ...contracts.lines import is_name
-    from ...output import EXIT_OK, EXIT_USER
+    from ...output import EXIT_USER
     from ...score import study
     from ..common import Stop, emit, now
 
@@ -70,17 +70,23 @@ def import_(args: Any, app: Any) -> int:
         given = study.read_folder(Path(args.folder).expanduser(), args.rubric, args.judges, args.value)
         pipeline.refresh(app)
         plan = study.plan(app.store, app.log, args.study, given, now(), args.allow_simulated)
-        if plan.lines:
-            app.log.attach(plan.definition)
-        report = app.log.append(plan.lines)
+        report = append(app, plan)
     payload = {"schema": IMPORT_SCHEMA, "study": args.study, "new": plan.counts, "log": report.to_dict()}
     text = [f"study {args.study}: " + ", ".join(f"{n} new {name}" for name, n in plan.counts.items()),
-            f"written {report.count('written')}, unchanged {report.count('unchanged')}, "
-            f"refused {report.count('refused')}"]
-    text += [f"refused  {item.kind or 'line'} {item.id}: {item.reason}" for item in report.items
-             if item.status == "refused"]
-    emit(args, payload, "\n".join(text))
-    return EXIT_OK if report.ok else EXIT_USER
+            f"written {report.count('written')}, unchanged {report.count('unchanged')}"]
+    return emit(args, payload, "\n".join(text))
+
+
+def append(app: Any, plan: Any) -> Any:
+    """Append a plan that was made of the log at the last refresh, whole or not at all."""
+    from ...output import EXIT_LOCKED
+    from ...score import study
+    from ..common import Stop
+
+    report = study.append(app.log, plan, app.store.as_of["log"])
+    if report.moved:
+        raise Stop("the log moved while the study was read, so nothing was written", EXIT_LOCKED, "try again")
+    return report
 
 
 def export(args: Any, app: Any) -> int:
@@ -150,9 +156,8 @@ def refusals() -> Iterator[None]:
     except study.NoStudy as exc:
         raise Stop(f"there is no study {exc.args[0]!r}", EXIT_NOT_FOUND) from None
     except study.Refused as exc:
-        more = len(exc.problems) - 1
-        raise Stop("\n".join(map(tools.say, exc.problems)), hint=None if not more else
-                   f"{more + 1} problems; nothing was written") from None
+        more = f"{len(exc.problems)} problems; " if len(exc.problems) > 1 else ""
+        raise Stop("\n".join(map(tools.say, exc.problems)), hint=f"{more}nothing was written") from None
 
 
 def the_study(app: Any, named: str | None) -> str:
