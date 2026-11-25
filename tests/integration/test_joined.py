@@ -55,11 +55,23 @@ def joins(c, name: str):
     return step
 
 
-def prior_line(c, name: str, value: float, sd: float = 0.02, ident: str = "p-1", minute: int = 5) -> dict:
-    """A stated prior: this candidate's quality is `value` above the base's, give or take `sd`."""
-    said = {"about": "quality", "candidate": name, "versus": c.frame.base, "value": value, "sd": sd}
-    return {"schema": LOG_SCHEMA, "kind": "experiment", "event": "prior", "id": ident, "experiment": c.experiment,
-            "statement": said, "at": at_minute(c.frame.plan.start, minute)}
+def states(c, name: str, value: float, sd: float = 0.02) -> str:
+    """The customer states that this candidate's quality is `value` above the base's, give or take `sd`. Gives the id
+    of the line that `prior state` wrote."""
+    step = c.seam.cmd("prior", "state", "--experiment", c.experiment, "--about", "quality", "--candidate", name,
+                      "--versus", c.frame.base, f"--value={value!r}", f"--sd={sd!r}")
+    assert step.code == 0 and step.data["written"], step.said
+    return step.data["statement"]["line"]
+
+
+def earlier(c, scores: Mapping[str, float], count: int = 12):
+    """The customer gives scores from before the experiment: `count` of each candidate, all the same. Gives the answer
+    of `prior from-scores`."""
+    rows = [{"candidate": name, "value": value} for name, value in scores.items() for _ in range(count)]
+    step = c.seam.cmd("prior", "from-scores", "--experiment", c.experiment, "--file",
+                      c.seam.file("earlier-scores.jsonl", rows))
+    assert step.code == 0 and step.data["written"], step.said
+    return step
 
 
 def study_readings(c, value: float = 0.0) -> list[dict]:
@@ -286,22 +298,48 @@ def test_06_a_stated_prior_moves_the_belief_is_no_run_and_is_in_the_log(shop):
     c = shop.customer()
     c.lap()
     before, asked = quality(c, "new"), c.ask()
-    line = prior_line(c, "new", -0.3)  # the truth is 0.3 above the base; this says 0.3 below
-    written(c, line)
+    line = states(c, "new", -0.3)  # the truth is 0.3 above the base; this says 0.3 below
     after = c.ask()
     assert quality(c, "new") < before - 0.05
     assert rests_on(after.data, "new") == rests_on(asked.data, "new") and after.data["spent"] == asked.data["spent"]
-    assert line["id"] in [json.loads(text)["id"] for text in c.seam.lines("experiment")]
+    assert line in [json.loads(text)["id"] for text in c.seam.lines("experiment")]
 
 
 def test_06_a_stated_prior_alone_gives_no_verdict(shop):
     c = shop.customer()
-    written(c, prior_line(c, "new", 0.4, sd=0.001))
+    states(c, "new", 0.4, sd=0.001)
     answer = c.ask()
     assert answer.data["action"] == "run", answer.out
     assert rests_on(answer.data, "new")["prior_only"] and "prior" in json.dumps(answer.data["warnings"])
     stop = c.play()
     assert stop.data["action"] == "stop" and runs_of(stop, "new") > 0
+
+
+@pytest.mark.capability(stage=3, station="prior, engine-parts, decide-many")
+def test_07_earlier_scores_move_the_first_answers(shop):
+    c = shop.customer()
+    was = c.ask()
+    given = earlier(c, {"old": 0.5, "new": 0.8})
+    assert {said["candidate"] for said in given.data["statements"]} == {"old", "new"}
+    first = c.ask()
+    assert first.data["action"] == "run" and first.data["spent"] == was.data["spent"]
+    assert all(rests_on(first.data, name)["own_runs"] == 0 for name in c.names)
+    assert quality(c, "new") - quality(c, "old") > 0.1  # with no run, the belief has what the scores said
+
+
+def test_07_earlier_scores_never_decide_alone(shop):
+    c = shop.customer()
+    given = earlier(c, {"old": 0.9, "new": 0.1}, count=200)  # the truth is the other way round, and no weight is given
+    assert given.data["most_runs"] <= c.frame.experiment.get("min_runs", given.data["most_runs"])
+    first = c.ask()
+    assert first.data["action"] == "run", first.out  # many scores, and still no verdict before a run
+    assert all(rests_on(first.data, name)["own_runs"] == 0 for name in c.names)
+    stop = c.play()
+    assert stop.data["action"] == "stop" and all(runs_of(stop, name) > 0 for name in ("old", "new"))
+    assert stop_of(stop) != ("keep", "old") or runs_of(stop, "new") >= given.data["most_runs"]
+    again = c.seam.cmd("prior", "from-scores", "--experiment", c.experiment, "--file",
+                       c.seam.file("more.jsonl", [{"candidate": "new", "value": 0.2}]))
+    assert again.code != 0 and "prior remove" in again.said  # to count some twice would weigh too much
 
 
 def test_11_a_judge_study_on_the_experiment_s_own_runs_changes_nothing_in_next(shop):
@@ -323,14 +361,24 @@ def test_11_a_judge_study_on_the_experiment_s_own_runs_changes_nothing_in_next(s
 def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(shop):
     c = shop.customer()
     c.lap(), c.lap()
-    written(c, prior_line(c, "new", 0.1, sd=0.2))
+    states(c, "new", 0.1, sd=0.2)
+    other = shop.customer(change=named("elsewhere"))  # another organization, which shares its runs
+    other.lap(), other.lap()
+    other.seam.app.home.mkdir(parents=True, exist_ok=True)  # a fake log keeps its lines in its hands: no folder
+    shared = str(other.seam.scratch / "shared.json")
+    sent = other.seam.cmd("prior", "export", "--out", shared)
+    assert sent.code == 0, sent.said
+    taken = c.seam.cmd("prior", "import", shared)
+    assert taken.code == 0 and taken.data["written"] and taken.data["runs"] > 0, taken.said
     assert c.seam.cmd("score", "add", c.seam.file("study.jsonl", study_readings(c))).code == 0
     stop = c.play()
     acted = c.act(stop)
     assert acted is not None and acted.code == 0, acted and acted.said
-    answer, told = c.ask(), describe(c)
+    answer, told, priors = c.ask(), describe(c), c.seam.cmd("prior", "show", "--experiment", c.experiment)
+    assert priors.code == 0 and [held["runs"] for held in priors.data["shared"]] == [taken.data["runs"]]
     assert c.seam.forget_store() or "self rebuild" in c.seam.unbuilt
     assert c.ask().out == answer.out and describe(c).out == told.out
+    assert c.seam.cmd("prior", "show", "--experiment", c.experiment).out == priors.out
     assert checks.rebuilt(c, answer) == []
     assert checks.rebuilt(c, told, "describe", "--experiment", c.experiment) == []
 
