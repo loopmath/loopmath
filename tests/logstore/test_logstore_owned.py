@@ -198,6 +198,35 @@ def test_nothing_is_deleted_below_a_link(tmp_path):
     assert list((tmp_path / "away").iterdir()) == []
 
 
+def test_a_folder_that_becomes_a_link_in_the_middle_of_a_delete_is_not_followed(tmp_path, monkeypatch):
+    for place in ("store/gen/runs", "theirs/runs"):
+        (tmp_path / place).mkdir(parents=True)
+        (tmp_path / place / "x").write_text(place)
+    look = os.stat
+
+    def swapped(path, *given, **more):
+        if path == "x":  # it was found to be a plain file, and now the generation is a link to another folder
+            (tmp_path / "store" / "gen").rename(tmp_path / "store" / "moved")
+            (tmp_path / "store" / "gen").symlink_to(tmp_path / "theirs")
+        return look(path, *given, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", swapped)
+        owned.delete_file(tmp_path / "store", "gen", "runs", "x")
+    assert files_of(tmp_path / "theirs") == {"runs/x": b"theirs/runs"}
+    assert files_of(tmp_path / "store" / "moved") == {}
+
+
+def test_every_folder_that_was_opened_is_closed(tmp_path):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "link").symlink_to(tmp_path / "a" / "b")
+    before = sorted(os.listdir("/dev/fd"))
+    for names in (("a", "b", "x"), ("a", "link", "x"), ("a", "none", "x"), ("a",), ("none", "x")):
+        owned.delete_file(tmp_path, *names)
+        owned.delete_folder(tmp_path, *names)
+    assert sorted(os.listdir("/dev/fd")) == before
+
+
 def test_answers_that_are_a_link_are_not_written_to_and_not_taken_out(tmp_path, monkeypatch):
     home = tmp_path / "home"
     store = LogStore(home)

@@ -1,6 +1,7 @@
 """How the store writes and deletes: its own plain files, in folders that are folders and not links.
 
-Each check is made by path, right before the write or the delete. What is in doubt stays where it is.
+A delete is made in a folder that was opened without following a link, and so was every folder on the way to it. What is
+in doubt stays where it is.
 """
 
 from __future__ import annotations
@@ -10,9 +11,11 @@ import errno
 import os
 import stat
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from ..store.lock import atomic_write_bytes
+
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def _is(path: Path, kind: Callable[[int], bool]) -> bool:
@@ -56,16 +59,37 @@ def replace(path: Path, data: bytes) -> None:
 
 def delete_file(top: Path, *names: str) -> None:
     """Delete a plain file below a folder, unless that folder or one on the way is a link."""
-    if _reached(top, names) and is_file(top.joinpath(*names)):
-        top.joinpath(*names).unlink(missing_ok=True)
+    with _opened(top, names[:-1]) as folder:
+        if folder is not None:
+            with contextlib.suppress(FileNotFoundError):
+                if stat.S_ISREG(os.stat(names[-1], dir_fd=folder, follow_symlinks=False).st_mode):
+                    os.unlink(names[-1], dir_fd=folder)
 
 
 def delete_folder(top: Path, *names: str) -> None:
     """Delete a folder below a folder when nothing is in it, unless one on the way is a link, or it is one itself."""
-    if _reached(top, names):
-        with contextlib.suppress(OSError):
-            os.rmdir(top.joinpath(*names))
+    with _opened(top, names[:-1]) as folder:
+        if folder is not None:
+            with contextlib.suppress(OSError):
+                os.rmdir(names[-1], dir_fd=folder)
 
 
-def _reached(top: Path, names: tuple[str, ...]) -> bool:
-    return all(is_folder(top.joinpath(*names[:n])) for n in range(len(names)))
+@contextlib.contextmanager
+def _opened(top: Path, names: tuple[str, ...]) -> Iterator[int | None]:
+    """A folder below a folder, opened with no link on the way. None when one is a link or is not there."""
+    held: int | None = None
+    try:
+        held = os.open(top, _FOLDER)
+        for name in names:
+            inner = os.open(name, _FOLDER, dir_fd=held)
+            os.close(held)
+            held = inner
+    except OSError:
+        if held is not None:
+            os.close(held)
+        held = None
+    try:
+        yield held
+    finally:
+        if held is not None:
+            os.close(held)
