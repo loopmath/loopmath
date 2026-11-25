@@ -394,10 +394,51 @@ def test_what_is_planned_and_what_is_printed_is_one_number(names):
         assert answer["action"] == "stop" and n >= 3
 
 
-def test_a_take_that_says_no_price_is_planned_at_the_price_of_now():
+def cheap(one, run, usd=0.5, **more):
+    """Record a run that costs much less than its hint."""
+    one.put(*one.draw({**run, **more}, cost={"usd": usd}).lines)
+
+
+def test_only_the_run_of_the_take_that_holds_gives_its_dollars_back():
+    """Two writers take the same three runs, and their logs are joined. What the later one runs does not free what the
+    earlier one is going to pay."""
+    one = loop(hinted("a", "b", "c"), builders.Plan(budget={"runs": 100, "usd": 30.5}), seed=1)
+    answer = one.ask()
+    first, second = take(one, answer, "ana", 0), take(one, answer, "bo", 1)
+    assert first["id"] != second["id"] and one.ask()["budget"]["usd_left"] == pytest.approx(0.5)
+    cheap(one, second["runs"][0])
+    state, after = one.look().state, one.ask()
+    assert len(state.takes.twice) == 3 and all(r["id"] not in state.runs for r in first["runs"])
+    assert after["action"] == "wait" and after["budget"]["usd_left"] == 0.0
+    cheap(one, first["runs"][0])
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(30.5 - 1.0 - 20.0)
+    one.act("overrule", None, target=first["id"])  # now the later one holds, and one of its runs is here
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(30.5 - 1.0 - 20.0)
+    one.act("overrule", None, target=second["id"])
+    assert one.ask()["budget"]["usd_left"] == pytest.approx(29.5)
+
+
+@pytest.mark.parametrize("arrived,left", [(0, 0.0), (1, 9.5), (2, 19.0)])
+def test_a_take_that_prices_no_run_keeps_its_quote(arrived, left):
+    """The whole of it while all of its runs are out, and an equal share for each run after that."""
+    one = loop(hinted("a", "b", "c"), builders.Plan(budget={"runs": 100, "usd": 30.5}), seed=1)
+    answer = one.ask()
+    assert answer["price_usd"]["usd"] == 30.0
+    line = take(one, answers.seal({**answer, "numbers": {}}))
+    cheap(one, answer["runs"][0], id="another", pair=f"{answer['runs'][0]['task_id']}#9")
+    for run in line["runs"][:arrived]:
+        cheap(one, run)
+    after = one.ask()
+    assert after["budget"]["usd_left"] == pytest.approx(left) and after["action"] in ("wait", "run")
+    assert after["action"] == "wait" or after["price_usd"]["usd"] <= left
+    assert arrived or after["action"] == "wait"
+
+
+def test_a_take_that_says_no_price_at_all_is_planned_at_the_price_of_now():
     one = loop(hinted("a", "b", "c"), builders.Plan(budget={"runs": 100, "usd": 60.0}), seed=1)
     answer = one.ask()
-    take(one, answers.seal({**answer, "numbers": {}}))
+    none = {"usd": None, "why": "no price can be planned for a run"}
+    take(one, answers.seal({**answer, "numbers": {}, "price_usd": none}))
     assert one.ask()["budget"]["usd_left"] == pytest.approx(30.0)
 
 

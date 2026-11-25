@@ -22,9 +22,9 @@ def planned(experiment: Experiment, engine: Any, state: st.LoopState, runs: Sequ
 
 class Purse:
     """`goals.left`, less what was taken and is not here yet, and for a plan less what is kept for later. A run that was
-    taken is going to be paid, so what it was planned to cost when it was taken is spent; `goals.left` counts such a run
-    among the runs that are made and not among the dollars. With nothing taken and nothing kept, `fits` is
-    `goals.fits`."""
+    taken is going to be paid, so what it was planned to cost when it was taken is spent until it is here or the take is
+    overruled; `goals.left` counts such a run among the runs that are made and not among the dollars. With nothing taken
+    and nothing kept, `fits` is `goals.fits`."""
 
     def __init__(self, experiment: Experiment, engine: Any, state: st.LoopState) -> None:
         self.experiment, self.engine, self.state = experiment, engine, state
@@ -35,15 +35,22 @@ class Purse:
             self.left["usd_left"] = max(0.0, self.left["usd_left"] - math.fsum(self._taken()))
 
     def _taken(self) -> Iterator[float]:
-        """What each run that is taken was planned to cost. A take that says nothing is priced as of now."""
-        said = {run["id"]: line["answer"]["numbers"] for line in self.state.decisions if line["did"] == "take"
-                for run in line["runs"]}
-        for key in self.state.outstanding():
-            if key[0] in self.experiment.names:
-                run = next(r for r in self.state.takes.held[key] if r not in self.state.runs)
-                each = (said.get(run) or {}).get("planned_usd")
-                usd = each.get(key[0]) if isinstance(each, dict) else None
-                yield usd if is_amount(usd) else self.price([key[0]]) or 0.0
+        """What each run that a take holds and that is not here was planned to cost, whoever filled its key. A take that
+        does not say it for each run says what all of them cost together, and each of them has an equal share of that.
+        One that says nothing is priced as of now."""
+        held = self.state.takes.runs
+        for line in self.state.decisions:
+            for run in line["runs"] if line["did"] == "take" else ():
+                if run["id"] not in held or run["id"] in self.state.runs:
+                    continue
+                each, usd = line["answer"]["numbers"].get("planned_usd"), line["answer"]["price_usd"]["usd"]
+                own = each.get(run["arm"]) if isinstance(each, dict) else None
+                if is_amount(own):
+                    yield own
+                elif is_amount(usd):
+                    yield usd / len(line["runs"])
+                elif run["arm"] in self.experiment.names:
+                    yield self.price([run["arm"]]) or 0.0
 
     def shown(self, answer: Mapping[str, Any]) -> dict[str, Any]:
         """An answer with what is left as it is planned with."""
