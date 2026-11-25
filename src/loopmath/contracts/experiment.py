@@ -13,8 +13,10 @@ from typing import Any, Iterable, Mapping
 from ..harness_runs import rows
 from ..ocp import conformance
 from ..ocp.canonical import flow_digest
-from . import SOFTWARE, warnings
-from .lines import candidate_problems
+from . import LOG_SCHEMA, SOFTWARE, warnings
+from . import prices as price_tables
+from .canon import canonical, sha256, short
+from .lines import Line, candidate_problems
 from .readings import OUTCOME
 from .times import START
 from .values import MAX_ID, is_amount, is_name, is_number, near, range_problem, unknown
@@ -383,6 +385,17 @@ def from_input(given: Mapping[str, Any]) -> dict[str, Any]:
     if errors:
         raise BadInput(errors)
     return doc
+
+
+def define_line(given: Mapping[str, Any], *, at: str, prices: Any) -> tuple[Line, bytes]:
+    """The line that defines an experiment, and the bytes of the flow document it names, which are attached to the log
+    first. The line's id is made from the experiment's id and the document, so defining the same thing twice is one line.
+    `prices` is a price table. Raises BadInput."""
+    data = canonical(from_input(given)).encode("utf-8")
+    sha = sha256(data)
+    return {"schema": LOG_SCHEMA, "kind": "experiment", "event": "define", "experiment": given["id"],
+            "id": short("e_", [given["id"], sha]), "document": {"sha256": sha}, "at": at,
+            "as_of": {"prices": price_tables.digest(prices), "software": SOFTWARE}}, data
 
 
 def _goal(given: Mapping[str, Any], scoring: Mapping[str, Any], base: str | None) -> dict[str, Any]:

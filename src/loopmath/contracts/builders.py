@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from . import LOG_SCHEMA, SOFTWARE
+from . import LOG_SCHEMA
 from . import experiment as experiments
 from . import prices as price_tables
 from .canon import canonical, sha256, short
@@ -166,13 +166,8 @@ def experiment_input(truth: Truth, plan: Plan) -> dict[str, Any]:
 
 
 def define_line(given: Mapping[str, Any], at: str = START, prices: Any = None) -> tuple[Line, bytes]:
-    """The line that defines an experiment, and the document it names. `prices` is a table, the packaged one when none is
-    given."""
-    data = canonical(experiments.from_input(given)).encode("utf-8")
-    table = prices if prices is not None else price_tables.load()
-    return {"schema": LOG_SCHEMA, "kind": "experiment", "event": "define", "experiment": given["id"],
-            "id": short("e_", [given["id"], sha256(data)]), "document": {"sha256": sha256(data)}, "at": at,
-            "as_of": {"prices": price_tables.digest(table), "software": SOFTWARE}}, data
+    """`experiment.define_line`, with a time and the packaged price table when none are given."""
+    return experiments.define_line(given, at=at, prices=prices if prices is not None else price_tables.load())
 
 
 def _unit_to_scale(value: float, plan: Plan) -> float:

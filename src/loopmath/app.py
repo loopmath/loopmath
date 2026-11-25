@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -25,6 +26,26 @@ class NotReal(ValueError):
     """There is no real implementation of an interface yet."""
 
 
+class BadConfig(ValueError):
+    """The config file in the root folder cannot be used."""
+
+
+def folders_in_config(home: Path) -> tuple[Path, ...]:
+    """The folders of the log that `config.toml` in the root folder names, as `folders` under `[log]`. A path that is not
+    absolute starts at the root folder."""
+    path = home / "config.toml"
+    try:
+        held = tomllib.loads(path.read_text("utf-8")).get("log")
+    except FileNotFoundError:
+        return ()
+    except (OSError, ValueError) as exc:
+        raise BadConfig(f"{path}: {exc}") from None
+    named = held.get("folders", []) if isinstance(held, dict) else [] if held is None else None
+    if not isinstance(named, list) or not all(isinstance(x, str) and x for x in named):
+        raise BadConfig(f"{path}: [log] folders must be a list of folders")
+    return tuple(home / Path(x).expanduser() for x in named)
+
+
 def _fakes() -> dict[str, Callable[..., Any]]:
     from .contracts import fakes
 
@@ -37,7 +58,7 @@ def _fakes() -> dict[str, Callable[..., Any]]:
 @dataclass
 class App:
     """The application. `home` is the root folder. `logs` are the log's folders, the first one written to and the others
-    only read; with none, it is `home/log`. `prices` is the path of a price table file, or None for the packaged one; it
+    only read; with none they are those in the config file, else `home/log`. `prices` is the path of a price table file, or None for the packaged one; it
     is read at every command, and by `prices.load` alone."""
 
     use: dict[str, Callable[..., Any]]
@@ -51,11 +72,18 @@ class App:
             self._made[name] = self.use[name](*given)
         return self._made[name]
 
+    def folders(self) -> tuple[Path, ...]:
+        """The folders of the log. None of them when there is no root folder either."""
+        if self.logs or self.home is None:
+            return self.logs
+        return folders_in_config(self.home) or (self.home / "log",)
+
     @property
     def log(self) -> Any:
         """The Log."""
-        folders = self.logs or ((self.home / "log",) if self.home is not None else ())
-        return self._get("log", folders)
+        if "log" not in self._made:
+            self._made["log"] = self.use["log"](self.folders())
+        return self._made["log"]
 
     @property
     def store(self) -> Any:
