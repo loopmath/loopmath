@@ -18,8 +18,8 @@ INSTALL = "loopmath self skill install"
 
 def report(home: Path, log: Any, store: Any, prices: Any, progress: Callable[[str], None] | None = None,
            ) -> dict[str, Any]:
-    """Every check, in order. `home` is the root folder, `log` and `store` are what it holds."""
-    return doctor.run_checks(home, progress=progress, install=INSTALL,
+    """Every check, in order. `home` is the root folder, `log` and `store` are what it holds. Nothing is written."""
+    return doctor.run_checks(home, progress=progress, install=INSTALL, writes=False,
                              held=lambda: [check_log(log), check_cache(log, store, prices)])
 
 
@@ -90,7 +90,4 @@ def text(found: dict[str, Any], version: str) -> str:
     """The checks, for people."""
     out = [f"loopmath {version} doctor, root folder {found['home']}"]
     out += [f"{MARKS[c['status']]}  {c['name']:<7} {c['summary']}" for c in found["checks"]]
-    if found["cache"]["bytes"]:
-        out.append(f"kept the cache of the agents' logs ({found['cache']['bytes']:,} bytes in "
-                   f"{found['cache']['path']}) so the next read is fast")
     return "\n".join(out)

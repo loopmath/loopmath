@@ -15,14 +15,12 @@ def run(args: Any, app: Any) -> int:
     import sys
 
     from ... import __version__
-    from ...ingest.base import use_home
     from ...output import EXIT_OK, EXIT_USER
     from ...selfcmd import doctor
     from ..common import Stop, emit
 
     if app.home is None:
         raise Stop("name the root folder with --home")
-    use_home(app.home)
     found = doctor.report(app.home, app.log, app.store, app.prices,
                           progress=lambda line: print(line, file=sys.stderr, flush=True))
     emit(args, {"schema": "loopmath.doctor/1", "version": __version__, **found}, doctor.text(found, __version__))

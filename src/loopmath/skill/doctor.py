@@ -20,6 +20,7 @@ opened.
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import json
 import os
 import shutil
@@ -134,6 +135,25 @@ def _age(seconds: float) -> str:
     return f"{seconds / 86400:.1f} days"
 
 
+def check_root(home: Path) -> dict:
+    """`check_store` with nothing made and nothing written: whether the folder, or the nearest one above it that is
+    there, may be written to."""
+    there = home
+    while not os.path.lexists(there) and there != there.parent:
+        there = there.parent
+    made = there == home
+    detail = dict(home=str(home), created=False, exists=made)
+    error = None
+    if not there.is_dir():
+        error = errno.ENOTDIR if there.exists() else errno.ENOENT  # a file, or a link to nothing
+    elif not os.access(there, os.R_OK | os.W_OK | os.X_OK):
+        error = errno.EACCES
+    if error is not None:
+        return _check("store", "fail", f"{home} is not writable: {os.strerror(error)}", writable=False, **detail)
+    return _check("store", "ok", f"{home} writable" if made else f"{home} is not there yet and can be made",
+                  writable=True, **detail)
+
+
 def check_fit(home: Path, now: float) -> dict:
     latest = home / "fits" / "latest"
     if not latest.exists():
@@ -152,12 +172,12 @@ def check_fit(home: Path, now: float) -> dict:
                   fit=latest.resolve().name, at=at, age_s=round(age_s))
 
 
-def seen_models(recent: dict[str, list[Path]]) -> tuple[Counter, dict]:
+def seen_models(recent: dict[str, list[Path]], use_cache: bool = True) -> tuple[Counter, dict]:
     """Model counts over the parsed records of `recent` files, through the parse cache: a record counts for its
     model and for each model its session switched to (`tokens_by_model`), once each."""
     from .. import ingest
 
-    records, diag = ingest.parse_all(None, discovered=ingest._discovery_manifest(recent))
+    records, diag = ingest.parse_all(None, use_cache=use_cache, discovered=ingest._discovery_manifest(recent))
     models: Counter = Counter()
     for r in records:
         split = r.get("tokens_by_model") if isinstance(r.get("tokens_by_model"), list) else []
@@ -244,10 +264,12 @@ def check_skill(cwd: Path | None, env: Mapping[str, str] | None, command: str = 
 def run_checks(home: Path, *, env: Mapping[str, str] | None = None, cwd: Path | None = None,
                now: float | None = None, run: Callable = subprocess.run,
                progress: Callable[[str], None] | None = None,
-               held: Callable[[], list[dict]] | None = None, install: str = INSTALL) -> dict:
+               held: Callable[[], list[dict]] | None = None, install: str = INSTALL,
+               writes: bool = True) -> dict:
     """Every check in order. `progress` hears one line before the recent logs are read,
     which is the slow part on a large history. `held` gives the checks of what the root folder holds, in
-    place of the fit's. `install` is the command that installs the skill."""
+    place of the fit's. `install` is the command that installs the skill. With `writes` False nothing is made or
+    written, and the parse cache is not read either."""
     env = os.environ if env is None else env
     now = time.time() if now is None else now
     roots = log_roots(env)
@@ -256,17 +278,19 @@ def run_checks(home: Path, *, env: Mapping[str, str] | None = None, cwd: Path | 
     n_recent = sum(len(p) for p in recent.values())
     if progress is not None and n_recent:
         progress(f"checking {n_recent} log file{'' if n_recent == 1 else 's'} from the last {SCAN_DAYS} days...")
-    models, parse = seen_models(recent)
+    models, parse = seen_models(recent, writes)
     checks = [
         check_logs(roots, files, recent),
         check_agents(run),
-        check_store(home),
+        check_store(home) if writes else check_root(home),
         *(held() if held is not None else [check_fit(home, now)]),
         check_prices(models, parse),
         check_skill(cwd, env, install),
     ]
-    from ..onboard.history import cache_size
+    report = {"ok": not any(c["status"] == "fail" for c in checks), "home": str(home), "checks": checks}
+    if writes:
+        from ..onboard.history import cache_size
 
-    where, size = cache_size()
-    return {"ok": not any(c["status"] == "fail" for c in checks), "home": str(home), "checks": checks,
-            "cache": {"path": str(where), "bytes": size}}
+        where, size = cache_size()
+        report["cache"] = {"path": str(where), "bytes": size}
+    return report

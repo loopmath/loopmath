@@ -14,6 +14,7 @@ from loopmath.log import FolderLog
 sys.path.insert(0, str(Path(__file__).parent))
 from shell import Shell  # noqa: E402
 
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 TRUTH = builders.Truth(arms={"a": builders.Arm(0.4, base=True), "b": builders.Arm(0.8)}, tasks={"t1": 0.0, "t2": 0.1})
 
 
@@ -99,13 +100,71 @@ def test_doctor_on_an_empty_root_folder_makes_no_file(shell):
     assert said["cache"]["status"] == "ok" and "it is not made yet" in said["cache"]["summary"]
 
 
-def test_doctor_does_not_write_the_store(filled):
-    before = {p: p.stat().st_mtime_ns for p in filled.home.rglob("*")}
+def all_of(folder):
+    """Every file and folder under a folder, and when it was last changed."""
+    return {p: p.lstat().st_mtime_ns for p in (folder, *folder.rglob("*"))}
+
+
+def a_session(machine):
+    """A log of an agent's session on that machine."""
+    session = machine / ".claude" / "projects" / "-repo" / "s1.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_bytes((FIXTURES / "claude_code_sidechain.jsonl").read_bytes())
+
+
+def test_doctor_does_not_write_the_store(filled, machine):
+    a_session(machine)
+    before = all_of(filled.home)
     filled("self", "doctor")
-    assert {p: p.stat().st_mtime_ns for p in filled.home.rglob("*") if p != filled.home} == before
+    assert all_of(filled.home) == before
     filled("describe")
     said = {c["name"]: c for c in filled.json("self", "doctor")["checks"]}
     assert said["cache"]["status"] == "ok" and "it is not made yet" not in said["cache"]["summary"]
+
+
+@pytest.mark.parametrize("there", ["nothing", "a folder", "a cache"])
+def test_doctor_reads_the_agents_logs_and_writes_nothing(shell, machine, tmp_path, there):
+    a_session(machine)
+    if there != "nothing":
+        shell.home.mkdir()
+    if there == "a cache":
+        (shell.home / "cache").mkdir()
+        (shell.home / "cache" / "parsed-v2.json").write_text("{}")
+    before = all_of(tmp_path)
+    found = shell.json("self", "doctor")
+    assert all_of(tmp_path) == before and shell.home.exists() is (there != "nothing")
+    said = {c["name"]: c for c in found["checks"]}
+    assert said["logs"]["detail"]["roots"]["claude-code"]["recent_files"] == 1
+    assert said["prices"]["detail"]["records"] >= 1 and said["prices"]["detail"]["cache_hits"] == 0
+    assert found["ok"] is True and "cache" not in found
+    assert "kept the cache" not in shell("self", "doctor")
+
+
+def test_doctor_says_whether_a_root_folder_can_be_made(shell, tmp_path):
+    from loopmath.skill.doctor import check_root
+
+    home = shell.home
+
+    def store(code=1):
+        said = {c["name"]: (c["status"], c["summary"]) for c in shell.json("self", "doctor", code=code)["checks"]}
+        return said["store"]
+
+    assert store(0) == ("ok", f"{home} is not there yet and can be made")
+    home.mkdir()
+    assert store(0) == ("ok", f"{home} writable")
+    home.chmod(0o500)
+    assert store() == ("fail", f"{home} is not writable: Permission denied")
+    home.chmod(0o700)
+    home.rmdir()
+    tmp_path.chmod(0o500)
+    try:
+        assert store() == ("fail", f"{home} is not writable: Permission denied")
+    finally:
+        tmp_path.chmod(0o700)
+    (tmp_path / "file").write_text("x")
+    (tmp_path / "link").symlink_to(tmp_path / "gone")
+    assert check_root(tmp_path / "file" / "home")["summary"].endswith("home is not writable: Not a directory")
+    assert check_root(tmp_path / "link")["summary"].endswith("link is not writable: No such file or directory")
 
 
 @pytest.mark.parametrize("spoil, said", [
@@ -160,7 +219,7 @@ def test_status_shows_a_newer_loopmath(filled, monkeypatch):
 # The root folder reaches the caches.
 
 
-@pytest.mark.parametrize("command", [("self", "doctor"), ("self", "status"), ("self", "update")])
+@pytest.mark.parametrize("command", [("self", "status"), ("self", "update")])
 def test_home_reaches_the_caches(tmp_path, capsys, monkeypatch, command):
     monkeypatch.setattr(update, "fetch", lambda timeout=0: "0.0.1")
     shell = Shell(tmp_path / "home", capsys)
