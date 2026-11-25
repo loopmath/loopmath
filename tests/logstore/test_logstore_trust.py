@@ -13,6 +13,7 @@ from loopmath.contracts.canon import sha256
 from loopmath.contracts.testing import a_row, a_truth
 from loopmath.logstore import LogStore
 from loopmath.logstore import generation as generations
+from loopmath.score import JudgeScorer
 
 
 def small_log():
@@ -164,6 +165,28 @@ def test_an_answer_that_is_not_sealed_is_not_kept(wrong, tmp_path):
         store.cache("key_1", wrong)
         assert store.cached("key_1") is None and store.answer(str(wrong.get("id"))) is None
     assert not (tmp_path / "store").exists()
+
+
+def test_score_show_is_worked_out_once(tmp_path, capsys, monkeypatch):
+    """The real command and the real scorer, on one application, on the same again, and on another of the same home."""
+    log, scored, score = small_log(), [], JudgeScorer.score
+    monkeypatch.setattr(JudgeScorer, "score", lambda self, given: (scored.append(given.experiment.id),
+                                                                   score(self, given))[1])
+
+    def app():
+        return application.build({"log": lambda folders: log, "store": LogStore, "scorer": JudgeScorer}, tmp_path)
+
+    def shown(of):
+        assert main(["score", "show", "--experiment", "exp-1", "--json"], of) == 0
+        return capsys.readouterr().out
+
+    one, other = app(), app()
+    first = shown(one)
+    assert scored == ["exp-1"] and json.loads(first)["schema"] == "loopmath.scores/1" and json.loads(first)["runs"]
+    assert shown(one) == shown(other) == first and scored == ["exp-1"]
+    assert other.store.answer(json.loads(first)["id"]) == json.loads(first)
+    assert log.append([a_row("another", experiment="exp-1", arm="new", pair="t1#9")]).ok
+    assert shown(other) != first and scored == ["exp-1"] * 2  # the log moved, so it is another report
 
 
 def test_a_score_report_that_was_changed_on_disk_is_no_answer(tmp_path):

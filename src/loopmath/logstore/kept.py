@@ -2,8 +2,8 @@
 
 A kept answer is two files, each named by a hash: the answer by its id, and by its key a record of the key, the id of
 the answer and the sha256 of its file. Any answer that was sealed is kept, whichever command it is of. One that is not
-what its id or its record says is no answer, and is worked out again. Only a file whose name is the hash of what it holds
-is ever deleted.
+what its id or its record says is no answer, and is worked out again. Only a file whose name is the hash of what it
+holds is ever deleted.
 """
 
 from __future__ import annotations
