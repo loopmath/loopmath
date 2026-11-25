@@ -188,6 +188,15 @@ class _LeavesOutUnasked(fakes.FakeEngine):
         super().add([row for row in rows if row.asked])
 
 
+class _ScoresAskedOnly(fakes.FakeScorer):
+    """Gives no quality to a run that fills no block of the plan, which is a block of its own."""
+
+    def score(self, given: Any) -> Any:
+        made = super().score(given)
+        passed_by = {run["id"] for run in given.runs if run["block"] == f"{run['task']}@{run['id']}"}
+        return dataclasses.replace(made, quality={k: v for k, v in made.quality.items() if k not in passed_by})
+
+
 class _FreeWhenUnknown(fakes.FakeEngine):
     """Plans 0 dollars for a run whose price it does not know."""
 
@@ -298,7 +307,7 @@ STATIONS: dict[str, dict[str, Any]] = {
     "loses_a_member": {"log": _LosesAMember}, "file_order_wins": {"log": _FileOrderWins},
     "cuts_every_file": {"log": _CutsEveryFile}, "repair": {},  # `repair` is no bug: the fake log's own repair
     "keeps_its_cache": {"store": _KeepsItsCache}, "rebuilds_wrong": {"store": _RebuildsWrong},
-    "leaves_out_unasked": {"engine": _LeavesOutUnasked},
+    "leaves_out_unasked": {"engine": _LeavesOutUnasked}, "scores_asked_only": {"scorer": _ScoresAskedOnly},
     "free_when_unknown": {"engine": _FreeWhenUnknown}, "lists_what_it_sees": {"designer": _ListsWhatItSees},
     "drops_stated_sd": {"log": _DropsStatedSd}, "first_name_wins": {"policy": _FirstNameWins},
     "other_grounds": {"policy": _OtherGrounds}, "free_price": {"policy": _FreePrice},
@@ -330,7 +339,8 @@ class _EditLog(FakeLog):
 
 
 class Bugged:
-    """An application on fakes and its command line, with one bug."""
+    """An application and its command line, with one bug. The stations that are not named are those of `build`: the
+    real ones as far as they are merged. So each bug must be caught beside real neighbours too."""
 
     def __init__(self, bug: str) -> None:
         assert bug in BUGS or bug in STATIONS, bug

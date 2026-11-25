@@ -34,7 +34,7 @@ from loopmath.kit.thin.guard import watch  # noqa: E402
 from loopmath.kit.thin.seam import Seam, Step, build, core  # noqa: E402
 
 Scenario = matrix.Scenario
-NOT_BUILT_IN_STAGE_1 = {"record check", "record repair", "self rebuild"}
+NOT_MERGED_YET = {"record check", "record repair", "self rebuild"}  # the commands of the lanes that are not merged
 
 
 def default_app(scratch: Path):
@@ -257,7 +257,7 @@ def test_the_quick_tier_passes(tmp_path):
     assert report.ok, report.text()
     assert not report.skipped
     assert sorted(report.stories) == kit.names() and len(report.stories) >= 3
-    assert set(report.unbuilt) <= NOT_BUILT_IN_STAGE_1
+    assert set(report.unbuilt) <= NOT_MERGED_YET
     assert report.rates["clear gain"]["rate"] == 1.0 and report.rates["clear loss"]["rate"] == 0.0
 
 
@@ -298,6 +298,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("in_its_hands", Scenario(), "rebuilt store, same answer"),
     ("rebuilds_wrong", Scenario(), "rebuilt store, same answer"),
     ("leaves_out_unasked", Scenario(fault="unasked_run"), "fault unasked_run"),
+    ("scores_asked_only", Scenario(fault="unasked_run"), "fault unasked_run"),
     ("free_when_unknown", Scenario(dollars="missing_all"), "missing cost"),
     ("lists_what_it_sees", Scenario(fault="unlisted_candidate"), "verdict and evidence"),
     ("first_name_wins", Scenario(candidates="2_no_base"), "verdict and evidence"),
@@ -315,6 +316,21 @@ def test_the_quick_tier_passes(tmp_path):
 def test_a_planted_bug_is_caught_by_its_check(bug, scenario, check, tmp_path):
     played = play(scenario, tmp_path, bug, kills=False)
     assert check in {p.check for p in played.problems}, [str(p) for p in played.problems]
+
+
+@pytest.mark.parametrize("bug, said", [
+    ("leaves_out_unasked", "the engine believes the same of new on the same scores with it and without it"),
+    ("scores_asked_only", "it is not among the runs the belief is handed")])
+def test_a_run_nobody_asked_for_that_the_belief_passes_by_is_seen_beside_any_scorer(bug, said, tmp_path, monkeypatch):
+    """The quality in `describe` moves with a scorer that fits all readings together, whether or not the engine took
+    the run. So the engine is asked itself, with the run and without it, on the same scores."""
+    from loopmath.kit.thin import faults
+
+    monkeypatch.setattr(faults, "_quality", lambda c, name, n=iter(range(10 ** 6)): 0.5 + next(n) / 1000)
+    played = play(Scenario(fault="unasked_run"), tmp_path, bug, kills=False)
+    assert [str(p) for p in played.problems if said in str(p)], [str(p) for p in played.problems]
+    honest = play(Scenario(fault="unasked_run"), tmp_path / "honest", kills=False)
+    assert honest.problems == []
 
 
 def test_a_log_that_keeps_its_lines_in_its_hands_does_not_survive_the_customers_restart(tmp_path):
@@ -451,9 +467,18 @@ def test_a_command_that_is_missing_after_its_lane_is_merged_fails_the_report(tmp
     from loopmath import app as application
     from loopmath.contracts.fakes import FakeLog
 
-    played = play(Scenario(), tmp_path, kills=False)
+    def main(argv, app):  # a command line with no `record check`
+        from loopmath import cmd
+
+        if argv[:2] == ["record", "check"]:
+            print("error: record check is not built yet", file=sys.stderr)
+            return 3
+        return cmd.main(argv, app=app)
+
+    played = run.run(Scenario(), default_app, tmp_path, main=main, kills=False)
+    monkeypatch.delitem(application.REAL, "log", raising=False)  # while lane `log` is out, the command may be missing
     assert "record check" in played.unbuilt and run.Report([played], {}, []).ok
-    monkeypatch.setitem(application.REAL, "log", FakeLog)  # as if lane `log` were merged, with no `record check`
+    monkeypatch.setitem(application.REAL, "log", FakeLog)  # once it is merged, it may not
     report = run.Report([played], {}, [])
     assert not report.ok and report.overdue == ["record check"]
     assert "not built, and their module is merged: record check" in report.text()
