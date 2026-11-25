@@ -22,6 +22,7 @@ from test_loop import describe, named, quality, stop_of
 from loopmath.contracts import LOG_SCHEMA
 from loopmath.contracts.builders import Arm, at_minute, experiment_input, with_arm
 from loopmath.kit.thin import checks
+from loopmath.kit.thin.faults import FAULTS
 from loopmath.kit.thin.frame import Frame, frame
 from loopmath.kit.thin.matrix import Scenario
 from loopmath.kit.thin.runner import made_up
@@ -146,6 +147,43 @@ def test_04_a_price_change_in_the_middle_stops_nothing_and_the_answer_says_so(sh
     assert any("price" in json.dumps(warning) for warning in ends[1].data["warnings"])
     for name in moved.frame.names:
         assert belief(describe(moved), name) == pytest.approx(belief(describe(plain), name), abs=1e-9)
+
+
+def later_runs(c, after: str) -> None:
+    """One more run of every candidate on every task, made and read after a time. Nobody asked for them."""
+    tasks = sorted({entry["row"]["task_id"] for entry in c.entries()})
+    runs = [{"id": f"later-{name}-{task}", "experiment": c.experiment, "task_id": task, "arm": name}
+            for task in tasks for name in c.frame.names]
+    rows, lines = [], []
+    for i, entry in enumerate(c.make(runs)):
+        rows.append({**entry["row"], "started_at": at_minute(after, 10 + i), "ended_at": at_minute(after, 11 + i)})
+        lines += [{**line, "at": at_minute(after, 12 + i)} for line in entry["now"]]
+    step = c.seam.add(rows, "later.jsonl")
+    assert step.code == 0, step.said
+    step = c.seam.cmd("score", "add", c.seam.file("later-scores.jsonl", lines))
+    assert step.code == 0, step.said
+
+
+def test_00_the_report_on_everything_says_of_a_decision_what_the_report_on_the_experiment_says(shop):
+    """No row of the plan's table. It joins `describe-full` with the scored states of the overview (the contracts'
+    `look_at_all`): both reports read whether a decision held from the same rows. Only today's chance is not in the
+    report on everything, which makes no belief."""
+    c = shop.customer()
+    acted = c.act(c.play())
+    assert acted.code == 0, acted.said
+    later_runs(c, json.loads(c.seam.lines("decision")[0])["at"])
+    here, there = describe(c), c.seam.cmd("describe")
+    assert there.code == 0, there.said
+    if "describer" in c.seam.fake:  # the fake describer has no such view
+        assert not any("was_right" in told.data["numbers"] for told in (here, there))
+        return
+    one, every = (told.data["numbers"]["was_right"] for told in (here, there))
+    assert [(entry["did"], entry["held"]) for entry in one["decisions"]] == [("adopt", True)]
+    assert one["decisions"][0]["later"] and one["summary"]["held"] == 1
+    assert [{**entry, "now": None} for entry in every["decisions"]] == [{**one["decisions"][0], "now": None}]
+    assert every["summary"] == one["summary"]
+    text = c.seam.cmd("describe", "--experiment", c.experiment, "--for", "proposer", as_json=False)
+    assert text.code == 0 and all(name in text.out for name in c.frame.names), text.said
 
 
 @pytest.mark.capability(stage=3, station="decide-many, describe-full")
