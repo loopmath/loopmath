@@ -29,4 +29,4 @@ def run(args: Any, app: Any) -> int:
                          budget_usd=args.budget_usd)
         why = None if study.read_twice(found) else NOISE_UNKNOWN
         return print_said(args, said, {"study": name, "noise_why": why},
-                          "" if why is None else f"\non the noise of a judge, {why}\n")
+                          "" if why is None else f"\ntau, the noise of a judge on a run: {why}\n")

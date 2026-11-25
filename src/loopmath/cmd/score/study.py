@@ -225,10 +225,10 @@ def fit_options(parser: Any, strict: bool = True) -> None:
 
 def print_said(args: Any, said: Any, more: Mapping[str, Any] | None = None, text: str = "") -> int:
     """Print what a tool gave, with more members and more text of the command's own, and return its exit code."""
-    from ..common import emit
+    from ..common import Stop, emit
 
-    if said.beside:
-        sys.stderr.write(said.beside)
-    if said.payload is not None or said.text:
-        emit(args, {**(said.payload or {}), **(more or {})}, said.text + text)
+    if said.code and said.payload is None and not said.text:
+        raise Stop(said.beside.strip(), said.code)
+    sys.stderr.write(said.beside)
+    emit(args, {**(said.payload or {}), **(more or {})}, said.text + text)
     return said.code

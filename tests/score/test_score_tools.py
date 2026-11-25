@@ -15,6 +15,7 @@ from loopmath import cmd
 from loopmath.app import build
 from loopmath.contracts import builders, testing
 from loopmath.eval import contracts as C
+from loopmath.eval import engine_pymc
 from loopmath.eval import fit as eval_fit
 from loopmath.eval import labels, value
 from loopmath.score import NOISE_UNKNOWN, tools
@@ -189,6 +190,13 @@ def test_a_study_with_no_fit_and_a_log_with_no_study(shell):
         assert f"score {group} needs a verb" in shell.err
 
 
+def test_a_tool_that_stops_without_a_word_on_its_output_is_an_error(shell, small, monkeypatch):
+    monkeypatch.setattr(engine_pymc, "available", lambda: False)
+    shell("fit", "--engine", "pymc", code=1)
+    assert shell.err == f"error: {tools.say(engine_pymc.INSTALL)}\n" and "score fit needs" in shell.err
+    assert shell.json("fit", "--engine", "pymc", code=1)["schema"] == "loopmath.error/1"
+
+
 def test_with_no_root_folder_a_fit_is_named(tmp_path, capsys):
     app = build(home=None, logs=[tmp_path / "log"])
     shell = Shell(tmp_path, capsys, app)
@@ -212,10 +220,13 @@ def test_judges_says_when_the_noise_of_a_judge_cannot_be_told(shell, second):
     if second:
         readers["m1"] = builders.Reader(noise=0.05, share=second)
     assert builders.build_study(alone(readers)).put(shell.app.log).ok
-    quick_fit(shell, "study-1")
-    text, payload = shell("judges"), shell.json("judges")
-    assert (NOISE_UNKNOWN in text) == (not second)
+    shell("fit")
+    text, payload = shell("judges", "--allow-unconverged"), shell.json("judges", "--allow-unconverged")
+    assert (f"tau, the noise of a judge on a run: {NOISE_UNKNOWN}" in text) == (not second)
     assert payload["noise_why"] == (None if second else NOISE_UNKNOWN)
+    if not second:  # and no number stands in its place
+        assert payload["judges"][0]["dims"][0]["tau"] == {"fitting": None, "own": None, "state": "prior_only",
+                                                          "measured": False}
 
 
 # Sheets.
