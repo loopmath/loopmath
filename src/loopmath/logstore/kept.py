@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from ..contracts.answers import answer_problems
 from ..contracts.canon import sha256
-from .owned import delete_file, is_file, make_folder, replace
+from .owned import delete_file, make_folder, replace
 
 KEEP = 500  # how many answers, and how many keys, the newest first
 
@@ -72,7 +72,7 @@ class Answers:
             except OSError:
                 continue  # another process took it out
         for _, name in sorted(found)[:-KEEP]:
-            if is_file(self.folder / name) and self._is_own(kind, name):
+            if self._is_own(kind, name):
                 delete_file(self.folder.parent, self.folder.name, name)
 
     def _is_own(self, kind: str, name: str) -> bool:

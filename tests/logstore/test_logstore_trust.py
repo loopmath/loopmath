@@ -131,9 +131,28 @@ def test_a_key_record_of_another_key_is_no_answer(what, tmp_path):
     log.append([a_row("another", experiment="exp-1", arm="new", pair="t1#7")])
     new = pipeline.next_answer(application_of(log, tmp_path), "exp-1")
     new_key = next(p for p in (tmp_path / "store" / "answers").glob("key-*.json") if p != old_key)
-    new_key.write_text(was if what == "the record" else json.dumps({**json.loads(new_key.read_text()), "id": old["id"]}))
+    edited = json.dumps({**json.loads(new_key.read_text()), "id": old["id"]})
+    new_key.write_text(was if what == "the record" else edited)
     again = pipeline.next_answer(application_of(log, tmp_path), "exp-1")
     assert json.dumps(again) == json.dumps(new) and again["as_of"] != old["as_of"]
+
+
+def test_an_answer_under_the_name_of_another_is_no_answer(tmp_path):
+    store = LogStore(tmp_path)
+    one, two = (answers.seal({"schema": "loopmath.next/1", "n": n}) for n in (1, 2))
+    store.cache("key_1", one)
+    path, = (tmp_path / "store" / "answers").glob("id-*.json")
+    path.write_text(json.dumps(two, separators=(",", ":")))
+    assert store.answer(one["id"]) is None and store.answer(two["id"]) is None and store.cached("key_1") is None
+
+
+@pytest.mark.parametrize("ident", [3, None, ["x"], "ans_nobody"])
+def test_a_key_record_with_no_id_in_it_is_no_answer(ident, tmp_path):
+    store = LogStore(tmp_path)
+    store.cache("key_1", answers.seal({"schema": "loopmath.next/1"}))
+    path, = (tmp_path / "store" / "answers").glob("key-*.json")
+    path.write_text(json.dumps({**json.loads(path.read_text()), "id": ident}))
+    assert store.cached("key_1") is None
 
 
 def test_an_answer_that_was_changed_is_not_kept_and_the_one_that_is_there_stays(tmp_path):

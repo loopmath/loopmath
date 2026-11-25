@@ -11,7 +11,7 @@ from loopmath import app as application
 from loopmath.cmd import main
 from loopmath.contracts import answers, builders, fakes
 from loopmath.contracts.testing import a_row, a_truth
-from loopmath.logstore import LogStore, kept
+from loopmath.logstore import LogStore, kept, owned
 
 OWN_FORM = "gen-" + "a" * 32  # a name as the store gives
 
@@ -100,8 +100,10 @@ def test_a_list_names_nothing_outside_its_generation(named, tmp_path):
     made = json.loads((old / "made.json").read_text())
     made["files"] = {**made["files"], str(named): "0" * 64} if isinstance(named, str) else named
     (old / "made.json").write_text(json.dumps(made))
+    was = files_of(old)
     log.append([a_row("another")])
     store.refresh(log, TABLE)
+    assert files_of(old) == was  # a list that the store did not write is the list of nothing
     assert [path.read_text() for path in theirs] == ["theirs"] * 4 and store.left == [old.name]
     assert generation(tmp_path) != old and filled(tmp_path, log, LogStore).folds == 0
 
@@ -168,6 +170,7 @@ def test_a_file_of_the_store_that_is_a_link_stays(name, tmp_path):
     log, home = small_log(), tmp_path / "home"
     filled(home, log, LogStore)
     path, away = home / "store" / name, tmp_path / "away"
+    there = sorted(p.name for p in (home / "store").iterdir())
     path.unlink()
     away.write_text("theirs")
     path.symlink_to(away)
@@ -177,6 +180,22 @@ def test_a_file_of_the_store_that_is_a_link_stays(name, tmp_path):
     with pytest.raises(OSError):
         store.rebuild(log, TABLE)
     assert path.is_symlink() and away.read_text() == "theirs"
+    assert sorted(p.name for p in (home / "store").iterdir()) == there  # what cannot be used is not written
+
+
+def test_nothing_is_deleted_below_a_link(tmp_path):
+    """The check is made again at each delete, below the folder that the store took for its own."""
+    (tmp_path / "away" / "empty").mkdir(parents=True)
+    (tmp_path / "away" / "file").write_text("theirs")
+    (tmp_path / "link").symlink_to(tmp_path / "away")
+    owned.delete_file(tmp_path / "link", "file")
+    owned.delete_folder(tmp_path / "link", "empty")
+    owned.delete_folder(tmp_path, "link")
+    assert (tmp_path / "away" / "empty").is_dir() and (tmp_path / "away" / "file").is_file()
+    assert (tmp_path / "link").is_symlink()
+    owned.delete_file(tmp_path / "away", "file")
+    owned.delete_folder(tmp_path / "away", "empty")
+    assert list((tmp_path / "away").iterdir()) == []
 
 
 def test_answers_that_are_a_link_are_not_written_to_and_not_taken_out(tmp_path, monkeypatch):

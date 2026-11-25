@@ -61,8 +61,8 @@ def delete_file(top: Path, *names: str) -> None:
 
 
 def delete_folder(top: Path, *names: str) -> None:
-    """Delete a folder below a folder when nothing is in it, unless one on the way is a link."""
-    if _reached(top, names) and is_folder(top.joinpath(*names)):
+    """Delete a folder below a folder when nothing is in it, unless one on the way is a link, or it is one itself."""
+    if _reached(top, names):
         with contextlib.suppress(OSError):
             os.rmdir(top.joinpath(*names))
 

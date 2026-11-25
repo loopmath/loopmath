@@ -156,7 +156,7 @@ def kill(home, files, door="refresh"):
     assert done.returncode == 7, done.stderr
 
 
-@pytest.mark.parametrize("files", [0, 1, 7, 14, -1, -3])  # so many files written, or at the switch, or with no list
+@pytest.mark.parametrize("files", [0, 1, 7, 14, -1, -3])  # so many files written, at the switch, or with no list
 def test_a_process_killed_during_a_fold_leaves_the_old_generation_in_use(files, tmp_path):
     log = small_log()
     filled(tmp_path / "fine", log, LogStore)
@@ -250,7 +250,8 @@ DAMAGE = {
     "a run is a folder": lambda g: (sorted((g / "runs").iterdir())[3].unlink(), (g / "runs" / "a.ocp.json").mkdir()),
     "the list is cut": lambda g: cut(g / "made.json"),
     "the list is empty": lambda g: (g / "made.json").write_text("{}"),
-    "the list is another": lambda g: (g / "made.json").write_text((g / "made.json").read_text().replace("gen-", "gen-0")),
+    "the list is another": lambda g: (g / "made.json").write_text(
+        (g / "made.json").read_text().replace("gen-", "gen-0")),
     "the list is gone": lambda g: (g / "made.json").unlink(),
     "the pointer is of no list": lambda g: (g.parent / "current").write_text(g.name),
     "the pointer is of another list": lambda g: (g.parent / "current").write_text(f"{g.name} {'0' * 64}"),
