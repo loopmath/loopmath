@@ -439,7 +439,7 @@ def test_12_after_a_rebuild_priors_study_readings_and_decisions_are_as_before(sh
 
 def test_08_an_experiment_defined_from_another_is_the_same_but_for_its_id_and_plays_a_loop_of_its_own(shop):
     """The first half of the row. `next --check`, which ends a step of a build pipeline with the verdict's status,
-    comes with lane `decide-many`; the test gets its second half at that lane's merge."""
+    comes with lane `decide-many`; the second half is the test below."""
     first = shop.customer(change=named("first"))
     first.lap()
     made = first.seam.cmd("experiment", "define", "--from", first.experiment, "--id", "second")
@@ -460,6 +460,35 @@ def test_08_an_experiment_defined_from_another_is_the_same_but_for_its_id_and_pl
     now = first.ask()  # the loop of the second moved nothing in the first
     assert core(now.data)["rests_on"] == core(was.data)["rests_on"] and now.data["action"] == was.data["action"]
     assert stop_of(first.play()) == ("adopt", "new")
+
+
+STATUS = {"adopt": 0, "best": 0, "keep": 10, "undecided": 11}  # what `next --check` ends with after a stop
+
+
+@pytest.mark.parametrize("truth", ["gain_0.30", "no_gain", "loss_0.10"])
+def test_08_a_step_of_a_build_pipeline_ends_with_the_status_of_the_verdict(shop, truth):
+    """The second half of the row. `next --check` prints what `next` prints, and its exit code says the answer: 12
+    while there are runs to make or to wait for, then the status of the verdict. With `--candidate` it says whether
+    that candidate is the one that is adopted."""
+    c = shop.customer(Scenario(truth=truth), change=named("gate"))
+
+    def check(*more):
+        return c.seam.cmd("next", "--experiment", c.experiment, "--check", *more)
+
+    first, plain = check(), c.ask()
+    assert first.code == 12 and first.out == plain.out and plain.data["action"] == "run", first.said
+    stop = c.play()
+    verdict, name = stop_of(stop)
+    last = check()
+    assert last.code == STATUS[verdict] and last.out == stop.out, (verdict, last.code, last.said)
+    assert (truth, last.code) != ("loss_0.10", 0), "a candidate that is worse than the base is not adopted"
+    for other in c.names:
+        won = verdict in ("adopt", "best") and other == name
+        wanted = 0 if won else 11 if verdict == "undecided" else 10
+        assert check("--candidate", other).code == wanted, (verdict, name, other)
+    assert check("--candidate", "nobody").code == 2
+    assert c.seam.cmd("next", "--experiment", c.experiment, "--candidate", c.names[0]).code == 1
+    assert c.ask().out == stop.out  # asking with `--check` changed nothing
 
 
 def pin():
