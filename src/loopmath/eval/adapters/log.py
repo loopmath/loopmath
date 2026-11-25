@@ -7,7 +7,8 @@ The mapping
 -----------
 - A study has an id. Its definition is one document, `{rubric, judges, value, items, runs}`: the rubric, the judges and
   the value file, and the rows of items.jsonl and of runs.jsonl, whole, in the schemas of `contracts.py`. Only the
-  rubric and the judges are required. A log that was joined of two has a definition of each: `join` makes one of them.
+  rubric and the judges are required. A definition holds what one import gave, and a log has one of each: `join` makes
+  one of them. `after` names the definitions that a log had when it was given another, by their digests.
 - A run is a run line. A run that the definition lists has that row. Any other is made from its document by
   `ocp.run_row`.
 - A reading with a number is a score line: `name` is the component, and `judge`, `value`, `call`, `step`, `item`,
@@ -75,6 +76,16 @@ class Tables:
 
 
 @dataclass
+class Joined:
+    """The definitions of a study as one. `unlike` names the items, the runs and the judges that two of them give
+    different content, and `earlier` holds the judges that the newest does not have, and which of them are anchors."""
+
+    definition: Any
+    unlike: dict[str, list[str]] = field(default_factory=dict)
+    earlier: dict[str, list] = field(default_factory=dict)
+
+
+@dataclass
 class Lines:
     """What a log needs to hold a study: its definition, and the run and score lines."""
 
@@ -132,38 +143,71 @@ def definition_of(value: Any, file: str = _FILE) -> Tables:
     return out
 
 
-def join(definitions: Sequence[Any]) -> tuple[Any, dict[str, list[str]]]:
-    """The definitions of one study, the newest last, as one, and the ids of the items and of the runs that two of them
-    give different content. Such a row is not in it: which of the two is right is not guessed. The other items and runs
-    are those of all of them, the rubric and the judges those of the newest, and the value file the newest there is."""
+def join(definitions: Mapping[str, Any]) -> Joined:
+    """The definitions of one study, by their digests and the newest last, as one. The items and the runs are those of
+    all of them, the rubric and the judges those of the newest, and the value file the newest there is. An item or a run
+    that two of them give different content is not in it: which of the two is right is not guessed. Nor is it of a
+    judge, unless one definition of the judge came after the other."""
     if len(definitions) == 1:
-        return definitions[0], {}
-    found = [definition_of(value) for value in definitions]
-    out: dict[str, Any] = {"rubric": found[-1].rubric, "judges": found[-1].judges}
-    out["value"] = next((one.value for one in reversed(found) if one.value is not None), None)
+        return Joined(*definitions.values())
+    found = {sha: definition_of(value) for sha, value in definitions.items()}
+    newest = list(found.values())[-1]
+    out: dict[str, Any] = {"rubric": newest.rubric, "judges": newest.judges}
+    out["value"] = next((one.value for one in reversed(found.values()) if one.value is not None), None)
     unlike: dict[str, list[str]] = {}
     for name, key in (("items", "id"), ("runs", "run")):
         rows: dict[str, dict] = {}
-        given = [row for one in found for row in getattr(one, name)]
+        given = [row for one in found.values() for row in getattr(one, name)]
         bad = {row[key] for row in given if not same(rows.setdefault(row[key], row), row)}
         out[name] = [row for ident, row in rows.items() if ident not in bad]
         unlike[name] = sorted(bad)
-    return out, unlike
+    judges: dict[str, dict[str, dict]] = {}
+    for sha, one in found.items():
+        for row in one.judges["judges"]:
+            judges.setdefault(row["id"], {})[sha] = row
+    unlike["judges"], earlier = [], {"judges": [], "anchor": []}
+    for ident, by in sorted(judges.items()):
+        past = {sha for other in by for sha in _after(definitions[other])}
+        last = [row for sha, row in by.items() if sha not in past]
+        if any(not same(row, last[0]) for row in last):
+            unlike["judges"].append(ident)
+        elif not any(row["id"] == ident for row in newest.judges["judges"]):
+            sha, row = list(by.items())[-1]
+            earlier["judges"].append(row)
+            earlier["anchor"] += [ident] if ident in found[sha].judges["anchor"] else []
+    return Joined(out, unlike, earlier)
+
+
+def _after(definition: Mapping[str, Any]) -> list[str]:
+    after = definition.get("after")
+    return [sha for sha in after if isinstance(sha, str)] if isinstance(after, list) else []
+
+
+def judges_of(joined: Joined, rows: Iterable[Mapping[str, Any]]) -> dict:
+    """The judges of a study with these readings and comparisons: those of its newest definition, and of the others
+    those that gave a row. One that two definitions give different content is left out while there is another."""
+    judges, gave = definition_of(joined.definition).judges, {row["judge"] for row in rows}
+    earlier = [row for row in joined.earlier.get("judges", ()) if row["id"] in gave]
+    kept = [row for row in (*judges["judges"], *earlier) if row["id"] not in joined.unlike.get("judges", ())]
+    ids = {row["id"] for row in kept}
+    anchor = [ident for ident in (*judges["anchor"], *joined.earlier.get("anchor", ())) if ident in ids]
+    return {**judges, "judges": kept, "anchor": anchor} if kept else judges
 
 
 # ---------------------------------------------------------------------------------------------------
 # A log's lines to the tables
 
-def tables(study: str, definition: Any, documents: Mapping[str, dict], readings: Iterable[Mapping[str, Any]],
-           unlike: Mapping[str, Sequence[str]] | None = None) -> Tables:
+def tables(study: str, definition: Any, documents: Mapping[str, dict],
+           readings: Iterable[Mapping[str, Any]]) -> Tables:
     """The tables of a study, from its definition, the document of every run by the id of its line, and its readings (a
     score line without `schema` and `kind`). The answer does not depend on the order of the readings. The runs that the
-    definition lists come first, in its order, then the others in the order of the documents. What `unlike` names, as
-    `join` gives it, is not used, nor is a reading of it."""
-    out = definition_of(definition)
+    definition lists come first, in its order, then the others in the order of the documents. Of several definitions, as
+    `join` gives them, what two give different content is not used, nor is a reading of it."""
+    joined = definition if isinstance(definition, Joined) else Joined(definition)
+    out = definition_of(joined.definition)
     readings = sorted(readings, key=lambda r: (_instant(r["at"]), r["id"]))
-    bad = {name: set((unlike or {}).get(name, ())) for name in ("items", "runs")}
-    out.not_used += [{"id": ident, "reason": UNLIKE} for name in ("runs", "items") for ident in sorted(bad[name])]
+    bad = {name: set(joined.unlike.get(name, ())) for name in ("runs", "items", "judges")}
+    out.not_used += [{"id": ident, "reason": UNLIKE} for idents in bad.values() for ident in sorted(idents)]
     names = _run_names(study, [*out.runs, *({"run": ident} for ident in sorted(bad["runs"]))], documents, readings)
     listed = {row["run"] for row in out.runs} | bad["runs"]
     unread: set[str] = set()
@@ -178,7 +222,8 @@ def tables(study: str, definition: Any, documents: Mapping[str, dict], readings:
     ids = _names(study, "score", [r["id"] for r in readings])
     for reading in readings:  # a whole record says its own id, also where its line's id is a digest
         record = reading.get("raw")
-        if isinstance(record, dict) and record.get("schema") == C.SCHEMA_SCORES and isinstance(record.get("id"), str):
+        whole = isinstance(record, dict) and record.get("schema") in (C.SCHEMA_SCORES, C.SCHEMA_PAIRS)
+        if whole and isinstance(record.get("id"), str):
             ids[reading["id"]] = record["id"]
     taken: dict[str, set[str]] = {"scores": set(), "pairs": set()}
     for reading in readings:
@@ -187,6 +232,8 @@ def tables(study: str, definition: Any, documents: Mapping[str, dict], readings:
             if why is None:
                 table, row = _record(study, reading, names) or ("scores", None)
                 why = _why_not(reading, out.rubric) if row is None else None
+                if row is not None and ids.get(reading.get("replaces")) in taken[table]:  # the line corrects another
+                    row["replaces"] = ids[reading["replaces"]]
                 if why is None:
                     row = row or C.validate_score(_score(study, reading, out.rubric, names, ids),
                                                   f"line {reading['id']}")
@@ -198,12 +245,14 @@ def tables(study: str, definition: Any, documents: Mapping[str, dict], readings:
             why = str(exc)
         if why is not None:
             out.not_used.append({"id": reading["id"], "reason": why})
+    out.judges = judges_of(joined, [*out.scores, *out.pairs])
     return out
 
 
 def _of_unlike(row: Mapping[str, Any], bad: Mapping[str, set[str]]) -> str | None:
-    """Why a row cannot be used that is about a run or an item which the definitions give different content, or None."""
-    for what, name, members in (("run", "runs", ("run", "a", "b")), ("item", "items", ("item",))):
+    """Why a row cannot be used whose run, item or judge the definitions give different content, or None."""
+    for what, name, members in (("run", "runs", ("run", "a", "b")), ("item", "items", ("item",)),
+                                ("judge", "judges", ("judge",))):
         found = [row[m] for m in members if row.get(m) in bad[name]]
         if found:
             return f'its {what} "{found[0]}" is not used: {UNLIKE}'
@@ -331,30 +380,32 @@ def _score(study: str, reading: Mapping[str, Any], rubric: dict, runs: Mapping[s
 # The tables to a log's lines
 
 def to_lines(study: str, given: Tables, before: Any = None, documents: Mapping[str, dict] | None = None) -> Lines:
-    """The lines of a study's tables. `before` is the definition that the log has already, whose items and runs are
-    kept, and `documents` the documents of the runs in it, by the id of the line.
+    """The lines of a study's tables, with a definition that holds these tables alone. `before` is the definition that
+    the log has already, and `documents` the documents of the runs in it, by the id of the line.
 
     A run whose line is in the log already is not written again: the one that this function wrote, or one of the run's
     own id with its task and its arm. A run or an item that the log has with other content is a refusal."""
     held = documents or {}
     old = definition_of(before) if before is not None else None
     definition = {"rubric": given.rubric, "judges": given.judges}
-    value = given.value if given.value is not None or old is None else old.value
-    if value is not None:
-        definition["value"] = value
+    if given.value is not None:
+        definition["value"] = given.value
+    every = {}
     for name, key in (("items", "id"), ("runs", "run")):
-        merged = merge(getattr(old, name) if old else [], getattr(given, name), name, key)
-        if merged:
-            definition[name] = merged
+        every[name] = merge(getattr(old, name) if old else [], getattr(given, name), name, key)
+        if getattr(given, name):
+            definition[name] = list(getattr(given, name))
     out = Lines(definition)
+    ours = {row["run"] for row in given.runs}
     at: dict[str, str] = {}
     taken: set[str] = set()  # the lines of other runs of the study
-    for row in definition.get("runs", []):
+    for row in every["runs"]:
         line = run_line(study, row["run"], held)
         if line is None or line in taken or (
                 line == row["run"] and place_of(held[line]) != (row["input"], row["arm"])):
             line = line_id(study, "run", row["run"])
-            out.runs.append(_row(study, line, row))
+            if row["run"] in ours:
+                out.runs.append(_row(study, line, row))
         at[row["run"]] = line
         taken.add(line)
 

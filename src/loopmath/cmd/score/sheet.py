@@ -63,13 +63,13 @@ def read(args: Any, app: Any) -> int:
     from ...score import sheet, study
     from ..common import emit, now
 
-    pipeline.refresh(app)
+    table = pipeline.refresh(app)
     with refusals():
-        name = the_study(app, args.study)
+        name, stamp = the_study(app, args.study), app.store.as_of["log"]
         found = study.tables(app.store, app.log, name)
         given, not_used = sheet.read(found, [str(Path(f).expanduser()) for f in args.forms], args.plan)
-        plan = study.plan(app.store, app.log, name, given, now(), allow_simulated=True)
-        report = append(app, plan)
+        plan = study.plan(app.store, app.log, name, given, now(), True, stamp)
+        report = append(app, plan, table)
     counts = {k: v for k, v in plan.counts.items() if k != "runs"}
     payload = {"schema": READ_SCHEMA, "study": name, "new": counts, "not_used": not_used, "log": report.to_dict()}
     text = [f"study {name}: " + ", ".join(f"{n} new {what}" for what, n in counts.items())]

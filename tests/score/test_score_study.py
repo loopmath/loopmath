@@ -291,6 +291,51 @@ def test_an_import_is_not_written_to_a_log_that_moved(shell, monkeypatch):
     assert same_tables(shell.tables("s"), study.read_folder(SMALL))
 
 
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_import_that_another_one_overtook_is_not_written(shell, tmp_path, monkeypatch, when):
+    """Another import on the same application, with another effort for the run, before or after the plan was made; the
+    store is of the log as it is after it."""
+    one, two = one_run(tmp_path, "one"), one_run(tmp_path, "two", id="other", call="other")
+    change_rows(two, C.RUNS_FILE, lambda rows: [{**rows[0], "steps": [{**s, "effort": "high"}
+                                                                      for s in rows[0]["steps"]]}])
+    real, overtaken = study.plan, []
+
+    def overtake():
+        overtaken.append(True)
+        shell.json("study", "import", two, "--study", "s")
+
+    def plan(*args, **kwargs):
+        if overtaken:
+            return real(*args, **kwargs)
+        if when == "before":
+            overtake()
+        made = real(*args, **kwargs)
+        if when == "after":
+            overtake()
+        pipeline.refresh(shell.app)
+        return made
+
+    monkeypatch.setattr(study, "plan", plan)
+    shell("study", "import", one, "--study", "s", code=EXIT_LOCKED)
+    assert "nothing was written" in shell.err and len(list(shell.app.log.read())) == 3
+    assert same_tables(shell.tables("s"), study.read_folder(two)) and shell.tables("s").not_used == []
+
+
+def test_an_import_that_a_line_waits_for_is_refused_before_the_log_changes(shell, tmp_path, capsys):
+    """A study event came from another machine and its definition did not: the import would put it to use."""
+    folder, other = one_run(tmp_path), Shell(tmp_path / "other", capsys)
+    other.json("study", "import", folder, "--study", "s")
+    event = next(x for x in other.app.log.read() if x.get("event") == "study")
+    assert shell.app.log.append([testing.a_row("any")]).ok
+    (shell.app.log.folder / "other machine.jsonl").write_text(json.dumps(event) + "\n")
+    stamp, files = shell.stamp(), sorted(str(f) for f in shell.app.log.folder.rglob("*"))
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert event["id"] in shell.err and "waits for" in shell.err and event["document"]["sha256"] in shell.err
+    assert shell.stamp() == stamp and sorted(str(f) for f in shell.app.log.folder.rglob("*")) == files
+    pipeline.refresh(shell.app)
+    assert study.known(shell.app.store) == {}
+
+
 # Several definitions of one study.
 
 
@@ -356,6 +401,178 @@ def test_an_item_that_two_logs_describe_differently_is_reported_and_not_guessed(
     assert len(found.not_used) == 1 + len(of)
 
 
+def one_run(tmp_path, name="one", run="baseline-01", **first):
+    """A folder with one run of the small study and one reading of it, a 1 unless `first` says otherwise."""
+    folder = part(tmp_path, name, [run])
+    change_rows(folder, C.SCORES_FILE, lambda rows: [{**rows[0], "value": 1, **first}])
+    return folder
+
+
+def waiting(folder, **more):
+    """A line with a whole record that waits for the run of a folder."""
+    row = rows_of(folder, C.SCORES_FILE)[0]
+    return {"schema": builders.LOG_SCHEMA, "kind": "score", "id": "early", "study": "s", "judge": row["judge"],
+            "run": adapter.line_id("s", "run", row["run"]), "name": row["component"], "rubric": row["rubric"],
+            "at": "2026-01-14T09:00:00-08:00", "value": None, "scale": "fraction", "raw": {**row, "value": 0, **more}}
+
+
+@pytest.mark.parametrize("at", ["2026-01-14T09:00:00-08:00", "2026-02-14T09:00:00-08:00"])
+def test_an_import_is_refused_when_a_line_that_waits_has_the_id_of_one_of_its_rows(shell, tmp_path, at):
+    folder = one_run(tmp_path)
+    assert shell.app.log.append([{**waiting(folder), "at": at}]).ok
+    stamp = shell.stamp()
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert adapter.TWICE in shell.err and shell.stamp() == stamp
+    assert study.known(shell.app.store) == {} and not (shell.app.log.folder / "docs").exists()
+
+
+def test_an_import_is_refused_when_a_plain_line_that_waits_takes_the_id_of_a_row(shell, tmp_path):
+    folder = one_run(tmp_path)
+    line = {**waiting(folder), "id": "s0001", "value": 0, "scale": "fraction", "better": "higher", "call": "theirs"}
+    line.pop("raw")
+    assert shell.app.log.append([line]).ok
+    stamp = shell.stamp()
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert '"s0001": it would not be read as it is given' in shell.err and shell.stamp() == stamp
+
+
+def test_an_import_brings_a_line_that_waits_for_its_run_with_it(shell, tmp_path):
+    """One with a score, and one where the judge gave none, which is named as it would be in any order."""
+    folder = one_run(tmp_path)
+    none = {**waiting(folder), "id": "none", "name": "another"}
+    none.pop("raw")
+    assert shell.app.log.append([waiting(folder, id="early", call="early"), none]).ok
+    assert shell.json("study", "import", folder, "--study", "s")["new"]["scores"] == 1
+    found = shell.tables("s")
+    assert {r["id"]: r["value"] for r in found.scores} == {"s0001": 1, "early": 0}
+    assert found.not_used == [{"id": "none", "reason": adapter.NO_SCORE}]
+    assert shell.json("study", "check", "s")["ok"]
+
+
+def test_an_import_is_refused_when_a_line_that_waits_would_break_the_study(shell, tmp_path):
+    folder = one_run(tmp_path)
+    assert shell.app.log.append([waiting(folder, id="early", call="early", judge="stranger")]).ok
+    stamp = shell.stamp()
+    shell("study", "import", folder, "--study", "s", code=1)
+    assert 'unknown judge "stranger"' in shell.err and shell.stamp() == stamp
+
+
+def test_a_log_that_was_joined_for_an_import_reads_as_before_without_the_other(tmp_path, capsys):
+    """Run one in a log, run two in another, run three imported while both are there; then each log alone."""
+    runs = [r["run"] for r in study.read_folder(SMALL).runs][:3]
+    folders = [part(tmp_path, f"part{n}", [run]) for n, run in enumerate(runs)]
+    homes = [Shell(tmp_path / f"home{n}", capsys) for n in (0, 1)]
+    for shell_, folder in zip(homes, folders):
+        shell_.json("study", "import", folder, "--study", "s")
+    logs = [shell_.app.log.folder for shell_ in homes]
+    both = Shell(tmp_path / "home0", capsys, build(home=tmp_path / "home0", logs=logs))
+    both.json("study", "import", folders[2], "--study", "s")
+    assert [r["run"] for r in both.tables("s").runs] == runs
+    alone = Shell(tmp_path / "home0", capsys)
+    found, parts = alone.tables("s"), [study.read_folder(f) for f in folders]
+    assert [r["run"] for r in found.runs] == [runs[0], runs[2]] and found.not_used == []
+    assert {r["id"] for r in found.scores} == {r["id"] for p in (parts[0], parts[2]) for r in p.scores}
+    assert (found.judges, found.value) == (parts[0].judges, parts[0].value)
+    stamp = alone.stamp()
+    assert alone.json("study", "import", folders[0], "--study", "s")["log"]["written"] == 0 and alone.stamp() == stamp
+    again = Shell(tmp_path / "home1", capsys)
+    assert same_tables(again.tables("s"), parts[1])
+
+
+# The judges of several definitions.
+
+
+def judge_changed(folder, ident, **changes):
+    """Change the definition of a judge of a folder; None takes the judge away."""
+    judges = json.loads((folder / "judges.json").read_text())
+    judges["judges"] = [{**j, **changes} if j["id"] == ident else j for j in judges["judges"]]
+    (folder / "judges.json").write_text(json.dumps(judges))
+
+
+def own_judge(folder, ident):
+    """Make a folder one whose readings are all by one model judge, the only one it defines."""
+    judges = json.loads((folder / "judges.json").read_text())
+    judges["judges"] = [{**judges["judges"][1], "id": ident}]
+    judges["anchor"] = []
+    (folder / "judges.json").write_text(json.dumps(judges))
+    change_rows(folder, C.SCORES_FILE, lambda rows: [{**r, "judge": ident} for r in rows if not r.get("replaces")])
+    change_rows(folder, C.PAIRS_FILE, lambda rows: [])
+
+
+def test_joined_studies_keep_the_judges_of_both(tmp_path, capsys):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    folders = [part(tmp_path, f"part{n}", half) for n, half in enumerate((runs[:8], runs[8:]))]
+    for n, folder in enumerate(folders):
+        own_judge(folder, f"m{n}")
+    shell_ = joined(tmp_path, capsys, folders)
+    found, given = shell_.tables("s"), [study.read_folder(f) for f in folders]
+    assert found.not_used == [] and len(found.scores) == sum(len(g.scores) for g in given)
+    assert {j["id"]: j for j in found.judges["judges"]} == {j["id"]: j for g in given for j in g.judges["judges"]}
+    assert shell_.json("study", "check", "s")["ok"]
+    shell_.app.store.rebuild(shell_.app.log, pipeline.refresh(shell_.app))
+    assert shell_.tables("s") == found and shell_.json("study", "check", "s")["ok"]
+    # a folder is taken as it is while both logs are there, though it has not the judge of the other
+    writes = Shell(tmp_path / "home0", capsys, build(home=tmp_path / "home0",
+                                                     logs=[tmp_path / f"home{n}" / "log" for n in (0, 1)]))
+    change_rows(folders[0], C.SCORES_FILE, lambda rows: [*rows, {**rows[0], "id": "new", "call": "new"}])
+    assert writes.json("study", "import", folders[0], "--study", "s")["new"] == {"runs": 0, "scores": 1, "pairs": 0}
+    after = writes.tables("s")
+    assert same_tables(replace(after, judges=found.judges, scores=[r for r in after.scores if r["id"] != "new"]), found)
+    assert {j["id"] for j in after.judges["judges"]} == {"m0", "m1"} and writes.json("study", "check", "s")["ok"]
+
+
+def test_a_judge_that_two_logs_define_differently_is_reported_and_its_readings_are_not_used(tmp_path, capsys):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    folders = [part(tmp_path, f"part{n}", half) for n, half in enumerate((runs[:8], runs[8:]))]
+    judge_changed(folders[1], "judge-cheap", effort="high")
+    shell_ = joined(tmp_path, capsys, folders)
+    found, given = shell_.tables("s"), [study.read_folder(f) for f in folders]
+    of = {r["id"] for g in given for r in (*g.scores, *g.pairs) if r["judge"] == "judge-cheap"}
+    assert of and {e["id"] for e in found.not_used} == {"judge-cheap"} | {
+        adapter.line_id("s", "score" if i.startswith("s") else "pair", i) for i in of}
+    assert all(adapter.UNLIKE in e["reason"] for e in found.not_used)
+    assert {j["id"] for j in found.judges["judges"]} == {"reviewer", "judge-strong"}
+    assert {r["id"] for r in found.scores} == {r["id"] for g in given for r in g.scores} - of
+    assert shell_.json("study", "check", "s")["ok"]
+    shell_("study", "import", folders[0], "--study", "s", code=1)
+    assert f'"judge-cheap": {adapter.UNLIKE}; give it a new id' in shell_.err
+
+
+def test_the_only_judge_of_two_logs_defined_differently_leaves_no_reading(tmp_path, capsys):
+    runs = [r["run"] for r in study.read_folder(SMALL).runs]
+    folders = [part(tmp_path, f"part{n}", [run]) for n, run in enumerate(runs[:2])]
+    for n, folder in enumerate(folders):
+        own_judge(folder, "m")
+        judge_changed(folder, "m", prompt=f"v{n}")
+    shell_ = joined(tmp_path, capsys, folders)
+    found = shell_.tables("s")
+    assert found.scores == [] and [r["run"] for r in found.runs] == runs[:2] and found.not_used[0]["id"] == "m"
+    back = tmp_path / "back"
+    shell_.json("study", "export", "s", "--out", back)
+    assert len(study.read_folder(back).runs) == 2
+
+
+def test_the_judges_of_one_log_are_those_of_its_newest_definition(shell, tmp_path):
+    folder = edited(tmp_path)
+    shell.json("study", "import", folder, "--study", "s")
+    judge_changed(folder, "judge-cheap", effort="high", cost_usd_per_call=0.5)
+    shell.json("study", "import", folder, "--study", "s")
+    assert same_tables(shell.tables("s"), study.read_folder(folder)) and shell.tables("s").not_used == []
+    judge_changed(folder, "judge-cheap", effort="low", cost_usd_per_call=0.004)
+    assert shell.json("study", "import", folder, "--study", "s")["log"]["written"] == 1  # as it was at first
+    assert same_tables(shell.tables("s"), study.read_folder(folder)) and shell.tables("s").not_used == []
+    judges = json.loads((folder / "judges.json").read_text())
+    judges["judges"].append({**judges["judges"][2], "id": "unused"})
+    (folder / "judges.json").write_text(json.dumps(judges))
+    shell.json("study", "import", folder, "--study", "s")
+    assert "unused" in {j["id"] for j in shell.tables("s").judges["judges"]}
+    judges["judges"].pop()
+    (folder / "judges.json").write_text(json.dumps(judges))
+    shell.json("study", "import", folder, "--study", "s")
+    assert same_tables(shell.tables("s"), study.read_folder(folder))
+    assert shell.json("study", "import", folder, "--study", "s")["log"]["written"] == 0
+
+
 def test_a_definition_that_would_leave_readings_out_is_refused(shell, tmp_path):
     shell.json("study", "import", SMALL, "--study", "s")
     folder = tmp_path / "study"
@@ -417,6 +634,38 @@ def test_a_reading_that_replaces_another_of_a_study_stands_alone(shell):
     assert row["replaces"] == old["id"] and row["value"] == 0.11
     read, gone = C.live(shell.tables("study-1").scores)
     assert [e["id"] for e in gone] == [old["id"]]
+
+
+@pytest.mark.parametrize("raw", [{}, {"replaces": None}])
+def test_a_whole_record_that_its_line_corrects_is_a_correction(shell, tmp_path, raw):
+    """A level by others: the line replaces an earlier one, and the record on it says only the new level."""
+    folder = part(tmp_path, "one", ["baseline-01"])
+    shell.json("study", "import", folder, "--study", "s")
+    old = next(r for r in shell.tables("s").scores if r["component"] == "clarity" and r["judge"] == "judge-cheap")
+    level = "poor" if old["value"] != "poor" else "ok"
+    held = {x["id"]: x for x in shell.app.log.read()}[adapter.line_id("s", "score", old["id"])]
+    new = {**held, "id": "theirs", "at": "2026-12-30T00:00:00+00:00", "replaces": held["id"], "raw": {
+        **{k: v for k, v in old.items() if k != "replaces"}, **raw, "id": "theirs", "call": "theirs", "value": level,
+        "observed_at": "2026-12-30T00:00:00+00:00"}}
+    assert shell.app.log.append([new]).ok
+    found = shell.tables("s")
+    row = next(r for r in found.scores if r["id"] == "theirs")
+    assert row["replaces"] == old["id"] and row["value"] == level
+    read, gone = C.live(found.scores)
+    assert old["id"] in {e["id"] for e in gone} and "theirs" in {r["id"] for r in read}
+    assert shell.json("study", "check", "s")["ok"]
+
+
+def test_a_comparison_that_its_line_corrects_is_a_correction(shell, tmp_path):
+    shell.json("study", "import", SMALL, "--study", "s")
+    old = shell.tables("s").pairs[0]
+    held = {x["id"]: x for x in shell.app.log.read()}[adapter.line_id("s", "pair", old["id"])]
+    new = {**held, "id": "theirs", "at": "2026-12-30T00:00:00+00:00", "replaces": held["id"],
+           "raw": {**old, "id": "theirs", "call": "theirs", "verdict": "a" if old["verdict"] != "a" else "b"}}
+    assert shell.app.log.append([new]).ok
+    found = shell.tables("s")
+    assert next(r for r in found.pairs if r["id"] == "theirs")["replaces"] == old["id"]
+    assert [e["id"] for e in C.live(found.pairs, C.PAIRS_FILE)[1]] == [old["id"]]
 
 
 # A study never feeds an experiment.

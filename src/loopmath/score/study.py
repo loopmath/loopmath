@@ -11,19 +11,20 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator, Mapping
 from urllib.parse import quote
 
 from ..contracts import LOG_SCHEMA
 from ..contracts.canon import canonical, sha256
-from ..contracts.lines import AppendReport, new_id, plan_append
+from ..contracts.fold import fold
+from ..contracts.lines import AppendReport, Snapshot, named_files, new_id, plan_append
 from ..contracts.state import LOG_KEY, readings_of
 from ..contracts.times import order
 from ..contracts.values import loads
 from ..eval import contracts as C
 from ..eval import scores
 from ..eval.adapters import log as adapter
-from ..eval.adapters.log import Tables
+from ..eval.adapters.log import Joined, Tables
 
 STUDIES = "studies"  # the folder, under the root folder, of the studies that were worked on
 RUBRIC, JUDGES, VALUE, FIT = "rubric.json", "judges.json", "value.json", "fit.json"
@@ -47,9 +48,14 @@ class Refused(ValueError):
 
 @dataclass
 class Plan:
-    """What an import appends: the definition as it is attached, its lines, and how many of each there are."""
+    """What an import appends: the definition as it is attached, its lines, and how many of each there are. `stamp` is
+    the log it was planned on, and `before` and `after` what the study holds there and what it is to hold."""
 
+    study: str
+    stamp: str
     definition: bytes
+    before: Tables
+    after: Tables
     lines: list[dict] = field(default_factory=list)
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -58,22 +64,25 @@ class Plan:
 
 def known(store: Any) -> dict[str, list[dict]]:
     """The events of every study in the log by its id, the newest last. Each names a definition of the study."""
+    return _events(line for e in (None, *(e.id for e in store.experiments())) for line in store.setup_lines(e))
+
+
+def _events(lines: Iterable[Mapping[str, Any]]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
-    for experiment in (None, *(e.id for e in store.experiments())):
-        for line in store.setup_lines(experiment):
-            if line["event"] == "study":
-                out.setdefault(line["study"], []).append(line)
+    for line in lines:
+        if line["event"] == "study":
+            out.setdefault(line["study"], []).append(line)
     return {study: sorted(out[study], key=lambda x: order(x.get("at"), x["id"])) for study in sorted(out)}
 
 
-def definition(log: Any, study: str, events: list[dict]) -> tuple[Any, dict[str, list[str]]]:
-    """A study's definition, made of all that its events name, and the ids of the rows that they disagree on."""
+def definitions(attached: Any, study: str, events: list[dict]) -> dict[str, Any]:
+    """The definitions that a study's events name, by their digests, the newest last."""
     shas = list(dict.fromkeys(event["document"]["sha256"] for event in reversed(events)))
-    return adapter.join([_attached(log, study, sha) for sha in reversed(shas)])
+    return {sha: _attached(attached, study, sha) for sha in reversed(shas)}
 
 
-def _attached(log: Any, study: str, sha: str) -> Any:
-    data = log.attached(sha)
+def _attached(attached: Any, study: str, sha: str) -> Any:
+    data = attached(sha)
     if data is None:
         raise Refused([f"the definition of the study {study!r} is not in the log: the attached document {sha}"])
     try:
@@ -87,17 +96,16 @@ def tables(store: Any, log: Any, study: str) -> Tables:
     events = known(store).get(study)
     if not events:
         raise NoStudy(study)
-    return _tables(store, study, *definition(log, study, events))
+    return _tables(_documents(store), study, adapter.join(definitions(log.attached, study, events)))
 
 
 def _documents(store: Any) -> dict[str, Any]:
     return {d["run"]["ext"][LOG_KEY]["run"]: d for d in store.runs(None)}
 
 
-def _tables(store: Any, study: str, defined: Any, unlike: dict[str, list[str]]) -> Tables:
-    documents = _documents(store)
+def _tables(documents: Mapping[str, Any], study: str, joined: Joined) -> Tables:
     readings = [r for d in documents.values() for r in readings_of(d) if r.get("study") == study]
-    return adapter.tables(study, defined, documents, readings, unlike)
+    return adapter.tables(study, joined, documents, readings)
 
 
 def read_twice(found: Tables) -> bool:
@@ -108,59 +116,99 @@ def read_twice(found: Tables) -> bool:
 
 # What a log needs.
 
-def plan(store: Any, log: Any, study: str, given: Tables, at: str, allow_simulated: bool = False) -> Plan:
-    """What an import of a study appends. What the log holds already is not written again, and the study as it would be
-    afterwards is checked first: an import is taken whole or refused."""
+def plan(store: Any, log: Any, study: str, given: Tables, at: str, allow_simulated: bool = False,
+         stamp: str | None = None) -> Plan:
+    """What an import of a study appends to the log with a stamp, or to the one that the store is of. What the log holds
+    already is not written again, and the study as it would be afterwards is checked first: an import is taken whole or
+    refused."""
+    stamp = store.as_of["log"] if stamp is None else stamp
     if not allow_simulated and any(row["simulated"] for row in given.runs):
         raise Refused(["the study has simulated runs; --allow-simulated takes them"])
-    events = known(store).get(study) or []
-    before, unlike = definition(log, study, events) if events else (None, {})
-    old = _tables(store, study, before, unlike) if events else Tables(given.rubric, given.judges)
+    held = definitions(log.attached, study, known(store).get(study) or [])
+    documents = _documents(store)
+    joined = adapter.join(held) if held else None
+    old = _tables(documents, study, joined) if joined else Tables(given.rubric, given.judges)
     after = Tables(given.rubric, given.judges, given.value if given.value is not None else old.value)
     new = Tables(given.rubric, given.judges, given.value)
-    problems = []
+    unlike = joined.unlike if joined else {}
+    problems = [f'{JUDGES}: "{row["id"]}": {adapter.UNLIKE}; give it a new id' for row in given.judges["judges"]
+                if row["id"] in unlike.get("judges", ())]
     for file, name, schema in TABLES:
-        key, held = C.LINE_KEY[schema], getattr(old, name)
+        key, rows = C.LINE_KEY[schema], getattr(old, name)
         problems += [f'{file}: "{row[key]}": {adapter.UNLIKE}; give it a new {key}'
                      for row in getattr(given, name) if row[key] in unlike.get(name, ())]
-        setattr(after, name, adapter.merge(held, getattr(given, name), name, key))
-        ids = {row[key] for row in held}
+        setattr(after, name, adapter.merge(rows, getattr(given, name), name, key))
+        ids = {row[key] for row in rows}
         setattr(new, name, [row for row in getattr(given, name) if name in ("runs", "items") or row[key] not in ids])
+    made = adapter.to_lines(study, new, joined.definition if joined else None, documents)
+    if held:
+        made.definition["after"] = list(held)
+    data = canonical(made.definition).encode("utf-8")
+    then = adapter.join({**held, sha256(data): made.definition})
+    after.judges = adapter.judges_of(then, [*after.scores, *after.pairs])
     problems = problems or problems_of(after)
     if problems:
         raise Refused(problems)
-    made = adapter.to_lines(study, new, before, _documents(store))
-    data = canonical(made.definition).encode("utf-8")
-    out = Plan(data, [*made.runs, *made.scores],
+    out = Plan(study, stamp, data, old, after, [*made.runs, *made.scores],
                {"runs": len(made.runs), "scores": len(new.scores), "pairs": len(new.pairs)})
-    if before is None or not adapter.same(made.definition,
-                                          adapter.to_lines(study, adapter.definition_of(before)).definition):
-        left = {e["id"]: e["reason"] for e in _tables(store, study, made.definition, unlike).not_used} if events else {}
-        gone = sorted(left.keys() - {e["id"] for e in old.not_used})
-        if gone:
-            raise Refused([f"the new definition would leave out {len(gone)} of the {len(old.scores) + len(old.pairs)} "
-                           f"readings of the study, such as {gone[0]!r}: {left[gone[0]]}; import it as a study of "
-                           "another id"])
+    if joined is None or not adapter.same(_said(joined, after), _said(then, after)):
         event = {"schema": LOG_SCHEMA, "kind": "experiment", "event": "study", "study": study,
                  "document": {"sha256": sha256(data)}, "at": at}
         out.lines.insert(0, {**event, "id": new_id("e_", event)})
     return out
 
 
-def append(log: Any, made: Plan, stamp: str) -> AppendReport:
-    """Append what a plan says, all of it or nothing: a line that the log would refuse refuses the plan, and a log that
-    is not the one the plan was made of, by its stamp, moved."""
+def _said(joined: Joined, found: Tables) -> list:
+    """What the definitions of a study say of it."""
+    one = adapter.definition_of(joined.definition)
+    return [one.rubric, adapter.judges_of(joined, [*found.scores, *found.pairs]), one.value, one.items, one.runs]
+
+
+def append(log: Any, made: Plan, prices: Any) -> AppendReport:
+    """Append what a plan says, all of it or nothing. A log that is not the one the plan was made of moved. A line that
+    the log would refuse, one that would not be read as it is given, and one that the definition would put to use refuse
+    the plan before anything is written."""
     snapshot = log.snapshot()
-    if snapshot.stamp != stamp:
+    if snapshot.stamp != made.stamp:
         return AppendReport(moved=True, stamp=snapshot.stamp)
-    ours = sha256(made.definition)
-    _, items = plan_append(snapshot, made.lines, lambda sha: made.definition if sha == ours else log.attached(sha))
+    ours, event = sha256(made.definition), any(line.get("event") == "study" for line in made.lines)
+
+    def attached(sha: str) -> bytes | None:
+        return made.definition if event and sha == ours else log.attached(sha)
+
+    lines, items = plan_append(snapshot, made.lines, attached)
     refused = [f"{item.kind or 'line'} {item.id}: {item.reason}" for item in items if item.status == "refused"]
+    refused += [f"{line.get('kind') or 'line'} {line['id']}: it is in the log and waits for the document {ours}, which "
+                "is the definition of this study: the import would put the line to use. Copy that document into the "
+                "log from where the line was written, then import" for line in snapshot.held
+                if event and ours in named_files(line)]
     if refused:
         raise Refused(refused)
-    if any(line.get("event") == "study" for line in made.lines):
+    if lines:
+        _check(made, fold(Snapshot(snapshot.stamp, [*snapshot.lines, *lines]), attached, prices), attached)
+    if event:
         log.attach(made.definition)
-    return log.append(made.lines, expect=stamp)
+    return log.append(made.lines, expect=made.stamp)
+
+
+def _check(made: Plan, folded: Any, attached: Any) -> None:
+    """Refuse a plan when the log with its lines would not hold the study as it is to be. What waited for a run that the
+    plan brings counts too, but for a line with no score, which is nothing to leave out."""
+    joined = adapter.join(definitions(attached, made.study, _events(folded.setup)[made.study]))
+    found, had = _tables(folded.documents, made.study, joined), {entry["id"] for entry in made.before.not_used}
+    left = [f"{entry['id']!r}: {entry['reason']}" for entry in found.not_used
+            if entry["id"] not in had and entry["reason"] != adapter.NO_SCORE]
+    for file, name, schema in () if left else TABLES:
+        key = C.LINE_KEY[schema]
+        rows = {row[key]: row for row in getattr(found, name)}
+        left += [f'{file}: "{row[key]}": it would not be read as it is given' for row in getattr(made.after, name)
+                 if row[key] not in rows or not adapter.same(rows[row[key]], row)]
+    if left:
+        raise Refused([f"the log would leave out {len(left)} rows of the study, such as {left[0]}; give what is new "
+                       "another id, or import it as a study of another id"])
+    problems = problems_of(found)
+    if problems:
+        raise Refused(problems)
 
 
 def problems_of(found: Tables) -> list[str]:
