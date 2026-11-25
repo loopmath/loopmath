@@ -1,4 +1,5 @@
-"""The text of an answer. It is made from the answer object alone, so the two can never say different things."""
+"""The text of an answer. It is made from the answer object alone, so the two can never say different things. What has no
+order in JSON is shown sorted by name, so an answer read back from JSON gives the same text."""
 
 from __future__ import annotations
 
@@ -55,7 +56,7 @@ def _next(answer: Mapping[str, Any]) -> str:
 
 def _rests(rests: Mapping[str, Any]) -> list[str]:
     out = ["rests on"]
-    for name, held in rests["candidates"].items():
+    for name, held in sorted(rests["candidates"].items()):
         more = [f"{held['priced_runs']} with dollars"]
         if held["not_asked_runs"]:
             more.append(f"{held['not_asked_runs']} not asked for")
@@ -64,7 +65,7 @@ def _rests(rests: Mapping[str, Any]) -> list[str]:
         if held["prior_only"]:
             more.append("a prior alone")
         out.append(f"  {name}: {held['own_runs']} runs of its own ({', '.join(more)})")
-    counts = [f"{n} {word}" for word, n in rests.items() if word != "candidates" and n]
+    counts = [f"{n} {word}" for word, n in sorted(rests.items()) if word != "candidates" and n]
     return out + ([f"  other runs: {', '.join(counts)}"] if counts else [])
 
 
@@ -110,10 +111,10 @@ def _describe(answer: Mapping[str, Any]) -> str:
             out.append(f"task        {task['task']}: held back, no numbers")
             continue
         out.append(f"task        {task['task']}: "
-                   + ", ".join(f"{name} {_num(mean)}" for name, mean in task["means"].items()))
+                   + ", ".join(f"{name} {_num(mean)}" for name, mean in sorted(task["means"].items())))
     for held in answer["criteria"]:
         out.append(f"criterion   {held['criterion']}: "
-                   + ", ".join(f"{name} {_num(mean)}" for name, mean in held["means"].items()))
+                   + ", ".join(f"{name} {_num(mean)}" for name, mean in sorted(held["means"].items())))
     for lost in answer["lost_where"]:
         out.append(f"lost        {lost['candidate']} by {_num(lost['lost'])} on {lost['by']} {lost['where']}")
     for part in answer["parts"]:

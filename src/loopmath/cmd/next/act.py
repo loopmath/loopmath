@@ -39,11 +39,14 @@ def run(args: Any, app: Any) -> int:
             raise Stop(f"experiment {ident!r} has no decision {args.target!r}", EXIT_NOT_FOUND)
     elif answer is None:
         raise Stop("give the answer you act on, with --answer FILE or --id ID", EXIT_USER)
-    line = answers.act_line(args.did, answer, by=args.by, at=now(), now=app.store.as_of, experiment=ident,
-                            candidate=args.candidate, target=args.target, why=args.why)
-    if args.did == "adopt" and line.get("candidate") not in found.names:
-        raise Stop(f"{line.get('candidate')!r} is not a candidate of experiment {ident!r}", EXIT_USER,
-                   f"the candidates are {', '.join(found.names)}; name one with --candidate")
+    names = f"the candidates are {', '.join(found.names)}; name one with --candidate"
+    try:
+        line = answers.act_line(args.did, answer, by=args.by, at=now(), now=app.store.as_of, experiment=ident,
+                                candidate=args.candidate, target=args.target, why=args.why)
+    except ValueError as exc:
+        raise Stop(str(exc), EXIT_USER, names if args.did == "adopt" and args.candidate is None else None) from None
+    if args.did == "adopt" and line["candidate"] not in found.names:
+        raise Stop(f"{line['candidate']!r} is not a candidate of experiment {ident!r}", EXIT_USER, names)
     report = app.log.append([line])
     if not report.ok:
         raise Stop("; ".join(i.reason or "" for i in report.items), EXIT_USER)

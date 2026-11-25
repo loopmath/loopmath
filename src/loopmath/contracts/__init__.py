@@ -17,6 +17,7 @@ carried math, and never another station. A rule that two stations must agree on 
 | `warnings` | every warning, by code |
 | `interfaces` | the Python protocols a station implements |
 | `fold`, `pipeline` | from a log to documents; from documents to a belief and an answer |
+| `canon`, `times`, `values` | one form of JSON and ids from it; instants and their order; small checks of a value |
 | `fakes`, `builders`, `testing` | a working fake of each interface; test data from a planted truth; the test class of each interface |
 """
 

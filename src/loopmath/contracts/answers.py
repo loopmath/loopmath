@@ -11,11 +11,11 @@ import math
 from typing import Any, Iterable, Mapping, Sequence
 
 from . import DESCRIBE_SCHEMA, LOG_SCHEMA, NEXT_SCHEMA, SOFTWARE, goals, warnings
-from .canon import canonical, short
+from .canon import short
 from .experiment import Experiment
-from .lines import Line, chosen_problems, new_id, overruled
+from .lines import Line, check_line, chosen_problems, new_id, overruled
 from .state import EXTRA, FAILED, NOT_ASKED, REPLACED, UNDECLARED, UNKNOWN_TASK, LoopState, handout_id
-from .values import is_name, is_number
+from .values import is_number
 
 ACTIONS = ("run", "wait", "stop")
 PURPOSES = ("search", "sharpen", "held_back")
@@ -347,7 +347,7 @@ def take_line(answer: Mapping[str, Any], *, by: str, at: str, now: Mapping[str, 
 def _done(line: Line) -> Line:
     out = {"schema": line["schema"], "kind": line["kind"], "id": line.get("id") or new_id("d_", line),
            **{k: v for k, v in line.items() if k not in ("schema", "kind", "id")}}
-    if not is_name(out["by"], 1000):
-        raise ValueError("by: say who acts")
-    canonical(out)
+    problems = check_line(out)
+    if problems:
+        raise ValueError("; ".join(problems))
     return out

@@ -1,0 +1,258 @@
+"""The answers: one object, the text printed from it, and what is recorded when somebody acts on one."""
+
+import json
+import math
+import random
+import re
+
+import pytest
+
+from loopmath.app import build
+from loopmath.contracts import answers, builders, goals, lines, pipeline, printing, testing
+from loopmath.contracts import state as st
+from loopmath.contracts.canon import canonical
+from loopmath.contracts.testing import a_row, a_score, an_experiment
+from test_contracts_goals import Hand
+
+GOALS = [{"kind": "best_under_cost"}, {"kind": "best_under_cost", "cost_cap_usd": 0.5},
+         {"kind": "cheapest_within_margin", "margin": 0.1}, {"kind": "cost_per_accepted", "accept_at": 1}]
+
+
+def fakes(**use):
+    from loopmath.app import INTERFACES
+
+    return build({**dict.fromkeys(INTERFACES, "fake"), **use})
+
+
+class Full(Hand):
+    """A belief written by hand, with everything an answer reads."""
+
+    def misfit(self, key):
+        return "not checked"
+
+    def notes(self):
+        return []
+
+
+def drawn(seed):
+    """A random answer of `next`: any goal, any verdict, any action."""
+    rng = random.Random(seed)
+    names = ["old", "new", "newer"][:rng.choice([2, 3])]
+    base = rng.choice(["old", None])
+    exp = an_experiment(candidates=[{"name": n, "base": n == base} for n in names],
+                        goal={"score": "quality", **rng.choice(GOALS)},
+                        budget={"runs": 40, "usd": rng.choice([None, 10.0])})
+    level = {n: rng.choice([0.1, 0.5, 0.9]) for n in names}
+    q = {n: [min(1.0, max(0.0, v + rng.choice([0, 0.3, -0.3]))) for _ in range(rng.choice([1, 3]))]
+         for n, v in level.items()}
+    c = {n: [rng.choice([0.1, 0.4, 2.0, math.nan])] for n in names}
+    engine = Full(q, c, runs={n: rng.choice([0, 3, 9]) for n in names},
+                  priced={n: rng.choice([0, 3]) for n in names}, price=rng.choice([None, 0.2]))
+    state = st.LoopState(exp.id, {"log": f"sha256:{seed:064x}", "prices": "0" * 64, "software": "1", "files": []})
+    state.spent.runs_usd = rng.choice([0.0, 9.9])
+    found = goals.verdict(engine, exp, state, ended=rng.choice([None, "no run is worth its price"]))
+    if found is not None:
+        return answers.next_answer(exp, engine, state, action="stop", stop=found)
+    if rng.random() < 0.3:
+        return answers.next_answer(exp, engine, state, action="wait",
+                                   wait={"reason": "scores are not in yet", "blocking": ["r-1"]})
+    runs = [st.hand_out(exp, state, (n, "t1", "t1#1")) for n in names]
+    return answers.next_answer(exp, engine, state, action="run", runs=runs)
+
+
+def test_the_text_says_what_the_object_says():
+    seen = {}
+    for seed in range(200):
+        answer = drawn(seed)
+        assert answers.next_problems(answer) == [], seed
+        text = printing.render(answer)
+        said = re.findall(r"^verdict +(\w+)$", text, re.M)
+        assert said == ([answer["stop"]["verdict"]] if answer["stop"] else [])
+        assert re.findall(r"^action +(\w+)$", text, re.M) == [answer["action"]]
+        if answer["stop"] and answer["stop"]["candidate"]:
+            assert re.findall(r"^candidate +(.+)$", text, re.M) == [answer["stop"]["candidate"]]
+        for word in goals.VERDICTS:
+            assert (re.search(rf"^verdict +{word}$", text, re.M) is not None) == bool(
+                answer["stop"] and answer["stop"]["verdict"] == word)
+        for run in answer["runs"]:
+            assert run["id"] in text
+        assert answer["id"] in text and printing.render(json.loads(canonical(answer))) == text
+        seen[said[0] if said else answer["action"]] = seen.get(said[0] if said else answer["action"], 0) + 1
+    assert set(seen) == {*goals.VERDICTS, "run", "wait"}, seen
+
+
+def test_every_answer_has_what_it_rests_on_and_null_dollars_have_a_reason():
+    for seed in range(60):
+        answer = drawn(seed)
+        assert set(answer["rests_on"]["candidates"]) <= {"old", "new", "newer"} and answer["rests_on"]["candidates"]
+        for member in ("value", "price_usd"):
+            assert answer[member]["usd"] is not None or answer[member]["why"]
+
+
+def test_the_value_says_why_it_is_not_there():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    assert "no dollars for a point" in pipeline.next_answer(app, "exp-1")["value"]["why"]
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan(more={"usd_per_point": 2}))
+    answer = pipeline.next_answer(app, "exp-1")
+    assert answer["value"]["usd"] is not None or "does not work out" in answer["value"]["why"]
+
+
+def test_an_answer_is_sealed():
+    answer = drawn(1)
+    assert answers.seal(answer)["id"] == answer["id"] and answer["id"].startswith("ans_")
+    for change in ({"action": "stop"}, {"experiment": "exp-2"}, {"warnings": []}, {"runs": []}, {"extra": 1}):
+        other = {**answer, **change}
+        if other != answer:
+            assert answers.answer_problems(other)
+    assert answers.answer_problems(None) and answers.answer_problems({"schema": "x"})
+
+
+def test_the_same_snapshot_gives_the_same_bytes():
+    apps = []
+    for _ in range(2):
+        app = fakes()
+        testing.define(app, testing.a_truth(), builders.Plan())
+        for minute, run in enumerate(pipeline.next_answer(app, "exp-1")["runs"]):
+            app.log.append(builders.draw_run(testing.a_truth(), builders.Plan(), {**run, "experiment": "exp-1"}, 1,
+                                             minute).lines)
+        app.log.writer = "w1"
+        apps.append(app)
+    one, two = (pipeline.next_answer(a, "exp-1") for a in apps)
+    plain = lambda a: canonical({k: v for k, v in a.items() if k not in ("as_of", "id")})  # noqa: E731
+    assert plain(one) == plain(two)
+    assert canonical(pipeline.next_answer(apps[0], "exp-1")) == canonical(one)
+
+
+def two_logs(lines_, attached):
+    """The same lines in one file, in two files, and in two files the other way round."""
+    made = []
+    for split in ((lines_,), (lines_[::2], lines_[1::2]), (lines_[1::2][::-1], lines_[::2][::-1])):
+        app = fakes()
+        for data in attached.values():
+            app.log.attach(data)
+        for i, part in enumerate(split):
+            app.log.files[f"{'zyx'[i]}.jsonl"] = b"".join(lines.to_bytes(x) for x in part)
+        made.append(app)
+    return made
+
+
+def test_a_log_split_over_files_gives_the_same_answers():
+    truth, plan = testing.a_truth(late=0.2, failed=0.1), builders.Plan(blocks=3, held_back=("t3",))
+    built = builders.build_log(truth, plan, 5)
+    every = built.lines + built.late
+    apps = two_logs(every, built.files)
+    for ask in (lambda a: pipeline.next_answer(a, "exp-1"), lambda a: pipeline.describe_answer(a, "exp-1"),
+                lambda a: pipeline.describe_answer(a, None)):
+        found = [ask(a) for a in apps]
+        assert len({f["as_of"]["log"] for f in found}) == 3
+        assert len({canonical({k: v for k, v in f.items() if k not in ("as_of", "id")}) for f in found}) == 1
+
+
+def test_two_experiments_never_share_an_answer():
+    app = fakes()
+    one, two = builders.Plan(), builders.Plan(id="exp-2")
+    for plan in (one, two):
+        testing.define(app, testing.a_truth(), plan)
+    first = pipeline.next_answer(app, "exp-1")
+    second = pipeline.next_answer(app, "exp-2")
+    assert first["experiment"] == "exp-1" and second["experiment"] == "exp-2" and first["id"] != second["id"]
+    assert pipeline.next_answer(app, "exp-1") == first and pipeline.next_answer(app, "exp-2") == second
+    assert not {r["id"] for r in first["runs"]} & {r["id"] for r in second["runs"]}
+    assert pipeline.describe_answer(app, "exp-1")["experiment"] == "exp-1"
+    assert pipeline.describe_answer(app, "exp-2")["experiment"] == "exp-2"
+
+
+def test_the_key_of_a_cached_answer():
+    as_of = {"log": "l", "prices": "p", "software": "s", "files": []}
+    base = ("next", "exp-1", {}, {"engine": "e"}, as_of)
+    keys = {answers.key(*base)}
+    for i, other in enumerate(("describe", "exp-2", {"check": True}, {"engine": "f"}, {**as_of, "log": "m"})):
+        keys.add(answers.key(*base[:i], other, *base[i + 1:]))
+    for member in ("prices", "software"):
+        keys.add(answers.key(*base[:4], {**as_of, member: "other"}))
+    assert len(keys) == 8
+    assert answers.key(*base[:4], {**as_of, "files": [{"name": "x", "lines": 1}]}) == answers.key(*base)
+
+
+def test_a_run_id_does_not_show_its_candidate():
+    app = fakes()
+    truth = builders.with_arm(testing.a_truth(), "abc", quality=0.6)
+    testing.define(app, truth, builders.Plan())
+    for run in pipeline.next_answer(app, "exp-1")["runs"]:
+        assert re.fullmatch(r"run_[0-9a-f]{12}", run["id"]) and run["arm"] not in run["pair"]
+
+
+def test_acting_on_an_answer_that_is_older_than_the_log():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    answer = pipeline.next_answer(app, "exp-1")
+    app.log.append([a_row("r-1", experiment="exp-1", arm="old", pair="t1#1"), a_score("s-1", "r-1")])
+    now = pipeline.next_answer(app, "exp-1")["as_of"]
+    line = answers.act_line("adopt", answer, by="ana", at=testing.AT, now=now, candidate="new", why="we like it")
+    assert app.log.append([line]).ok
+    held = app.log.read(["decision"])[0]
+    assert held["answer"] == answer and held["as_of"]["log"] == now["log"] != answer["as_of"]["log"]
+    assert held["as_of"] == {k: now[k] for k in ("log", "prices", "software")}
+
+
+def test_a_late_score_does_not_change_a_decision():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    app.log.append([a_row("r-1", experiment="exp-1", arm="old", pair="t1#1")])
+    answer = pipeline.next_answer(app, "exp-1")
+    app.log.append([answers.act_line("adopt", answer, by="ana", at=testing.AT, now=answer["as_of"], candidate="new")])
+    before = [canonical(d) for d in app.log.read(["decision"])]
+    app.log.append([a_score("s-1", "r-1", value=0.0, at="2027-01-01T00:00:00+00:00")])
+    assert [canonical(d) for d in app.log.read(["decision"])] == before
+    after = pipeline.next_answer(app, "exp-1")
+    assert after["action"] == "stop" and after["stop"]["verdict"] == "adopt" and after["stop"]["candidate"] == "new"
+    assert "decided to adopt" in after["stop"]["grounds"]
+
+
+def test_an_answer_is_made_again_from_the_lines_it_saw():
+    """The answer in a decision line is the answer of the same policy on the log as it was then."""
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    first = pipeline.next_answer(app, "exp-1")
+    then = app.log.snapshot()
+    app.log.append([a_row("r-1", experiment="exp-1", arm="old", pair="t1#1")])
+    assert pipeline.next_answer(app, "exp-1")["id"] != first["id"]
+    again = fakes()
+    for line in then.lines:
+        sha = (line.get("document") or {}).get("sha256")
+        if sha:
+            again.log.attach(app.log.attached(sha))
+    again.log.files = {f"{app.log.writer}.jsonl": b"".join(lines.to_bytes(x) for x in then.lines)}
+    assert pipeline.next_answer(again, "exp-1") == first
+
+
+def test_a_line_of_an_act_that_cannot_be():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    answer = pipeline.next_answer(app, "exp-1")
+    for did, more in (("adopt", {}), ("overrule", {}), ("sell", {})):
+        with pytest.raises(ValueError):
+            answers.act_line(did, answer, by="ana", at=testing.AT, now=answer["as_of"], **more)
+    with pytest.raises(ValueError):
+        answers.act_line("keep", None, by="ana", at=testing.AT, now=answer["as_of"], experiment="exp-1")
+    with pytest.raises(ValueError):
+        answers.act_line("keep", answer, by="", at=testing.AT, now=answer["as_of"])
+
+
+def test_a_report_shows_what_went_against_the_answer():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    answer = pipeline.next_answer(app, "exp-1")
+    line = answers.act_line("adopt", answer, by="ana", at=testing.AT, now=answer["as_of"], candidate="new")
+    app.log.append([line])
+    report = pipeline.describe_answer(app, "exp-1")
+    assert report["decisions"][0]["against"] is True and answers.describe_problems(report) == []
+    assert "against the answer" in printing.render(report)
+
+
+def test_only_an_answer_is_printed():
+    for value in ({}, {"schema": "loopmath.define/1"}):
+        with pytest.raises(ValueError):
+            printing.render(value)

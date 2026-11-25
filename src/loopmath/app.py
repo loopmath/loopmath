@@ -58,8 +58,8 @@ def _fakes() -> dict[str, Callable[..., Any]]:
 @dataclass
 class App:
     """The application. `home` is the root folder. `logs` are the log's folders, the first one written to and the others
-    only read; with none they are those in the config file, else `home/log`. `prices` is the path of a price table file, or None for the packaged one; it
-    is read at every command, and by `prices.load` alone."""
+    only read; with none they are those in the config file, else `home/log`. `prices` is the path of a price table
+    file, or None for the packaged one; it is read at every command, and by `prices.load` alone."""
 
     use: dict[str, Callable[..., Any]]
     home: Path | None = None
