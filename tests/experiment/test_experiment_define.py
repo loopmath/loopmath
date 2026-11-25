@@ -178,7 +178,8 @@ REFUSED = {
                            "quality, 1 to 5, that no plan holds enough runs to check it. Write a larger one"),
     "a margin that is no number at all on 0 to 1": (changed(goal={"kind": "cheapest_within_margin", "margin": 5e-324}),
                                                     "goal.margin: a margin of 5e-324 cannot be used, because it is so"),
-    "more dollars than can be added up": (changed(usd_per_point=1e15), "usd_per_point: 4000000000000000.0 is greater than"),
+    "more dollars than can be added up": (changed(usd_per_point=1e15),
+                                          "usd_per_point: over the range of the score, 1 to 5, it comes to 4e+15"),
     "not an object": (lambda: [], "the input is a JSON object"),
     "not JSON": (lambda: "{", "is not JSON"),
     "a number that is none": (lambda: '{"seed": NaN}', "NaN is not a JSON number"),
@@ -355,7 +356,6 @@ def test_an_id_is_refused_while_an_earlier_define_line_of_it_waits_for_its_docum
     assert shell.json("experiment", "show", "exp-1")["tasks"]["search"] == ["remote-task"]
 
 
-@pytest.mark.xfail(strict=True, reason="contracts: a member given twice")
 def test_a_member_given_twice_is_refused(shell):
     """The reader of `cmd/common.py` is where it belongs, for every command."""
     text = json.dumps(given(budget={"usd": 10})).replace('"usd": 10', '"usd": 10, "usd": 100')

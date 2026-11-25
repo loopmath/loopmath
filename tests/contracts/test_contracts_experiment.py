@@ -120,6 +120,45 @@ def test_an_input_that_is_refused_says_where(change, says):
     assert says in str(raised.value)
 
 
+HALF = "a\udcffb"  # half of a character, as JSON can spell it and no file can hold it
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"goal": {"kind": "best_under_cost", "score": ["quality"]}}, "goal.score"),
+    ({"goal": {"kind": "best_under_cost", "score": {"quality": 1}}}, "goal.score"),
+    ({"judges": [{"id": "j1", "score": ["quality"]}]}, "judges.0.score"),
+    ({"judges": [{"id": "j1", "score": {"quality": 1}}]}, "judges.0.score"),
+    ({"tasks": {"ids": [1, 2, 3]}, "task_weights": {"1": 2.0}}, "tasks.ids: a list of task ids"),
+    ({"tasks": {"ids": [1, "t2"]}, "task_weights": {"t9": 2.0}}, "tasks.ids: a list of task ids"),
+    ({"tasks": {"ids": [["t1"], {"t": 2}]}, "task_weights": {"t9": 2.0}}, "tasks.ids: a list of task ids"),
+    ({"id": HALF}, "id: text that cannot be written as UTF-8"),
+    ({"tasks": {"ids": ["t1", HALF]}}, "tasks.ids.1: text that cannot be written"),
+    ({"scoring": [{**LINEAR[0], "name": HALF}]}, "scoring.0.name: text that cannot be written"),
+    ({"candidates": [{"name": HALF}]}, "candidates.0.name: text that cannot be written"),
+    ({"candidates": [{"name": "a", "parts": {"model": HALF}}]}, "candidates.0.parts.model: text that cannot"),
+    ({"candidates": [{"name": "a", "parts": {HALF: "x"}}]}, "candidates.0.parts: the name of a member cannot"),
+    ({"judges": [{"id": HALF}]}, "judges.0.id: text that cannot be written"),
+    ({"note": HALF}, "note: text that cannot be written"),
+])
+def test_an_input_nobody_planned_for_is_refused_by_its_member_and_never_raises_another_error(change, says):
+    stated = {**given(GOALS[0][0]), **change}
+    assert any(says in p for p in experiments.input_problems(stated)), experiments.input_problems(stated)
+    with pytest.raises(experiments.BadInput):
+        experiments.from_input(stated)
+
+
+def test_dollars_for_a_point_times_the_range_have_a_largest_value_too():
+    """The score goes from 1 to 5, so dollars for a point are multiplied by 4 on the way into the document."""
+    for goal in ({"kind": "best_under_cost"}, {"kind": "cheapest_within_margin", "margin": 0.4}):
+        assert "usd_per_point: over the range of the score, 1 to 5, it comes to 4e+15 dollars" in \
+            experiments.input_problems(given(goal, usd_per_point=1e15))[0]
+        doc = experiments.from_input(given(goal, usd_per_point=2.5e14))
+        assert doc["flow"]["ext"][experiments.EXPERIMENT_KEY]["usd_per_point"] == 1e15
+        assert not experiments.document_problems(doc)
+    counted = given({"kind": "cost_per_accepted", "accept_at": 4}, usd_per_point=1e15)
+    assert not experiments.document_problems(experiments.from_input(counted))
+
+
 @pytest.mark.parametrize("value", [None, [], "x", 3, {}])
 def test_what_is_no_input(value):
     with pytest.raises(experiments.BadInput):

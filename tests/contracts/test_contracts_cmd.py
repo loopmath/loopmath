@@ -330,6 +330,56 @@ def test_the_module_runs(tmp_path):
     assert got.returncode == 3 and "not built yet" in got.stderr
 
 
+def test_a_file_with_a_member_given_twice_is_refused(tmp_path):
+    from loopmath.cmd.common import Stop, read_json
+
+    good = tmp_path / "good.json"
+    good.write_text('{"a": {"usd": 1}, "b": {"usd": 2}, "c": [{"usd": 3}, {"usd": 4}]}')
+    assert read_json(str(good)) == {"a": {"usd": 1}, "b": {"usd": 2}, "c": [{"usd": 3}, {"usd": 4}]}
+    for text, says in (('{"budget": {"usd": 10, "usd": 100}}', "'usd' is given twice"),
+                       ('{"goal": 1, "goal": 1}', "'goal' is given twice"),
+                       ('{"a": [{"b": {"x": 1, "y": 2, "x": 1}}]}', "'x' is given twice"),
+                       ('{"a": ' + "[" * 400_000 + "]" * 400_000 + "}", "nested deeper than 100"),
+                       ('{"a": NaN}', "NaN"), ('{"a": 1', "not JSON")):
+        bad = tmp_path / "bad.json"
+        bad.write_text(text)
+        with pytest.raises(Stop) as stopped:
+            read_json(str(bad))
+        assert says in str(stopped.value) and str(bad) in str(stopped.value)
+
+
+def test_the_lines_of_a_file_are_read_with_no_byte_changed(tmp_path):
+    """A line with bytes that are no text is given as text, which the log refuses by itself. It is never read as a
+    line that says something else."""
+    from loopmath.cmd.common import read_lines
+
+    row, score = testing.a_row("r-1"), testing.a_score("s-1", "r-1")
+    data = (json.dumps(row).encode() + b"\n" + b'{"id": "s-\xff", "judge": "j"}\n\n  \n'
+            + b'{"x": ' + b"[" * 400_000 + b"]" * 400_000 + b"}\n" + b"not json\n" + json.dumps(score).encode())
+    path = tmp_path / "rows.jsonl"
+    path.write_bytes(data)
+    found = read_lines(str(path))
+    assert found[0] == row and found[-1] == score and len(found) == 5
+    assert all(isinstance(x, str) for x in found[1:4]) and found[3] == "not json"
+    assert found[1].startswith('{"id": "s-') and "\ufffd" not in json.dumps(found[0])
+    report = build({"log": "fake"}).log.append(found)
+    assert [i.status for i in report.items] == ["written", "refused", "refused", "refused", "written"]
+
+
+def test_a_log_that_cannot_be_written_ends_the_command_with_words(capsys):
+    from loopmath.cmd.common import Stop, append
+    from loopmath.contracts import fakes
+
+    class Full(fakes.FakeLog):
+        def append(self, new, expect=None):
+            raise OSError(28, "No space left on device")
+
+    with pytest.raises(Stop) as stopped:
+        append(SimpleNamespace(json=True), build({"log": Full}), [testing.a_row("r-1")])
+    assert "the log could not be written: No space left on device" in str(stopped.value)
+    assert stopped.value.code == 1 and "again" in stopped.value.hint and not capsys.readouterr().out
+
+
 def test_the_application(monkeypatch):
     from loopmath import app as application
     from loopmath.contracts import fakes
