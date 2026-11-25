@@ -123,7 +123,8 @@ def test_the_check_fails_on_a_new_package(tmp_path):
 
 def test_the_new_packages_are_those_of_the_import_test_of_the_contracts():
     tree = ast.parse((ROOT / "tests" / "contracts" / "test_contracts_imports.py").read_text(encoding="utf-8"))
-    named = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    named = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets
+             if isinstance(t, ast.Name)}
     assert set(ast.literal_eval(named["STATIONS"])) <= set(NEW)
 
 

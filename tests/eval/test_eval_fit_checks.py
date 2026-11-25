@@ -25,9 +25,9 @@ BEFORE = tuple(name for name in FT.CHECKED if name not in FT.LATER)
 
 
 @pytest.fixture(scope="module")
-def loaded():
-    return (C.read_study(STUDY), C.read_document(STUDY / "rubric.json", C.SCHEMA_RUBRIC),
-            C.read_document(STUDY / "judges.json", C.SCHEMA_JUDGES))
+def loaded(small):
+    return (C.read_study(small), C.read_document(small / "rubric.json", C.SCHEMA_RUBRIC),
+            C.read_document(small / "judges.json", C.SCHEMA_JUDGES))
 
 
 def refusal(call) -> C.ContractError:

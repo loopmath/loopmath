@@ -73,12 +73,13 @@ def every_command(shell, folder, root):
     yield ("add",), shell("add", scores), shell("add", scores, "--json")
     plan, form = root / "plan.json", root / "form.csv"
     given = [
-        ("fit", "--check-only", "--allow-simulated"), ("judges",), ("judges", "--target-error", "0.2", "--budget-usd", "1"), ("trust",),
-        ("steps",), ("steps", "--pool"), ("rubric", "check"), ("rubric", "check", folder / "rubric.json"),
-        ("rubric", "health"), ("labels", "--n", "6", "--reviewer", "reviewer", "--out", plan),
+        ("fit", "--check-only", "--allow-simulated"), ("judges",),
+        ("judges", "--target-error", "0.2", "--budget-usd", "1"), ("trust",), ("steps",), ("steps", "--pool"),
+        ("rubric", "check"), ("rubric", "check", folder / "rubric.json"), ("rubric", "health"),
+        ("labels", "--n", "6", "--reviewer", "reviewer", "--out", plan),
         ("labels", "--n", "6", "--mode", "active", "--reviewer", "reviewer"), ("simulate", "--list"),
-        ("study", "check"), ("study", "check", folder), ("study", "import", folder, "--study", "s",
-                                                         "--allow-simulated"), ("show",)]
+        ("study", "check"), ("study", "check", folder),
+        ("study", "import", folder, "--study", "s", "--allow-simulated"), ("show",)]
     for argv in given:
         yield argv, shell(*argv), shell(*argv, "--json")
     yield ("sheet", "blank"), shell("sheet", "blank", plan, "--out", form), shell(
