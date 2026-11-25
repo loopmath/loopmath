@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
-from .. import __version__, harness
+from .. import __version__
 from ..ocp import emit
 from ..ocp.conformance import SIMULATE_KEY
 from ..types import DEFAULT_RULE, AcceptanceRule, Control, FlowRef, Gate, Piece, ScoreTarget, Setting, Workflow
@@ -58,6 +58,8 @@ def _record(row: dict[str, Any], base_dir: Path | None) -> dict[str, Any] | None
     value = row.get("harness")
     if value is None:
         return None
+    from .. import harness
+
     if isinstance(value, dict):
         return harness.normalize_record(value)
     base = (base_dir or Path.cwd()).resolve()
@@ -165,7 +167,8 @@ def _signal(row: dict[str, Any], run_id: str, att_id: str, at: str) -> dict[str,
     return sig
 
 
-def _cost(row: dict[str, Any], model: str | None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def _cost(row: dict[str, Any], model: str | None,
+          prices: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """(OCP attempt cost or None, the cost marks for the attempt's ext).
 
     Incomplete counts (`cost.complete` false) never become the attempt's cost: their tokens and any partial
@@ -192,7 +195,7 @@ def _cost(row: dict[str, Any], model: str | None) -> tuple[dict[str, Any] | None
     if usd is not None:
         source = source or "reported"
     elif tokens:
-        usd, unpriced = price_tokens(model, tokens)
+        usd, unpriced = price_tokens(model, tokens, prices)
         source = "loopmath-prices" if usd is not None else None
     ocp: dict[str, Any] = {}
     if tokens:
@@ -288,7 +291,8 @@ def _stage_workflow(row: dict[str, Any], stages: list[tuple[dict[str, Any], str,
 
 def _stage_attempts(doc: dict[str, Any], row: dict[str, Any], stages: list[tuple[dict[str, Any], str, str]],
                     run_id: str, setting: tuple[str, str, str], at: str,
-                    defaults: dict[str, tuple[str, str, str]] | None = None) -> list[dict[str, Any]]:
+                    defaults: dict[str, tuple[str, str, str]] | None = None,
+                    prices: Any = None) -> list[dict[str, Any]]:
     """One attempt per stage, in stage order: its piece, round, setting and cost. A stage with no status is
     done, except the last, which takes the row's. `defaults` (a row naming a flow) gives each piece's setting
     when the stage and the row give none, and prices it by that model."""
@@ -307,7 +311,7 @@ def _stage_attempts(doc: dict[str, Any], row: dict[str, Any], stages: list[tuple
         if stage.get("ended_at"):
             att["ended_at"] = stage["ended_at"]
         att["outcome"] = {"result": status, "evidence": "reported"}
-        cost, marks = _cost(stage, stage.get("model") or (model if defaults else row.get("model")))
+        cost, marks = _cost(stage, stage.get("model") or (model if defaults else row.get("model")), prices)
         if cost:
             att["cost"] = cost
         kept: dict[str, Any] = {**marks, "stage": i - 1, "role": stage["role"]}
@@ -550,7 +554,7 @@ def flow_row_findings(row: dict[str, Any], flow: FlowFolder) -> list[str]:
 def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at: float | None = None,
            observed_default: str | None = None, task_type: str | None = None,
            repo: str | None = None, unscored_rule: dict[str, Any] | None = None,
-           flow: FlowFolder | None = None, unplanned: bool = False) -> dict[str, Any]:
+           flow: FlowFolder | None = None, unplanned: bool = False, prices: Any = None) -> dict[str, Any]:
     """The OCP v0.3 run of one row. Raises ValueError naming the field for a bad row or tree path.
 
     Execution times come only from the row: a run or attempt with no `started_at` has none, and no
@@ -565,7 +569,8 @@ def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at
     (`flow record --allow-unplanned`), a row whose arm the plan lacks gives a run of arm `unplanned` with the row's
     own configuration, built as for a row without a flow, and the arm it named in
     `run.flow.ext["dev.loopmath.flow"].named_arm`. A row whose `flow.digest` is not null and not the flow's, made
-    for another revision of it, is refused, with `unplanned` too.
+    for another revision of it, is refused, with `unplanned` too. `prices` is the price table for tokens with no
+    dollars, the packaged one by default.
     """
     problems = check_row(row)
     if problems:
@@ -638,7 +643,7 @@ def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at
 
     if stages:
         doc["attempts"] = _stage_attempts(doc, row, stages, run_id, (agent, model, effort), at,
-                                          named[3] if named is not None else None)
+                                          named[3] if named is not None else None, prices)
         att_id = doc["attempts"][-1]["id"]
         if simulated:
             for att in doc["attempts"]:
@@ -654,7 +659,7 @@ def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at
         if ended:
             att["ended_at"] = ended
         att["outcome"] = {"result": "failed" if failed else "done", "evidence": "reported"}
-        cost, marks = _cost(row, row.get("model"))
+        cost, marks = _cost(row, row.get("model"), prices)
         if cost:
             att["cost"] = cost
         if marks:
@@ -676,6 +681,8 @@ def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at
     ext = run.setdefault("ext", {})
     record = _record(row, Path(base_dir) if base_dir is not None else None)
     if record is not None:
+        from .. import harness
+
         ext[harness.EXT_KEY] = record
     if row.get("pair") or row.get("experiment"):
         ext[PAIR_KEY] = {"pair": row.get("pair"), "arm": row.get("arm"), "experiment": row.get("experiment")}
