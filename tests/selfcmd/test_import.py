@@ -451,6 +451,7 @@ def test_a_document_that_cannot_be_read_back_is_listed(kept, new):
 def test_scores_that_came_late_are_in_the_document(kept, new):
     late = {"id": "sig_x", "kind": "score", "name": "quality", "value": 0.125, "scale": "fraction", "better": "higher",
             "source": {"kind": "judge", "ref": "j9"}, "observed_at": "2026-10-09T10:00:00-07:00", "tier": "reported"}
+    (kept.path / "signals").mkdir(exist_ok=True)  # git keeps no empty folder
     (kept.path / "signals" / "run_a.jsonl").write_text(json.dumps(late) + "\n")
     new("self", "import", "--from", kept.path)
     assert ("j9", 0.125) in [(s["source"].get("ref"), s["value"])
