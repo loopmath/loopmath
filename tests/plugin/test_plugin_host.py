@@ -187,10 +187,12 @@ def test_a_package_that_cannot_be_read(package, text):
 
 @pytest.mark.parametrize("text", [b"[console_scripts]\nno equals sign here\n", b"\xff\xfe[" + GROUP.encode("utf-16-le"),
                                   b""])
-def test_a_package_of_somebody_else_that_cannot_be_read_is_passed_by(package, text):
-    package("loopmath-test-else", text)
+def test_a_package_of_somebody_else_that_cannot_be_read_is_passed_by(package, text, sample):
+    package("loopmath-test-sample", f"[{GROUP}]\nsample = {sample.value}\n", folder="after")
+    package("loopmath-test-else", text, folder="before")  # first on the path
     host = load_plugins()
-    assert mine(host) == [] and not any("loopmath-test" in w["text"] for w in host.warnings)
+    assert [p.package for p in mine(host)] == ["loopmath-test-sample"]
+    assert not any(w["code"] == "plugin_unreadable" for w in host.warnings)
 
 
 def test_packages_that_cannot_be_looked_up(monkeypatch):
