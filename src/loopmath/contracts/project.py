@@ -8,8 +8,9 @@ from typing import Any, Iterable, Mapping
 from ..harness_runs.ocp import to_ocp
 from ..ocp import conformance
 from . import cost
-from .lines import key_of, line_id, line_time
-from .readings import Reading, holds_text, reading_order, to_signal
+from . import ext as exts
+from .lines import key_of, line_id, line_time, named_files, replaces_of
+from .readings import READING_KEY, Reading, distinct, holds_text, reading_order, to_signal
 from .times import START
 from .values import is_number
 
@@ -27,7 +28,8 @@ def project_run(row: Mapping[str, Any], experiment: Any, readings: Iterable[Read
     is how the run counts, as `state.classify` gives it. `replaces` is whether the row's own `replaces` holds. Raises
     ValueError for a row that cannot be a document.
     """
-    if row.get("document") is not None:
+    attached = bool(named_files(dict(row)))
+    if attached:
         doc = _attached(row, document)
         default = line_time(dict(row)) or doc["run"].get("started_at") or START
     else:
@@ -36,7 +38,7 @@ def project_run(row: Mapping[str, Any], experiment: Any, readings: Iterable[Read
     run = doc["run"]
     own = sorted(readings, key=reading_order)
     signals = [to_signal(r, default) for r in own]
-    if experiment is None or row.get("document") is not None:  # its own signals are read as they always were
+    if experiment is None or attached:  # its own signals are read as they always were
         taken = {s["id"] for s in signals}
         signals = [s for s in run.get("signals") or [] if s["id"] not in taken] + signals
     run["signals"] = signals
@@ -52,15 +54,24 @@ def project_run(row: Mapping[str, Any], experiment: Any, readings: Iterable[Read
     return doc
 
 
+def document_problems(document: Any) -> list[str]:
+    """Why a run's document cannot be read: it is no OCP document, or what it holds of a reading is not of its form."""
+    errors = [f"{f.path}: {f.message}" for f in conformance.validate_doc(document) if f.level == "error"]
+    return errors or [w["text"] for w in exts.check_ext(document)
+                      if w["code"] == "bad_ext_value" and w["key"] == READING_KEY]
+
+
 def _attached(row: Mapping[str, Any], document: Mapping[str, Any] | None) -> dict[str, Any]:
     if document is None:
-        raise ValueError(f"document {row['document']['sha256']} is not there")
-    errors = [f"{f.path}: {f.message}" for f in conformance.validate_doc(document) if f.level == "error"]
+        raise ValueError(f"document {named_files(dict(row))[0]} is not there")
+    errors = document_problems(document)
     if errors:
         raise ValueError("document: " + "; ".join(errors))
     if not isinstance(document.get("run"), Mapping) or document["run"].get("id") != line_id(dict(row)):
         raise ValueError("document: its run has another id")
-    return copy.deepcopy(dict(document))
+    doc = copy.deepcopy(dict(document))
+    doc["run"]["signals"] = distinct(doc["run"].get("signals"))
+    return doc
 
 
 def _converted(row: Mapping[str, Any], experiment: Any, default: str, prices: Any) -> dict[str, Any]:
@@ -82,7 +93,7 @@ def _converted(row: Mapping[str, Any], experiment: Any, default: str, prices: An
 
 def _dollars(row: Mapping[str, Any], doc: Mapping[str, Any], prices: Any) -> dict[str, Any]:
     usd, source = cost.of_row(row, prices)
-    if usd is None and row.get("document") is not None and not is_number((row.get("cost") or {}).get("usd")):
+    if usd is None and named_files(dict(row)) and not is_number((row.get("cost") or {}).get("usd")):
         return cost.of_document(doc, prices)
     return cost.record(usd, source, prices)
 
@@ -95,8 +106,8 @@ def _log(row: Mapping[str, Any], readings: list[Reading], replaces: bool) -> dic
                            "status": row.get("status") or "done"}
     if key is not None:
         out.update(experiment=key[0], arm=key[1], task=key[2], pair=row.get("pair") or None)
-    if row.get("replaces") is not None and replaces:
-        out["replaces"] = row["replaces"]
+    if replaces and (target := replaces_of(dict(row))) is not None:
+        out["replaces"] = target
     if isinstance(row.get("harness"), str):
         out["harness"] = row["harness"]
     return out

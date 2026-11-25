@@ -51,7 +51,8 @@ class FakeLog:
 
     def snapshot(self) -> Snapshot:
         """Everything read at one moment."""
-        return lines.read(self._all(), self.attached)
+        with self.lock:
+            return lines.read(self._all(), self.attached)
 
     def read(self, kinds: Iterable[str] | None = None) -> list[Line]:
         """The lines that can be used."""
@@ -97,7 +98,8 @@ class FakeLog:
     def attach(self, data: bytes) -> str:
         """Keep a file."""
         sha = sha256(data)
-        self.docs[sha] = data
+        with self.lock:  # it is part of the snapshot of every line that names it
+            self.docs[sha] = data
         return sha
 
     def attached(self, sha: str) -> bytes | None:

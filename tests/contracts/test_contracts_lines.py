@@ -343,6 +343,21 @@ def test_a_joined_candidate_keeps_its_parts():
     assert got.experiments["exp-1"].candidate("newer").parts == {"prompt": "v3"}
 
 
+def test_a_file_that_arrives_while_the_log_is_read():
+    """A file is looked at once, so the lines that are read and the stamp are of one moment."""
+    line, data = builders.define_line(testing.an_input())
+    files = {"1.jsonl": lines.to_bytes(line)}
+    before, after = (lines.read([("1.jsonl", files["1.jsonl"])], a).stamp for a in (NONE, lambda sha: data))
+    looked = []
+
+    def arrives(sha):
+        looked.append(sha)
+        return data if len(looked) > 1 else None
+
+    found = lines.read([("1.jsonl", files["1.jsonl"])], arrives)
+    assert (found.lines, found.stamp) == ([], before) != ([line], after) and len(looked) == 1
+
+
 def test_a_document_must_be_the_one_its_line_names():
     log = defined()
     sha = log.attach(b'{"flow": {"id": "other"}}')
@@ -381,6 +396,32 @@ def test_an_act_needs_an_answer_of_next(did):
     assert "is not an answer of next" in " ".join(lines.check_line({**line, "answer": report}))
     with pytest.raises(ValueError, match="not an answer of next"):
         answers.act_line(did, report, by="ana", at=testing.AT, now=answer["as_of"], candidate="new")
+
+
+@pytest.mark.parametrize("value, good", [(None, True), ("r-1", True), ([], False), ({"a": 1}, False), (3, False)])
+def test_a_take_names_the_runs_that_its_runs_replace(value, good):
+    from loopmath.contracts import pipeline
+
+    app = on_fakes()
+    answer = next_of(app)
+    line = answers.take_line(answer, by="ana", at=testing.AT, now=answer["as_of"], writer="one")
+    line["runs"][0]["replaces"] = value
+    report = app.log.append([line, a_row("r-9")])
+    assert [i.status for i in report.items] == ["written" if good else "refused", "written"]
+    assert pipeline.next_answer(app, "exp-1")
+
+
+@pytest.mark.parametrize("usd", [1e308, 10 ** 400], ids=["float", "int"])
+def test_a_price_that_no_sum_can_hold_is_not_known(usd):
+    from loopmath.contracts import pipeline
+
+    app = on_fakes()
+    app.log.append([a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", cost={"usd": usd}),
+                    a_row("r-2", experiment="exp-1", arm="old", pair="t1#1", cost={"usd": 0.5}),
+                    a_score("s-1", "r-1"), a_score("s-2", "r-2"), a_score("s-3", "r-2", cost={"usd": usd}, call="2")])
+    answer = next_of(app)
+    assert answer["spent"]["runs_usd"] == 0.5 and pipeline.describe_answer(app, "exp-1")
+    assert app.log.read(["score"]) and "s-3" not in {x["id"] for x in app.log.read(["score"])}
 
 
 def test_to_keep_is_to_keep_the_base():

@@ -86,6 +86,11 @@ def named_files(line: Line) -> list[str]:
     return [held["sha256"]] if isinstance(held, dict) and is_sha256(held.get("sha256")) else []
 
 
+def replaces_of(row: Line) -> str | None:
+    """The id of the run a run line replaces. On a row of no experiment `replaces` is a member of any shape, kept."""
+    return row.get("replaces") if row.get("experiment") else None
+
+
 def unknown_members(line: Line) -> list[str]:
     """The members of a line that its format does not list. They are kept."""
     kind = kind_of(line)
@@ -279,6 +284,8 @@ def _check_taken(runs: Any) -> list[str]:
     for i, run in enumerate(runs):
         if not isinstance(run, dict) or any(not is_name(run.get(m), 1000) for m in ("id", "task_id", "arm", "pair")):
             out.append(f"runs.{i}: an object with id, task_id, arm and pair")
+        elif run.get("replaces") is not None and not is_name(run["replaces"], 1000):
+            out.append(f"runs.{i}.replaces: the id of a run, or null")
         elif run["id"] in seen:
             out.append(f"runs.{i}: run {run['id']!r} is there twice")
         else:
@@ -344,9 +351,13 @@ def statement_problems(value: Any) -> list[str]:
     return out
 
 
+_SOUND: set[str] = set()  # the sha256 of run documents that were checked; what one names never changes
+
+
 def check_attached(line: Line, data: bytes) -> list[str]:
-    """What is wrong between a line and the attached file it names."""
+    """What is wrong between a line and the attached file it names, or with the file."""
     from . import experiment as experiments
+    from . import project
 
     kind = kind_of(line)
     if kind == "experiment" and line.get("event") != "define":
@@ -360,6 +371,11 @@ def check_attached(line: Line, data: bytes) -> list[str]:
         ident = run.get("id") if isinstance(run, dict) else None
         if ident != line_id(line):
             return [f"document: its run has id {ident!r} and the line {line_id(line)!r}; they must be the same"]
+        name = sha256(data)
+        bad = [] if name in _SOUND else [f"document: {why}" for why in project.document_problems(doc)]
+        if not bad:
+            _SOUND.add(name)
+        return bad
     elif kind == "experiment":
         flow = doc.get("flow") if isinstance(doc, dict) else None
         ident = flow.get("id") if isinstance(flow, dict) else None
@@ -417,7 +433,15 @@ def stamp(files: Iterable[tuple[str, bytes]], named: Iterable[str], attached: At
 
 
 def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
-    """The lines of a log's files. The answer does not depend on the order of the files, or of lines in them."""
+    """The lines of a log's files. The answer does not depend on the order of the files, or of lines in them. Each
+    attached file is looked at once, so the stamp is of what was read though a file arrives meanwhile."""
+    seen: dict[str, bytes | None] = {}
+
+    def once(sha: str) -> bytes | None:
+        if sha not in seen:
+            seen[sha] = attached(sha)
+        return seen[sha]
+
     problems: list[dict[str, Any]] = []
     found: dict[str, list[tuple[str, Line]]] = {}  # by id: an id names one line, whatever its kind
     names: set[str] = set()
@@ -463,19 +487,19 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
             kept = next(iter(by_content.values()))
         place, line = kept
         kind = kind_of(line) or ""
-        missing = _missing(line, attached)
+        missing = _missing(line, once)
         if missing is not None:
             held.append(line)
             problems.append(warnings.make("waiting_document", kind=kind, id=ident, waits=missing))
             continue
-        bad = [w for sha in named_files(line) for w in check_attached(line, attached(sha) or b"")]
+        bad = [w for sha in named_files(line) for w in check_attached(line, once(sha) or b"")]
         if bad:
             refuse(f"{place} ({kind} {ident!r})", "; ".join(bad))
             continue
         lines.append(line)
     lines.sort(key=line_order)
     held.sort(key=line_order)
-    return Snapshot(stamp=stamp(files, names, attached), lines=lines, held=held,
+    return Snapshot(stamp=stamp(files, names, once), lines=lines, held=held,
                     files=sorted(counts, key=lambda f: (f["name"], f["lines"])),
                     problems=warnings.unique(problems), duplicates=duplicates,
                     unknown=sum(len(unknown_members(line)) for line in (*lines, *held)))
@@ -569,25 +593,27 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
             continue
         known[ident] = (kind, text)
         write.append((item, line))
-    before_refused = set(resolve(snapshot.lines, attached).refused)
+    before = resolve(snapshot.lines, attached)
+    unsettled = before.refused.keys() | before.waiting.keys()  # what waits is judged when what it waits for is there
 
     def linked_with(count: int) -> tuple[Linked, list[tuple[str, str]]]:
         """The log and the first new lines linked, and the lines of the log that those new lines would undo."""
         found = resolve([*snapshot.lines, *(line for _, line in write[:count])], attached)
         ours = {(item.kind, item.id) for item, _ in write[:count]}
-        return found, sorted(set(found.refused) - before_refused - ours)
+        return found, sorted(found.refused.keys() - unsettled - ours)
 
-    while True:  # a line refused for what it points at may leave another with nothing to point at
+    while True:  # with one line refused, another may hold, or have nothing left to point at
         linked, undone = linked_with(len(write))
-        bad_lines = [(item, linked.refused[(item.kind, item.id)]) for item, _ in write
-                     if (item.kind, item.id) in linked.refused]
-        if not bad_lines and undone:  # a line in the log stays: the first new line that would undo one goes
+        if undone:  # a line in the log stays: the first new line that would undo one goes, before any other is judged
             low, high = 0, len(write)
             while high - low > 1:
                 middle = (low + high) // 2
                 low, high = (low, middle) if linked_with(middle)[1] else (middle, high)
             kind, ident = linked_with(high)[1][0]
             bad_lines = [(write[high - 1][0], f"it would undo {kind} {ident!r}, which is in the log")]
+        else:
+            bad_lines = _at_fault([(item, line, linked.refused[(item.kind, item.id)]) for item, line in write
+                                   if (item.kind, item.id) in linked.refused])
         if not bad_lines:
             break
         for item, why in bad_lines:
@@ -599,6 +625,14 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
             item.notes.append(f"kept {item.unknown} unknown member{'s' if item.unknown > 1 else ''}: "
                               f"{', '.join(unknown_members(line))}")
     return [line for _, line in write], items
+
+
+def _at_fault(bad: list[tuple[AppendItem, Line, str]]) -> list[tuple[AppendItem, str]]:
+    """Of the lines that are refused, those that point at no other of them. The rest are looked at again without."""
+    ids = {item.id for item, _, _ in bad}
+    first = [x for x in bad if not any(isinstance(to, str) and to in ids
+                                       for to in (x[1].get("replaces"), x[1].get("target")))]
+    return [(item, why) for item, _, why in first or bad]
 
 
 # Linking.
@@ -697,7 +731,7 @@ def resolve(lines: Iterable[Line], attached: Attached | None = None) -> Linked:
         _read_experiments(out, attached, refuse)
     rows_by_id = {line_id(line): line for line in by_kind["run"]}
     _link_runs(rows_by_id, out, wait, refuse)
-    _link_scores(by_kind["score"], rows_by_id, out, wait, refuse)
+    _link_scores(by_kind["score"], rows_by_id, out, attached, wait, refuse)
     _link_decisions(by_kind["decision"], out, wait, refuse)
     return out
 
@@ -754,8 +788,8 @@ def _link_runs(by_id: dict[str, Line], out: Linked, wait: Any, refuse: Any) -> N
         if row.get("experiment") and row["experiment"] not in out.defines:
             wait(row, "waiting_experiment", row["experiment"])
             continue
-        target = row.get("replaces")
-        if target is not None and row.get("experiment"):
+        target = replaces_of(row)
+        if target is not None:
             other = by_id.get(target)
             if other is None:
                 wait(row, "waiting_run", target)  # the run is used; only the link waits
@@ -768,8 +802,8 @@ def _link_runs(by_id: dict[str, Line], out: Linked, wait: Any, refuse: Any) -> N
                 continue
         out.runs[ident] = row
     for ident, row in out.runs.items():
-        target = row.get("replaces")
-        if target in out.runs and row.get("experiment"):
+        target = replaces_of(row)
+        if target in out.runs:
             if _failed(out.runs[target]):
                 out.replaced[target] = ident
             else:
@@ -781,14 +815,14 @@ def _failed(row: Line) -> bool:
 
 
 def _loops(start: str, by_id: dict[str, Line]) -> bool:
-    seen, at = {start}, by_id[start].get("replaces")
+    seen, at = {start}, replaces_of(by_id[start])
     while at in by_id and _failed(by_id[at]):  # a run that did not fail is not replaced
         if at == start:
             return True
         if at in seen:
             return False
         seen.add(at)
-        at = by_id[at].get("replaces")
+        at = replaces_of(by_id[at])
     return False
 
 
@@ -797,34 +831,70 @@ def outcome_id(run: str, judge: str, name: str) -> str:
     return f"{run}#outcome/{judge}/{name}"
 
 
-def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, wait: Any, refuse: Any) -> None:
+def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, attached: Attached | None, wait: Any,
+                 refuse: Any) -> None:
+    from . import readings
+
     known = {line["id"]: line for line in scores}
+    held: dict[str, dict[str, Any] | None] = {}  # the readings a run holds itself, by run
+
+    def own(row: Line) -> dict[str, Any] | None:
+        ident = line_id(row)
+        if ident not in held:
+            held[ident] = _own_readings(row, out, attached)
+        return held[ident]
+
     for line in scores:
-        row = by_id.get(line["run"])
-        if row is None:
+        row, target = by_id.get(line["run"]), line.get("replaces")
+        if row is None or ("run", line["run"]) in out.refused:
             wait(line, "waiting_run", line["run"])
             continue
-        target = line.get("replaces")
-        if target is not None and (why := _correction_problem(line, target, known, row)) is not None:
-            refuse(line, why)
+        itself = bool(named_files(row)) or line["id"].startswith(f"{line['run']}#outcome/")
+        found: dict[str, Any] | None = {}
+        if itself or (target is not None and target not in known):
+            found = own(row)
+            if found is None:  # the readings that the run holds cannot be told yet
+                wait(line, "waiting_experiment", row["experiment"])
+                continue
+        if line["id"] in found and not readings.same(found[line["id"]], line):
+            refuse(line, f"{line['id']!r} is the id of a reading in run {line['run']!r} with different content")
             continue
-        if ("run", line["run"]) in out.refused:
-            wait(line, "waiting_run", line["run"])
-            continue
+        if target is not None:
+            why = _correction_problem(line, target, known.get(target) or found.get(target))
+            if why is not None:
+                refuse(line, why)
+                continue
         out.scores.setdefault(line["run"], []).append(line)
 
 
-def _correction_problem(line: Line, target: str, known: dict[str, Line], row: Line) -> str | None:
-    if target in known:
-        other = known[target]
-        if any(other[m] != line[m] for m in ("run", "judge", "name")):
-            return f"replaces: reading {target!r} is of another run, judge or name"
-        return None if line_order(other) < line_order(line) else f"replaces: reading {target!r} is not an earlier one"
-    if target == outcome_id(line["run"], line["judge"], line["name"]) and isinstance(row.get("outcome"), dict):
-        at = row["outcome"].get("observed_at") or line_time(row)
-        return None if order(at, "")[:2] <= order(line["at"], "")[:2] else \
-            f"replaces: reading {target!r} is not an earlier one"
-    return f"replaces: there is no earlier reading {target!r} of this run, judge and name"
+def _own_readings(row: Line, out: Linked, attached: Attached | None) -> dict[str, Any] | None:
+    """The readings that a run holds itself, by id: those of its row's outcome and of its attached document. None while
+    its experiment is not there, since it says how they are read."""
+    from . import readings
+
+    found = out.experiments.get(row.get("experiment") or "")
+    if row.get("experiment") and found is None:
+        return None
+    return {r["id"]: r for r in (*readings.from_document(row, _document(row, attached), found),
+                                 *readings.from_outcome(row, found))}
+
+
+def _document(row: Line, attached: Attached | None) -> Any:
+    data = [attached(sha) for sha in named_files(row)] if attached is not None else []
+    try:
+        return finite.loads(data[0].decode("utf-8")) if data and data[0] is not None else None
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _correction_problem(line: Line, target: str, other: dict[str, Any] | None) -> str | None:
+    if other is None:
+        return f"replaces: there is no earlier reading {target!r} of this run, judge and name"
+    if any(other[m] != line[m] for m in ("run", "judge", "name")):
+        return f"replaces: reading {target!r} is of another run, judge or name"
+    earlier = line_order(other) < line_order(line) if kind_of(other) == "score" else \
+        order(other.get("at"), "")[:2] <= order(line["at"], "")[:2]
+    return None if earlier else f"replaces: reading {target!r} is not an earlier one"
 
 
 def _link_decisions(decisions: list[Line], out: Linked, wait: Any, refuse: Any) -> None:

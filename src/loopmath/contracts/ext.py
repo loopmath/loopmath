@@ -10,7 +10,7 @@ from functools import lru_cache
 from typing import Any, Iterator, Mapping
 
 from . import warnings
-from .values import near
+from .values import MAX_AMOUNT, near
 
 PREFIX = "dev.loopmath."
 BARE = "dev.loopmath"  # an earlier state key, still read
@@ -18,7 +18,7 @@ ADAPTER = "dev.loopmath.adapter."  # one key per importer, named by the importer
 
 _NAME: dict[str, Any] = {"type": "string", "minLength": 1}
 _MAYBE_NAME: dict[str, Any] = {"type": ["string", "null"]}
-_AMOUNT: dict[str, Any] = {"type": ["number", "null"], "minimum": 0}
+_AMOUNT: dict[str, Any] = {"type": ["number", "null"], "minimum": 0, "maximum": MAX_AMOUNT}
 _SHA: dict[str, Any] = {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"}
 _RANGE: dict[str, Any] = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
 
@@ -43,7 +43,8 @@ _EXPERIMENT = _object(("goal", "candidates", "scoring", "budget", "input"), {
     "budget": _object(("runs",), {"usd": _AMOUNT, "runs": {"type": "integer", "minimum": 1}}),
     "sure": {"type": ["number", "null"], "exclusiveMinimum": 0.5, "exclusiveMaximum": 1},
     "min_runs": {"type": "integer", "minimum": 1}, "held_back_use": {"enum": ["last", "none"]},
-    "criteria": {"type": "array", "items": _object(("name", "weight"), {"name": _NAME, "weight": _AMOUNT})},
+    "criteria": {"type": "array", "items": _object(("name", "weight"), {
+        "name": _NAME, "weight": {"type": "number", "minimum": 0}})},
     "task_weights": {"type": "object", "additionalProperties": {"type": "number", "exclusiveMinimum": 0}},
     "seed": {"type": "integer"}, "input": {"type": "object"}})
 
@@ -93,7 +94,8 @@ KEYS: dict[str, Key] = {
                            "by": {"enum": ["model", "person", "program", None]}, "criterion": _MAYBE_NAME,
                            "sd": _AMOUNT, "call": _MAYBE_NAME, "rubric": _MAYBE_NAME, "replaces": _MAYBE_NAME,
                            "study": _MAYBE_NAME, "raw": {"type": ["object", "null"]},
-                           "cost": {"type": ["object", "null"]}}, closed=False), True),
+                           "cost": {"type": ["object", "null"], "properties": {"usd": _AMOUNT, "minutes": _AMOUNT}}},
+                closed=False), True),
     # The keys in use before, which stay as they are.
     "dev.loopmath.pair": Key(("run",), "pair, arm and experiment of the run", "harness_runs.ocp, compare, screen",
                              "compare, gate, screen", _ANY_OBJECT),

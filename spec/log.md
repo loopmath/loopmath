@@ -33,11 +33,11 @@ For a row that names an `experiment`:
 - `task_id` and `arm` are required. `arm` is the name of the candidate that ran.
 - `pair` is the block: one task and at most one run of each candidate. `next` names it `<task>#<j>`, where j counts repeats.
 - **The id of a run is the id of its line:** the row's `id`, else the one `row_id` derives from the row. `next` hands out an id, and a runner copies it. A score names it. The OCP document made from the row has an id of its own, which nobody outside the store uses.
-- `chosen`, `document` and `replaces` have the shapes of `harness-runs.md` section 11, or the line is refused. A run with `document` has the same id as the document's `run.id`, or it is refused.
+- `chosen`, `document` and `replaces` have the shapes of `harness-runs.md` section 11, or the line is refused. A run with `document` has the same id as the document's `run.id`, or it is refused. So is one whose document is no OCP run document, or holds a `dev.loopmath.reading` that is not of its form.
 - It has no `flow` member.
 - **The key of a run** is (experiment, arm, task_id, pair). A key can hold several runs.
 - **A run was asked for** when its `chosen.by` is `plan` or `draw`, or its key is in a decision line of kind `take`. Every other run is not asked for.
-- A cost that is not known stays null. A stated `cost.usd` is what was paid; it is kept as stated and never worked out again. A row with `document` and no cost of its own has the document's dollars: what the document says was paid stays exactly that, and what it says was worked out is worked out again with the price table of now, or stays when that cannot be done.
+- A cost that is not known stays null. An amount above 1e15 dollars or minutes is none: on a run it is not known, and a score with it is refused. A stated `cost.usd` is what was paid; it is kept as stated and never worked out again. A row with `document` and no cost of its own has the document's dollars: what the document says was paid stays exactly that, and what it says was worked out is worked out again with the price table of now, or stays when that cannot be done.
 - `outcome` holds one of the forms below. A row may name several judges, or hold its scores by judge alone.
 - `status: failed` is a run that gave no result. Its key is handed out again, with `replaces` set. A key is tried at most 3 times; after that its block goes on without it.
 - **`replaces` holds for a failed run only.** When the run it names did not fail, the link does not hold: both runs count as if there were no `replaces`, and a warning names it (`replaces_not_failed`).
@@ -72,9 +72,9 @@ It is read as readings, by `contracts.readings.from_outcome` alone.
 | `scores: {name: value}` | one reading per name, by the same judge |
 | `judges: [{id, score, observed_at}]` | one reading per item; the judge is `id`; the name is the score the goal reads |
 
-The id of such a reading is `<run id>#outcome/<judge>/<name>`. Its time is `observed_at`, else the run's.
+The id of such a reading is `<run id>#outcome/<judge>/<name>`. When one judge gives one name more than once, each is a reading: the first has that id, and a further one has its number after it, as `<run id>#outcome/<judge>/<name>/0002`. Its time is `observed_at`, else the run's.
 
-The score signals of an attached document are readings too, when their source is a `judge` or a `user` that has a name. A signal that states no scale, range or direction has the experiment's. Its run is the run of the line, whatever the document's own ids are. Signals of another kind, a verdict among them, are not read.
+The score signals of an attached document are readings too, when their source is a `judge` or a `user` that has a name. A signal that states no scale, range or direction has the experiment's. Its run is the run of the line, whatever the document's own ids are. Of signals that share an id, the first keeps it and the others have `/0002` and so on after it. Signals of another kind, a verdict among them, are not read.
 
 ## 3. The score line
 
@@ -96,7 +96,7 @@ One line is one reading: one judge, one run, one score, one call. It may come at
 | `by` | `model`, `person` or `program` |
 | `cost` | `usd` the reading cost, or `minutes` a person took |
 | `call` | a second reading of the run by the same judge is a new line with another `call` |
-| `replaces` | a correction: the id of an earlier reading of the same run, judge and name. Anything else is refused |
+| `replaces` | a correction: the id of an earlier reading of the same run, judge and name, on a score line, in the run's row or in its attached document. Anything else is refused |
 | `study` | the id of a judge study. Such a reading belongs to the study and is never evidence for an experiment |
 | `raw` | a study record that these members cannot hold, whole. A comparison of two runs names its first run in `run` |
 | `rubric`, `step`, `item`, `assignment` | as in a judge study's records |
@@ -131,7 +131,7 @@ What judging cost is each reading's `cost.usd`, and its `cost.minutes` at the ex
 | `runs` | required for `take`: the runs handed out, each with `id`, `task_id`, `arm` and `pair` |
 | `why` | free text |
 
-- `answer.as_of` is what the answer saw; the line's `as_of` is the log when the line was written. When they differ the line is written all the same: an act is never refused because the log moved.
+- `answer.as_of` is what the answer saw; the line's `as_of` is the log when the line was written. When they differ the line is written all the same: an answer that is older than the log is acted on. Both are true: the line is appended with the stamp it names, and when the log moved in between the stamp is read again. When the log moves through every try, nothing is written, and the command says to try again.
 - A later score changes what `next` says. It never changes a decision line. After an `adopt` or a `keep`, `next` answers `stop` with that decision until an `overrule` names it. When the decision is not the one that the answer named, `stop` says what was decided and by whom, with `sure` null and nothing listed as checked.
 - **A take** holds its keys: they are not handed out again. Two runners that write to one folder cannot take the same key, because a take is appended with the stamp it was made on (section 6). Logs that were apart may hold two takes of one key: the earlier one holds it, and the other runner's run is kept, used, and counted as `extra`. A take ends only by an `overrule`, which frees the keys that have no run yet.
 
@@ -165,8 +165,9 @@ What judging cost is each reading's `cost.usd`, and its `cost.minutes` at the ex
 |---|---|
 | Same id, same content, anywhere in the folders | unchanged; nothing is written |
 | Same id, other content or another kind of line | refused, and both are named; the other lines are taken |
-| It would undo a line that is in the log, as an earlier `define` of an experiment would | refused alone; the other lines are taken |
-| A `define` whose attached flow is no experiment | refused, and what is missing is named; the other lines are taken |
+| It would undo a line that is in the log and is used, as an earlier `define` of an experiment would | refused alone, before any other line is judged |
+| A line in the log waits for it, and cannot hold now that it is there | written; the line that waited is refused when the log is read, and named |
+| A `define` whose attached flow is no experiment, or breaks a rule of the input (section 7) | refused, and what is wrong is named; the other lines are taken |
 | The line fails its check | refused; the other lines are taken |
 | It names an attached file that is not in `docs/` | refused. Attach first, then append |
 | A score of a run, or a run of an experiment, that is not in the log | written; noted as waiting |
@@ -175,7 +176,7 @@ What judging cost is each reading's `cost.usd`, and its `cost.minutes` at the ex
 | A member that is not known | kept and counted |
 | `expect` is given and the stamp is another one | nothing is written; the report says `moved` |
 
-With `expect`, the stamp is checked and the lines are written under one lock on the folder, which every writer to that folder takes.
+With `expect`, the stamp is checked and the lines are written under one lock on the folder, which every writer to that folder takes. **`attach` takes the same lock**, since an attached file that a line names is part of the snapshot. A snapshot looks at each attached file once, so its stamp is of exactly what was read.
 
 **Reading** takes files that another program wrote, and reports what it found.
 
@@ -187,7 +188,7 @@ With `expect`, the stamp is checked and the lines are written under one lock on 
 | A broken line, or one that fails its check | that line is refused and named (`line_refused`); the rest is read |
 | A line whose attached file is not there | kept, not used until it arrives (`waiting_document`) |
 
-**Linking** is `contracts.lines.resolve(lines)`, and nothing else links lines: a score to its run, a run to its experiment, a `replaces` to its target, a decision to its experiment. What waits and what is refused is named, never dropped in silence.
+**Linking** is `contracts.lines.resolve(lines)`, and nothing else links lines: a score to its run, a run to its experiment, a `replaces` to its target, a decision to its experiment. What waits and what is refused is named, never dropped in silence. A line that waits is judged when what it points at is there, and a fault found then is its own: it never keeps out the line it waited for.
 
 ## 7. The experiment's input file
 

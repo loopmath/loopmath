@@ -6,6 +6,7 @@ import difflib
 import math
 from typing import Any, Iterable, Mapping
 
+MAX_AMOUNT = 1e15  # the largest number of dollars or minutes
 MAX_ID = 200  # the longest id and name the formats take, as OCP's
 WIDEST = 2 ** 53  # the widest bound of a score's range, as OCP's
 
@@ -21,8 +22,8 @@ def is_number(value: Any) -> bool:
 
 
 def is_amount(value: Any) -> bool:
-    """A number that is not below 0."""
-    return is_number(value) and value >= 0
+    """A number that is not below 0, and not so large that a sum of some is no number."""
+    return is_number(value) and 0 <= value <= MAX_AMOUNT
 
 
 def is_name(value: Any, size: int = MAX_ID) -> bool:

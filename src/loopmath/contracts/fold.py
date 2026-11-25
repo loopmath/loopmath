@@ -11,7 +11,7 @@ from . import readings as rd
 from . import warnings
 from .answers import as_of as make_as_of
 from .experiment import Experiment
-from .lines import Attached, Line, Snapshot, line_id, line_order, resolve
+from .lines import Attached, Line, Snapshot, line_id, line_order, named_files, resolve
 from .project import project_run
 from .state import Counted, classify, fact, takes_of
 
@@ -49,8 +49,8 @@ def fold(snapshot: Snapshot, attached: Attached, prices: Any) -> Folded:
             continue
         how = counted.get(ident)
         try:
-            document = finite.loads((attached(row["document"]["sha256"]) or b"").decode("utf-8")) \
-                if row.get("document") is not None else None
+            files = named_files(row)
+            document = finite.loads((attached(files[0]) or b"").decode("utf-8")) if files else None
             out.documents[ident] = project_run(
                 row, found, rd.of_run(row, found, linked.scores.get(ident, ())), prices, document=document,
                 asked={"used": how.used, "counts": list(how.counts)} if how is not None else None,

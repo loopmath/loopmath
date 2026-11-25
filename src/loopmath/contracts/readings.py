@@ -87,15 +87,52 @@ def from_outcome(row: dict[str, Any], experiment: Any) -> list[Reading]:
             score = item.get("score")
             if score is None or is_number(score):
                 found.append(one(item["id"], goal, score, when=item.get("observed_at")))
-    unique: dict[str, Reading] = {}
+    _number(found)
+    return found
+
+
+def _number(found: list[dict[str, Any]], most: int | None = None) -> None:
+    """Give each reading of one outcome an id of its own, or each signal of one document. The first keeps the plain one;
+    a further one has its number after it, in four digits, so that of two at one time the later in the list is the
+    newer. `most` is how long an id may be."""
+    taken = {reading["id"] for reading in found}
+    plain: set[str] = set()
     for reading in found:
-        unique.setdefault(reading["id"], reading)  # one judge and one name: the first in the order above
-    return list(unique.values())
+        ident, n = reading["id"], 1
+        if ident not in plain:
+            plain.add(ident)
+            continue
+        while reading["id"] in taken:
+            n += 1
+            reading["id"] = f"{ident[:most and most - 5]}/{n:04d}"
+        taken.add(reading["id"])
+
+
+def from_document(row: dict[str, Any], document: Any, experiment: Any) -> list[Reading]:
+    """The judges' scores in the document that a run line names."""
+    run = document.get("run") if isinstance(document, dict) else None
+    signals = distinct(run.get("signals") if isinstance(run, dict) else None)
+    found = [from_signal(s, line_id(row), experiment) for s in signals]
+    return [r for r in found if r is not None]
+
+
+def distinct(signals: Any) -> list[Any]:
+    """The signals of a document that another program wrote, each with an id of its own."""
+    out = [dict(s) if isinstance(s, dict) else s for s in signals] if isinstance(signals, list) else []
+    _number([s for s in out if isinstance(s, dict) and isinstance(s.get("id"), str)], MAX_ID)
+    return out
+
+
+def same(one: Reading, other: Reading) -> bool:
+    """Whether two readings with one id say the same: the same judge, name, criterion and value."""
+    return all(one.get(m) == other.get(m) for m in ("run", "judge", "name", "criterion", "value"))
 
 
 def of_run(row: dict[str, Any], experiment: Any, scores: Iterable[dict[str, Any]]) -> list[Reading]:
     """Every reading of one run: those in its row, and those of its score lines."""
-    return [*from_outcome(row, experiment), *(from_line(line) for line in scores)]
+    own = from_outcome(row, experiment)
+    ids = {reading["id"] for reading in own}
+    return [*own, *(from_line(line) for line in scores if line["id"] not in ids)]
 
 
 def reading_order(reading: Reading) -> tuple[Any, ...]:
@@ -222,11 +259,15 @@ def skipped_warnings(skipped: Iterable[dict[str, Any]], used: Iterable[dict[str,
 # A reading as a signal of an OCP run, and back.
 
 
+def _signal_id(ident: str) -> str:
+    return ident if len(ident) <= MAX_ID else "sig_" + sha256(ident.encode("utf-8"))[:32]
+
+
 def to_signal(reading: Reading, default: str = START) -> dict[str, Any]:
     """The OCP score signal of a reading. A reading with no time is observed at `default`, and says so."""
     ident = reading["id"]
     fits = len(ident) <= MAX_ID
-    signal: dict[str, Any] = {"id": ident if fits else "sig_" + sha256(ident.encode("utf-8"))[:32], "kind": "score",
+    signal: dict[str, Any] = {"id": _signal_id(ident), "kind": "score",
                               "name": reading["name"], "value": reading.get("value"),
                               "observed_at": reading.get("at") or default, "tier": "reported",
                               "source": {"kind": "user" if reading.get("by") == "person" else "judge",
@@ -263,15 +304,20 @@ def from_signal(signal: dict[str, Any], run: str | None = None, experiment: Any 
     if signal.get("kind") != "score" or source.get("kind") not in ("judge", "user") or not (
             isinstance(source.get("ref"), str) and source["ref"]) or not (value is None or is_number(value)):
         return None
+    if not all(isinstance(signal.get(m), str) and signal[m] for m in ("id", "name", "observed_at")):
+        return None
     out: Reading = {"id": signal["id"], "judge": source["ref"], "name": signal["name"], "value": value,
                     "at": signal["observed_at"]}
     for member in ("better", "scale"):
         if member in signal:
             out[member] = signal[member]
-    if isinstance(judge, dict) and isinstance(judge.get("range"), list):
-        out["range"] = list(judge["range"])
+    span = judge.get("range") if isinstance(judge, dict) else None
+    if isinstance(span, list) and len(span) == 2 and all(map(is_number, span)) and span[0] < span[1]:
+        out["range"] = list(span)
     if isinstance(rest, dict):
-        out.update(rest)
+        out.update({k: v for k, v in rest.items() if k not in ("id", "judge", "name", "value", "scale", "range")})
+        if isinstance(rest.get("id"), str) and _signal_id(rest["id"]) == signal["id"]:
+            out["id"] = rest["id"]
     else:
         known = experiment.scoring_of(out["name"]) if experiment is not None else None
         out.setdefault("better", known.better if known is not None else "higher")

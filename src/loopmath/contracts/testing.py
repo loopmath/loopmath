@@ -15,6 +15,7 @@ import itertools
 import math
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -225,6 +226,69 @@ class LogContract:
                 assert sum(r.count("written") for r in reports) == 1 and len(logs[1].read(["run"])) == 2
         finally:
             sys.setswitchinterval(before)
+
+    def test_a_file_is_attached_before_an_append_or_after_it(self, tmp_path: Path) -> None:
+        """A file that a line names is part of the stamp, so none arrives between the check and the writing."""
+        before = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        line, data = builders.define_line(an_input())
+        rows = [a_row(f"r-{i}") for i in range(30)]
+        since = time.perf_counter()
+        self.make([tmp_path / "first"]).append(rows)
+        took = time.perf_counter() - since
+        try:
+            for n in range(20):
+                folder = tmp_path / f"a{n}"
+                self.put_raw(folder, "theirs.jsonl", lines.to_bytes(line))
+                logs = [self.make([folder]) for _ in range(2)]
+                stamp, start, got = logs[0].stamp(), threading.Barrier(2), {}
+
+                def write() -> None:
+                    start.wait()
+                    got["report"] = logs[0].append(rows, expect=stamp)
+
+                def attach() -> None:
+                    start.wait()
+                    time.sleep(took * n / 16)  # before the check, between it and the writing, and after
+                    logs[1].attach(data)
+                    got["seen"] = logs[1].snapshot()
+
+                threads = [threading.Thread(target=f) for f in (write, attach)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                assert got["report"].moved != bool(got["seen"].of(["run"])), "written on a stamp that held no more"
+        finally:
+            sys.setswitchinterval(before)
+
+    def test_a_line_that_waits_never_keeps_out_what_it_waits_for(self, tmp_path: Path) -> None:
+        row = a_row("r-1", experiment="exp-1", arm="new", cost={"usd": 1.23})
+        bad = a_score("s-2", "r-1", replaces="s-none")
+        defined, data = builders.define_line(an_input())
+        for i, order in enumerate(itertools.permutations([defined, row, bad])):
+            log = self.make([tmp_path / f"a{i}"])
+            log.attach(data)
+            said = {lines.line_id(x): log.append([x]).items[0].status for x in order}
+            assert said[defined["id"]] == said["r-1"] == "written", order
+            linked = lines.resolve(log.read(), log.attached)
+            assert linked.runs["r-1"]["cost"] == {"usd": 1.23} and not linked.scores
+            assert said["s-2"] == "refused" or list(linked.refused) == [("score", "s-2")]
+
+    def test_a_refused_line_takes_no_other_with_it(self, tmp_path: Path) -> None:
+        log = self.make([tmp_path / "a"])
+        defined, data = builders.define_line(an_input())
+        third = {"name": "third", "parts": {"v": "v3"}}
+        joined = {**an_input(), "candidates": [*an_input()["candidates"], third]}
+        other, more = builders.define_line(joined, "2026-01-01T00:00:00+00:00")
+        for held in (data, more):
+            log.attach(held)
+        assert log.append([defined]).ok
+        join = {"schema": defined["schema"], "kind": "experiment", "event": "candidate", "experiment": "exp-1",
+                "id": "e-9", "candidate": {"name": "third", "parts": {"v": "v2"}}, "at": AT}
+        for batch in ([other, join], [join, other]):
+            said = {i.id: i.status for i in log.append(batch).items}
+            assert said.pop(other["id"]) == "refused" and said["e-9"] in ("written", "unchanged")
 
     def test_an_id_names_one_line_whatever_its_kind(self, tmp_path: Path) -> None:
         log = self.make([tmp_path / "a"])
@@ -462,6 +526,23 @@ class StoreContract:
         log.append([a_score("s-a", run, call="2"), a_score("s-b", run, call="3")])
         store.refresh(log, table())
         assert len(store.run(run)["run"]["signals"]) == before + 2
+
+    def test_a_judge_that_is_twice_on_a_row_is_two_signals(self, tmp_path: Path) -> None:
+        _, log, store = self._filled(tmp_path)
+        judges = [{"id": "j1", "score": 0.2, "observed_at": "2026-11-02T00:00:00+00:00"},
+                  {"id": "j1", "score": 0.8, "observed_at": "2026-11-03T00:00:00+00:00"}]
+        assert log.append([a_row("r-j", experiment="exp-1", arm="new", outcome={"judges": judges})]).ok
+        store.refresh(log, table())
+        signals = store.run("r-j")["run"]["signals"]
+        assert [s["value"] for s in signals] == [0.2, 0.8] and len({s["id"] for s in signals}) == 2
+
+    def test_a_row_of_no_experiment_keeps_members_of_any_shape(self, tmp_path: Path) -> None:
+        log, store = fakes.FakeLog(), self.make(tmp_path / "home")
+        odd = [None, [], {}, "x", 1, ["a"], {"sha256": 3}]
+        rows = [a_row(f"r-{m}-{i}", **{m: v}) for m in ("document", "replaces", "chosen") for i, v in enumerate(odd)]
+        assert log.append(rows).ok
+        store.refresh(log, table())
+        assert len(store.runs(None)) == len(rows) and store.report() == []
 
     def test_a_score_that_waited_is_filled(self, tmp_path: Path) -> None:
         log, store = fakes.FakeLog(), self.make(tmp_path / "home")

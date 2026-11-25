@@ -11,7 +11,7 @@ import pytest
 from loopmath.contracts import builders, cost, ext, fakes, fold, lines, prices, project, testing
 from loopmath.contracts import experiment as experiments
 from loopmath.contracts import readings as rd
-from loopmath.contracts.canon import canonical
+from loopmath.contracts.canon import canonical, sha256
 from loopmath.contracts.testing import a_row, a_score, an_experiment
 from loopmath.harness_runs import rows, to_ocp
 from loopmath.ocp import conformance
@@ -214,6 +214,24 @@ def test_a_document_keeps_the_word_that_dollars_were_worked_out(tmp_path):
     assert kept["run"]["ext"][cost.COST_KEY]["prices"] == prices.digest(TABLE), "the table it was worked out with"
 
 
+def test_dollars_that_were_not_known_are_worked_out_when_the_model_has_a_price(tmp_path):
+    path = tmp_path / "none.toml"
+    path.write_text('as_of = "2026-01-01"\n', "utf-8")
+    nothing = prices.load(path)
+    row = plain(model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}})
+    doc = made(row, table=nothing)
+    assert cost.run_usd(doc) == (None, None) == cost.run_usd(again(doc, nothing))
+    assert cost.run_usd(again(doc)) == cost.run_usd(made(row)) == (pytest.approx(0.0055), "worked_out")
+    some = {"tokens": {"input": 1000, "output": 200}, "complete": False}
+    part = made(plain(model="gpt-5.4", cost=some), table=nothing)
+    assert cost.run_usd(again(part)) == (None, None), "some of its tokens are not all of them"
+    stages = [{"role": "a", "model": "gpt-5.4", "cost": {"tokens": {"input": 1000, "output": 200}}}, {"role": "b"}]
+    for last, usd in (({"usd": 0.5}, 0.5055), ({"usd": None}, None)):
+        stages[1] = {"role": "b", "cost": last}
+        found = cost.run_usd(again(made(plain(stages=stages), table=nothing)))[0]
+        assert found == (None if usd is None else pytest.approx(usd))
+
+
 def test_a_document_of_another_program(tmp_path):
     other = prices.load(testing.dearer(tmp_path))
     worked = to_ocp(a_row("r-1", model="gpt-5.4", cost={"tokens": {"input": 1000, "output": 200}}),
@@ -252,6 +270,130 @@ def test_the_judges_scores_of_a_document_are_read():
     late = a_score("s-9", "run_0", value=0.2, at="2026-12-01T00:00:00+00:00")
     assert app.log.append([late]).ok
     assert pipeline.look(app, "exp-1").scores.quality["run_0"][0] == 0.2, "a newer reading of the judge is used"
+
+
+def with_a_score(ident="s-original", judge="j1", value=0.8):
+    """A run's document as another program wrote it, with one judge's score."""
+    doc = to_ocp(a_row("r-1", outcome={"score": value, "judge": judge, "scale": "fraction", "name": "quality"}),
+                 observed_default=testing.AT, prices=TABLE)
+    doc["run"]["id"] = "r-1"
+    doc["run"]["signals"][0]["id"] = ident
+    return doc
+
+
+@pytest.mark.parametrize("more, says", [
+    ({}, None), ({"judge": "j2"}, "another run, judge or name"), ({"name": "speed"}, "another run, judge or name"),
+    ({"at": "2026-11-01T00:00:00+00:00"}, "not an earlier one"),
+    ({"replaces": "s-none"}, "there is no earlier reading"),
+])
+def test_a_score_in_a_document_is_corrected_by_its_id(more, says):
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    line = {**a_score("s-2", "r-1", value=0.2, replaces="s-original", at="2026-12-01T00:00:00+00:00"), **more}
+    for score_first in (False, True):
+        app = build()
+        testing.define(app, testing.a_truth(), builders.Plan())
+        sha = app.log.attach(json.dumps(with_a_score()).encode())
+        row = a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", document={"sha256": sha})
+        reports = [app.log.append([x]) for x in ([line, row] if score_first else [row, line])]
+        assert reports[0].ok and reports[1].ok is (score_first or says is None)
+        seen = pipeline.look(app, "exp-1")
+        assert seen.scores.quality["r-1"][0] == (0.2 if says is None else 0.8)
+        if says is None:
+            assert [(s["id"], s["why"]) for s in seen.state.skipped] == [("s-original", rd.REPLACED)]
+        else:
+            named = " ".join([*(i.reason or "" for i in reports[1].items), *(w["text"] for w in seen.state.warnings)])
+            assert says in named
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d.pop("ocp"), lambda d: d["run"].update(signals=1), lambda d: d["run"].update(signals=True),
+    lambda d: d["run"]["signals"][0].update(id=[]), lambda d: d["run"]["signals"][0].pop("id"),
+    lambda d: d["run"]["signals"][0].pop("name"), lambda d: d["run"]["signals"][0].update(value="x"),
+    lambda d: d["run"]["signals"][0].update(ext={rd.READING_KEY: {"run": "r-1", "cost": {"usd": ["a"]}}}),
+    lambda d: d["run"]["signals"][0].update(ext={rd.READING_KEY: {"run": "r-1", "cost": {"usd": 10 ** 400}}}),
+    lambda d: d["run"]["signals"][0].update(ext={rd.READING_KEY: {"run": "r-1", "cost": {"minutes": 1e308}}}),
+    lambda d: d["run"]["signals"][0].update(ext={rd.READING_KEY: {"run": "r-1", "sd": "x"}}),
+    lambda d: d["run"]["signals"][0].update(ext={rd.READING_KEY: 3}),
+])
+def test_a_document_that_cannot_be_read_is_refused_with_its_line(change, tmp_path):
+    """The check at append and the check at read are one, so what is written can be read by every step."""
+    doc = with_a_score()
+    change(doc)
+    data = json.dumps(doc).encode()
+    row = a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", document={"sha256": sha256(data)})
+    log = fakes.FakeLog()
+    log.attach(data)
+    report = log.append([row, a_row("r-2"), a_score("s-2", "r-1", replaces="s-original")])
+    assert [i.status for i in report.items] == ["refused", "written", "written"]
+    assert report.items[0].reason.startswith("document: ")
+    by_hand = fakes.FakeLog()
+    by_hand.attach(data)
+    by_hand.files["theirs.jsonl"] = lines.to_bytes(row) + lines.to_bytes(a_row("r-2"))
+    assert [lines.line_id(x) for x in by_hand.read()] == ["r-2"]
+    assert list(fold.fold(by_hand.snapshot(), by_hand.attached, TABLE).documents) == ["r-2"]
+
+
+@pytest.mark.parametrize("ident", ["s-original", "s" * 200])
+def test_two_scores_of_one_id_in_a_document_are_two_readings(ident):
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    first = with_a_score(ident)["run"]["signals"][0]
+    newer = {**first, "value": 0.2, "observed_at": "2026-12-01T00:00:00+00:00"}
+    other = {**first, "source": {**first["source"], "ref": "j2"}, "value": 0.4}
+    for signals in ([first, newer, other], [newer, other, first], [other, first, newer]):
+        doc = with_a_score()
+        doc["run"]["signals"] = signals
+        app = build()
+        testing.define(app, testing.a_truth(), builders.Plan())
+        sha = app.log.attach(json.dumps(doc).encode())
+        assert app.log.append([a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", document={"sha256": sha})]).ok
+        seen = pipeline.look(app, "exp-1")
+        held = app.store.run("r-1")
+        assert len({s["id"] for s in good(held)["run"]["signals"]}) == 3
+        assert seen.scores.quality["r-1"][0] == 0.2
+        assert sorted(s["why"] for s in seen.state.skipped) == sorted([rd.REPEAT, rd.JUDGE])
+        at = signals.index(newer)
+        target = held["run"]["signals"][at]["id"]
+        assert target.startswith(ident[:190]) and len(target) <= 200
+        late = a_score("s-9", "r-1", value=0.6, replaces=target, at="2026-12-02T00:00:00+00:00")
+        assert app.log.append([late]).ok
+        seen = pipeline.look(app, "exp-1")
+        assert seen.scores.quality["r-1"][0] == 0.6
+        assert (target, rd.REPLACED) in [(s["id"], s["why"]) for s in seen.state.skipped]
+
+
+def test_what_a_signal_keeps_of_a_reading_does_not_change_what_it_is():
+    doc = with_a_score()
+    signal = doc["run"]["signals"][0]
+    signal["ext"] = {rd.READING_KEY: {"run": "r-0", "id": "s-other", "judge": "j9", "value": 0.1, "name": "speed",
+                                      "colour": "blue"}, rd.JUDGE_KEY: {"range": ["a", None]}}
+    found = rd.from_signal(signal, "r-1")
+    assert [found[m] for m in ("id", "run", "judge", "name", "value")] == ["s-original", "r-1", "j1", "quality", 0.8]
+    assert found["colour"] == "blue" and "range" not in found
+    long = a_score("s" * 300)
+    assert rd.from_signal(rd.to_signal(rd.from_line(long))) == rd.from_line(long)
+
+
+def test_a_score_line_does_not_take_the_id_of_a_score_in_the_document():
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    for order in (0, 1):
+        app = build()
+        testing.define(app, testing.a_truth(), builders.Plan())
+        sha = app.log.attach(json.dumps(with_a_score("s-9")).encode())
+        row = a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", document={"sha256": sha})
+        other = a_score("s-9", "r-1", judge="j2", value=0.1)
+        for line in ((row, other), (other, row))[order]:
+            app.log.append([line])
+        assert pipeline.look(app, "exp-1").scores.quality["r-1"][0] == 0.8
+        assert [lines.line_id(x) for x in app.log.read(["run"])] == ["r-1"]
+        again_ = a_score("s-9", "r-1", value=0.8)
+        assert app.log.append([again_]).ok is (order == 0), "the same reading, written as a line, is one reading"
+        assert pipeline.look(app, "exp-1").scores.quality["r-1"][0] == 0.8
 
 
 def test_the_line_says_how_a_run_was_chosen_and_not_its_document():

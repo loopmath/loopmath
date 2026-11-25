@@ -95,7 +95,8 @@ class Log(Protocol):
         """Cut a torn last line of this machine's file. The names of the files that were cut."""
 
     def attach(self, data: bytes) -> str:
-        """Keep a file, and give its sha256. The same bytes twice are one file."""
+        """Keep a file, and give its sha256. The same bytes twice are one file. It takes the lock of `append`, since
+        a file that a line names is part of the stamp."""
 
     def attached(self, sha256: str) -> bytes | None:
         """The bytes of an attached file, or None."""

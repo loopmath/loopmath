@@ -69,6 +69,31 @@ def test_the_id_the_time_and_the_judge_of_a_reading_on_the_row():
     assert rd.from_outcome({**row, "experiment": None}, None) == []
 
 
+def test_a_judge_that_is_twice_on_a_row_gives_two_readings():
+    def item(value, day, judge="j1"):
+        return {"id": judge, "score": value, "observed_at": f"2026-11-{day:02d}T00:00:00+00:00"}
+
+    def read(outcome):
+        row = a_row("r-1", experiment="exp-1", arm="old", ended_at=testing.AT, outcome=outcome)
+        return rd.from_outcome(row, an_experiment())
+
+    for days in ((2, 3), (3, 2)):
+        found = read({"judges": [item(0.2, days[0]), item(0.8, days[1])]})
+        assert [(r["id"], r["value"]) for r in found] == [("r-1#outcome/j1/quality", 0.2),
+                                                          ("r-1#outcome/j1/quality/0002", 0.8)]
+        used, skipped = rd.select(found, an_experiment())
+        assert [u["value"] for u in used] == [0.8 if days[1] == 3 else 0.2]
+        assert [s["why"] for s in skipped] == [rd.REPEAT]
+        assert [rd.from_signal(rd.to_signal(r)) for r in found] == found
+    many = read({"score": 0.1, "judge": "j1", "judges": [{"id": "j1", "score": n / 100} for n in range(12)]})
+    assert len({r["id"] for r in many}) == len(many) == 13
+    assert rd.select(many, an_experiment())[0][0]["value"] == 0.11, "of those at one time, the last in the row"
+    odd = read({"judges": [{"id": "j1/quality", "score": 0.1}, {"id": "j1", "score": 0.2}, {"id": "j1", "score": 0.3},
+                           {"id": "j1/quality", "score": 0.4}]})
+    assert len({r["id"] for r in odd}) == 4
+    assert read({"judges": [item(0.4, 2)]})[0]["id"] == "r-1#outcome/j1/quality", "one alone has the plain id"
+
+
 def test_the_direction_comes_from_the_row_then_from_the_experiment():
     lower = linear(scoring=[{"name": "quality", "scale": "linear", "range": [1, 5], "better": "lower"}])
     assert outcome({"score": 4}, lower)[0]["better"] == "lower"

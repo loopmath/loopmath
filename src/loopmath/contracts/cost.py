@@ -40,15 +40,22 @@ def of_row(row: Mapping[str, Any], prices: Any) -> tuple[float | None, str | Non
 def of_document(document: Mapping[str, Any], prices: Any) -> dict[str, Any]:
     """The record of an attached OCP run document's dollars. A record the document holds already says what was paid,
     exactly; dollars that were worked out are worked out again, or stay as they are when that cannot be done. Without a
-    record it is the sum over the attempts when each of them has dollars."""
-    held = document["run"].get("ext", {}).get(COST_KEY)
-    if not _is_record(held):
+    record, or with one that says nothing is known, it is the sum over the attempts when each of them has dollars."""
+    held = _inner(document.get("run"), "ext", COST_KEY)
+    if not _is_record(held) or held["usd"] is None:
         return _of_attempts(document, prices)
     if held["source"] != WORKED_OUT or held.get("prices") == price_tables.digest(prices):
         return {"usd": held["usd"], "source": held["source"], "prices": held.get("prices")}
     found = _of_attempts(document, prices)
     again = found["source"] == WORKED_OUT and found["prices"] is not None
     return found if again else {"usd": held["usd"], "source": WORKED_OUT, "prices": held.get("prices")}
+
+
+def _inner(value: Any, *path: str) -> Any:
+    """What is at a path of members, or None when one of them is no object."""
+    for member in path:
+        value = value.get(member) if isinstance(value, Mapping) else None
+    return value
 
 
 def _is_record(held: Any) -> bool:
@@ -66,8 +73,7 @@ def _of_attempts(document: Mapping[str, Any], prices: Any) -> dict[str, Any]:
     parts, now = [], True
     for attempt in document.get("attempts") or []:
         cost = attempt.get("cost") if isinstance(attempt.get("cost"), Mapping) else {}
-        marks = (attempt.get("ext") or {}).get(ADAPTER_KEY, {}).get("cost") or {}
-        worked = cost.get("tariff") is not None or marks.get("usd_source") in _OURS
+        worked = cost.get("tariff") is not None or _inner(attempt, "ext", ADAPTER_KEY, "cost", "usd_source") in _OURS
         if is_amount(cost.get("usd")) and not worked:
             parts.append((float(cost["usd"]), PAID))
             continue
