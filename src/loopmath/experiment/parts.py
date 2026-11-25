@@ -254,6 +254,8 @@ def _plain(text: str) -> bool:
         json.loads(text)
     except ValueError:
         return True
+    except RecursionError:  # many brackets
+        pass
     return False
 
 

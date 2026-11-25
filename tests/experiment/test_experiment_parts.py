@@ -2,6 +2,7 @@
 
 import copy
 import itertools
+import random
 
 import pytest
 
@@ -209,7 +210,8 @@ def test_a_part_that_a_candidate_leaves_open_is_not_the_value_null():
 
 
 def test_the_names_of_columns_cannot_be_taken_for_each_other():
-    texts = ["a", "a ", "a=b", "a & b", "a + b", '"a"', "1", "true", "", "\n", "x" * 70, "x" * 69 + "y", "é", "{}"]
+    texts = ["a", "a ", "a=b", "a & b", "a + b", '"a"', "1", "true", "", "\n", "x" * 70, "x" * 69 + "y", "é", "{}",
+             "[" * 10 ** 5]
     values = [*texts, 1, 1.5, True, False, None, [], {}, ["a"], {"a": 1}, {"a": 1.5}, 10 ** 25]
     design = design_of({"p": "base", "p=a": "base"}, **{f"c{i}": {"p": v} for i, v in enumerate(values)},
                        **{f"d{i}": {"p=a": v} for i, v in enumerate(values)})
@@ -363,3 +365,40 @@ def test_the_order_of_the_members_of_an_object_changes_nothing():
     turned = {"name": "late", "parts": {"a": {"y": 2, "x": 1}, "t": 2, "p": 2, "z": 1}}
     one, two = (design_of({"p": 1, "t": 1}, joined=[held], new={"t": 2, "p": 2}) for held in (late, turned))
     assert one == two and one.columns == ("p=2 + t=2", 'a={"x":1,"y":2} + z=1')
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_what_holds_for_any_candidates(seed):
+    """Against the rules written out, on candidates drawn at random: which names share a key, that every value and every
+    pair of values that runs can tell something about has a column, and that nothing else has one."""
+    rng = random.Random(seed)
+    names = ["model", "effort", "p", "q", "r"][:rng.randint(1, 5)]
+    base = {n: 0 for n in names if rng.random() < 0.8} if rng.random() < 0.8 else None
+    cells = {f"c{i}": {n: rng.randrange(rng.choice([2, 3])) for n in names if rng.random() < 0.7}
+             for i in range(rng.randint(1, 25))}
+    design = design_of(base, ["stray"], **cells)
+    given = {**({} if base is None else {"old": base}), **cells}
+    full = {n: {**(base or {}), **held} if held else {} for n, held in given.items()}
+    for one, two in itertools.combinations(given, 2):
+        assert (design.key_of(one) == design.key_of(two)) == (full[one] == full[two] != {})
+    assert all(design.parts[design.key_of(n)] == held for n, held in full.items())
+
+    described = [k for k in design.listed if full[k] or k == design.keys.get("old")]
+    values = {(p, v) for k in described for p, v in full[k].items()}
+    mains = {}
+    for p, v in values:
+        marked = frozenset(k for k in described if full[k].get(p, "none") == v)
+        if (base is None or base.get(p, "none") != v) and len(marked) < len(described):
+            mains[p, v] = marked
+    pairs = {a & b for (p, a), (q, b) in itertools.combinations([(p, m) for (p, _), m in mains.items()], 2) if p != q}
+    wanted = {*mains.values(), *(marked for marked in pairs if len(marked) > 1)}
+    found = [frozenset(marked) for marked in marks(design).values()]
+    assert set(found) == wanted
+    for marked in wanted:
+        sure = sum(m == marked and p in ("model", "effort") for (p, _), m in mains.items())
+        assert found.count(marked) == max(sure, 1), "only parts with a known spread are kept apart"
+    together = {marked for marked in mains.values() if list(mains.values()).count(marked) > 1}
+    warned = {w["code"] for w in design.warnings}
+    assert bool(together) == bool(warned & {"parts_merged", "parts_split_by_prior"})
+    assert len({frozenset(design.names_of(k)) for k in design.listed}) == len(design.listed)
+    assert ("identical_parts" in warned) == (len(design.listed) < len(given))
