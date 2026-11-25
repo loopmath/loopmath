@@ -1,0 +1,289 @@
+"""Play scenarios of the thin tier and say what did not hold (plans/02-thin-path.md section 6.3).
+
+`play` plays one scenario once. `run` plays it straight and then again with the customer killed and started
+again, and compares the two ends. `run_tier` does that for many scenarios and works out the rates over seeds.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from loopmath.contracts.builders import generator
+
+from . import checks
+from .customer import MAX_LAPS, Customer, Killed
+from .faults import FAULTS, Injected
+from .frame import Frame, frame
+from .guard import watch
+from .matrix import Scenario
+from .runner import RunnerFailed, command
+from .seam import WON, Seam, Step, Unwired, decision_shown, owed
+
+MakeApp = Callable[[Path], Any]  # builds an application whose home and log are under the folder it is given
+KILLS = {"kill_restart": 3}  # how many kill points a scenario is played with; one for every other scenario
+
+
+@dataclass
+class Problem:
+    scenario: str
+    check: str
+    at: int  # how many commands the customer had run when it was first seen
+    text: str
+    times: int = 1
+
+    def __str__(self) -> str:
+        again = f" ({self.times} times)" if self.times > 1 else ""
+        where = f", after {self.at} commands" if self.at else ""  # a story names its step in its own words
+        return f"{self.scenario} [{self.check}{where}] {self.text}{again}"
+
+
+@dataclass
+class Played:
+    scenario: Scenario
+    frame: Frame
+    final: Step | None = None
+    problems: list[Problem] = field(default_factory=list)
+    skipped: str | None = None  # why, when the application was not built for this scenario
+    rows: int = 0  # the rows the customer recorded
+    first_lap_rows: int = 0
+    commands: int = 0
+    unbuilt: set[str] = field(default_factory=set)  # commands that are not there yet; what hangs on them was not checked
+
+    @property
+    def verdict(self) -> str | None:
+        return ((self.final.data or {}).get("stop") or {}).get("verdict") if self.final else None
+
+    @property
+    def winner_got_it(self) -> bool:
+        stop = ((self.final.data or {}).get("stop") or {}) if self.final else {}
+        return stop.get("verdict") == self.frame.expects["verdict"] and stop.get("candidate") == self.frame.winner
+
+
+def play(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kill_after: int | None = None,
+         main: Callable[..., int | None] | None = None, deep: int = 1, runner: str | None = None) -> Played:
+    """Play one scenario in a scratch folder of its own. With `kill_after`, the customer dies when it has
+    recorded that many rows and is started again. `deep` says how often an answer is checked: 1 is every
+    answer, 5 is every fifth and every stop, 0 is none. `runner` is a command that makes the runs in place of
+    the made up runner (`runner.py`)."""
+    scratch = Path(scratch)
+    scratch.mkdir(parents=True, exist_ok=True)
+    played = Played(scenario, frame(scenario))
+    seam = None
+    with watch(scratch) as seen:
+        try:
+            seam = Seam(make_app(scratch), scratch, main)
+            _play(played, seam, kill_after, deep, runner)
+        except Unwired as why:
+            played.skipped = str(why)
+        except RunnerFailed as why:
+            played.commands = len(seam.steps)
+            played.problems.append(Problem(scenario.name, "runner", played.commands, str(why)))
+    played.problems += [Problem(scenario.name, "scratch and network", played.commands, text) for text in seen.problems()]
+    return played
+
+
+def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner: str | None) -> None:
+    scenario, fr = played.scenario, played.frame
+    makes_runs = command(runner, fr) if runner else None
+    fault = FAULTS.get(scenario.fault)
+    if (scenario.machines == "two" or (fault is not None and fault.own_file)) and not seam.has_files():
+        raise Unwired("this scenario writes a file of its own into the log, and this log has no files")
+    added = strays = 0  # the runs of listed candidates a fault put in the log, and all the rows it put there
+
+    def note(named: checks.Named) -> None:
+        for check, text in named:
+            known = next((p for p in played.problems if (p.check, p.text) == (check, text)), None)
+            if known is None:
+                played.problems.append(Problem(scenario.name, check, len(seam.steps), text))
+            else:
+                known.times += 1
+
+    answers = 0
+
+    def look(step: Step) -> None:
+        nonlocal answers
+        answers += 1
+        if answers % deep == 1 % deep or (step.data or {}).get("action") == "stop":
+            note(checks.after_answer(customer, step, added, strays))
+
+    def born(dies_after: int | None) -> Customer:
+        return Customer(seam, fr, kill_after_rows=dies_after, on_answer=look if deep else None, runner=makes_runs)
+
+    customer = born(kill_after)
+    define = customer.define()
+    if define.code != 0:
+        note([("define", f"`experiment define` exited {define.code}: {define.said}")])
+        played.commands = len(seam.steps)
+        return
+    did: Injected | None = None
+    for _ in range(MAX_LAPS):
+        try:
+            step = customer.lap()
+        except Killed:
+            customer = born(None)
+            continue
+        if not played.first_lap_rows:
+            played.first_lap_rows = sum(e["recorded"] for e in customer.entries())
+        if fault is not None and did is None and played.first_lap_rows:
+            did = fault.inject(customer)
+            added, strays = fault.adds, fault.adds + fault.strangers
+        if (step.data or {}).get("action") not in ("run", "wait"):
+            played.final = step
+            break
+    played.rows = sum(e["recorded"] for e in customer.entries())
+    if played.final is None or (played.final.data or {}).get("action") != "stop":
+        note([("end of scenario", f"no stop after {MAX_LAPS} laps")])
+    else:
+        note(checks.at_end(customer, played.final))
+        stop = played.final.data["stop"]
+        if fr.trap and stop.get("candidate") == fr.trap and stop.get("verdict") in WON:
+            note([("end of scenario", f"{fr.trap} breaks the cost cap and got the verdict {stop['verdict']}")])
+        if did is not None:
+            note([(f"fault {scenario.fault}", text) for text in fault.expect(customer, did, played.final)])
+        note(_after_the_act(customer, played.final))
+    note(checks.one_line_each(seam))
+    note(checks.exits(seam.steps))
+    played.commands, played.unbuilt = len(seam.steps), seam.unbuilt
+
+
+def _after_the_act(c: Customer, final: Step) -> checks.Named:
+    """Act on the answer, then let one more score come in late. The decision line stays as it was, and `next`
+    shows the decision (assertion 9 of the integration test)."""
+    act = c.act(final, against=c.frame.scenario.fault == "acts_against")
+    if act is None:
+        return []
+    if act.code != 0:
+        return [("next act", f"`next act` exited {act.code}: {act.said}")]
+    before = c.seam.lines("decision")
+    out: checks.Named = [] if before else [("next act", "`next act` wrote no decision line")]
+    scored = next((e for e in c.entries() if e["now"]), None)
+    if scored is not None:
+        c.seam.cmd("score", "add", c.seam.file("after-the-act.jsonl", [c.reading(scored, call=7, days=3)]))
+    again = c.ask()
+    if decision_shown(again.data) is None:
+        out.append(("next act", "after `next act`, the answer of `next` does not show the decision"))
+    else:
+        out += [("next act", text) for text in checks.choice_shown(c, final, act, again)]
+    return out + checks.decisions_hold(c.seam, before)
+
+
+def run(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kills: bool = True,
+        main: Callable[..., int | None] | None = None, deep: int = 1, runner: str | None = None) -> Played:
+    """Play a scenario straight, with the checks. Then play it again with the customer killed and started
+    again, and check that both end in the same answer (check 9)."""
+    straight = play(scenario, make_app, Path(scratch) / "straight", main=main, deep=deep, runner=runner)
+    if not kills or straight.skipped or straight.final is None or straight.rows < 3:
+        return straight
+    after_fault = straight.first_lap_rows + 1  # so that both plays meet the fault in the same state
+    for i in range(KILLS.get(scenario.fault, 1)):
+        share = generator(scenario.seed, "kill", scenario.name, i).random()
+        at = after_fault + int(share * max(1, straight.rows - after_fault))
+        killed = play(scenario, make_app, Path(scratch) / f"killed-{i}", kill_after=at, main=main, deep=0,
+                      runner=runner)
+        straight.problems += [p for p in killed.problems
+                              if p.check in ("one line for each run", "scratch and network", "runner")]
+        if killed.final is None:
+            straight.problems.append(Problem(scenario.name, "kill and restart", killed.commands,
+                                             f"killed after {at} rows and started again: no stop"))
+        else:
+            straight.problems += [Problem(scenario.name, check, killed.commands, f"killed after {at} rows: {text}")
+                                  for check, text in checks.same_end(straight.final, killed.final)]
+    return straight
+
+
+@dataclass
+class Report:
+    played: list[Played]
+    rates: dict[str, dict[str, Any]]
+    rate_problems: list[str]
+    stories: dict[str, list[str]] = field(default_factory=dict)  # by name, what did not hold in each story
+
+    @property
+    def problems(self) -> list[Problem]:
+        told = [Problem(name, "story", 0, text) for name, texts in self.stories.items() for text in texts]
+        return [p for one in self.played for p in one.problems] + told
+
+    @property
+    def skipped(self) -> dict[str, str]:
+        return {one.scenario.name: one.skipped for one in self.played if one.skipped}
+
+    @property
+    def unbuilt(self) -> list[str]:
+        """The commands some scenario asked for that are not there yet."""
+        return sorted(set().union(*(one.unbuilt for one in self.played)))
+
+    @property
+    def overdue(self) -> list[str]:
+        """Commands that are not there although the module they come with is merged."""
+        return sorted(set(self.unbuilt) - owed())
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems and not self.rate_problems and not self.overdue
+
+    def data(self) -> dict[str, Any]:
+        """The report as plain data, for `--json`."""
+        return {"ok": self.ok, "played": len(self.played) - len(self.skipped), "skipped": self.skipped,
+                "stories": sorted(self.stories),
+                "problems": [{"scenario": p.scenario, "check": p.check, "after_commands": p.at, "text": p.text,
+                              "times": p.times} for p in self.problems],
+                "rate_problems": self.rate_problems, "rates": self.rates, "not_built": self.unbuilt,
+                "overdue": self.overdue,
+                "verdicts": {one.scenario.name: one.verdict for one in self.played if not one.skipped}}
+
+    def text(self) -> str:
+        ran = len(self.played) - len(self.skipped)
+        lines = [f"{'pass' if self.ok else 'FAIL'}: {ran} scenarios and {len(self.stories)} stories played, "
+                 f"{len(self.skipped)} skipped, {len(self.problems) + len(self.rate_problems)} problems"]
+        lines += [f"  {p}" for p in self.problems] + [f"  [rates] {text}" for text in self.rate_problems]
+        lines += [f"  rate {name}: {r['got']} of {r['plays']} ({r['rate']:.0%})" for name, r in self.rates.items()]
+        why: dict[str, int] = {}
+        for reason in self.skipped.values():
+            why[reason] = why.get(reason, 0) + 1
+        lines += [f"  skipped {n}: {reason}" for reason, n in why.items()]
+        if self.overdue:
+            lines.append(f"  [commands] not built, and their module is merged: {', '.join(self.overdue)}")
+        if self.unbuilt:
+            lines.append(f"  not checked, the command is not built yet: {', '.join(self.unbuilt)}")
+        return "\n".join(lines)
+
+
+def run_tier(scenarios: list[Scenario], make_app: MakeApp, root: Path, *, kills: bool = True,
+             main: Callable[..., int | None] | None = None, deep: int = 1, runner: str | None = None,
+             said: Callable[[Played], None] | None = None) -> Report:
+    """Run every scenario, each in a folder of its own under `root`, and work out the rates. `said` is called
+    after each scenario, for a line of progress."""
+    played = []
+    for i, scenario in enumerate(scenarios):
+        played.append(run(scenario, make_app, Path(root) / f"{i:04d}", kills=kills, main=main, deep=deep,
+                          runner=runner))
+        if said is not None:
+            said(played[-1])
+    measured, problems = rates(played)
+    return Report(played, measured, problems)
+
+
+def rates(played: list[Played]) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """How often the planted candidate got the verdict, by how far the truth is on the right side of the goal.
+    Only plays whose goal can be decided count; the others are checked one by one, and have no rate."""
+    groups: dict[str, list[Played]] = {}
+    for one in played:
+        expects = one.frame.expects
+        if one.final is None or one.skipped or not expects["decidable"]:
+            continue
+        name = "clear gain" if "at_least" in expects else "clear loss" if "at_most" in expects else f"side {expects['side']:+.2f}"
+        groups.setdefault(name, []).append(one)
+    out = {name: {"plays": len(g), "got": sum(p.winner_got_it for p in g),
+                  "rate": sum(p.winner_got_it for p in g) / len(g)} for name, g in sorted(groups.items())}
+    problems = []
+    for name, limit, bad in (("clear gain", checks.ADOPT_AT_LEAST, lambda r, lim: r < lim),
+                             ("clear loss", checks.ADOPT_AT_MOST, lambda r, lim: r > lim)):
+        if name in out and bad(out[name]["rate"], limit):
+            problems.append(f"{name}: the planted candidate got the verdict in {out[name]['rate']:.0%} of "
+                            f"{out[name]['plays']} plays; the limit is {limit:.0%}")
+    none, small = out.get("side +0.00"), out.get("side +0.10")
+    if none and small and min(none["plays"], small["plays"]) >= 10 and none["rate"] >= small["rate"]:
+        problems.append(f"no gain got the verdict as often as a gain of 0.10: {none['rate']:.0%} and {small['rate']:.0%}")
+    return out, problems

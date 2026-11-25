@@ -247,9 +247,11 @@ def test_overrule(defined):
 def test_groups(shell):
     assert cmd.GROUPS.keys() == {"experiment", "record", "score", "next", "describe", "prior", "generate", "route", "guide",
                                  "ui", "self"}
-    for group in ("prior", "generate", "route", "guide", "ui", "self"):
+    for group in ("prior", "generate", "route", "guide", "ui"):
         shell(group, code=3)
         assert "not built yet" in shell.err
+    shell("self", code=1)
+    assert "drill" in shell.err
     shell("experiment", code=1)
     assert "define" in shell.err
     assert "--experiment" in shell("next", "--help") and "adopt" in shell("next", "act", "--help")
