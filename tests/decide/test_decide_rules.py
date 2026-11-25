@@ -141,6 +141,16 @@ def test_a_taken_key_is_waited_for_and_not_handed_out():
     assert found.ask()["action"] == "run"
 
 
+def test_a_batch_that_is_taken_is_waited_for_before_a_later_one():
+    found = Loop(plan=LONG)
+    answer = found.ask()
+    stray = {**answer["runs"][2], "id": "mine-1", "chosen": None}
+    found.put(answers.take_line(answer, by="ana", at=testing.AT, now=answer["as_of"], writer="one"))
+    found.make([{**stray, "pair": stray["task_id"] + "#2"}])  # a run of the second batch that nobody asked for
+    waits = found.ask()
+    assert waits["action"] == "wait" and len(waits["wait"]["blocking"]) == 8
+
+
 # A batch recorded but not scored.
 
 
@@ -209,8 +219,12 @@ def test_the_verdict_of_goals_stops_it():
 def test_no_verdict_is_asked_for_while_a_batch_is_open(monkeypatch):
     got = seen_looks(monkeypatch)
     found = Loop(plan=LONG)
+    found.make(found.ask()["runs"])
     answer = found.ask()
     del got[:]
+    found.fail(answer["runs"][0])  # a batch is begun by a failed run too
+    answer = found.ask()
+    assert answer["action"] == "run" and len(answer["runs"]) == 8 and got == []
     for run in answer["runs"][:-1]:
         found.make([run])
         assert found.ask()["action"] == "run" and got == []
@@ -242,6 +256,98 @@ def test_the_planned_batches_come_from_the_budget(monkeypatch, size):
     sizes, _ = Loop(truth, builders.Plan(budget={"runs": 10 * size}, more=NEVER)).finish()
     assert sizes == [4 * size, 4 * size, 2 * size]
     assert got == [goals.Looks(1, 3), goals.Looks(2, 3), goals.Looks(3, 3)]  # ten blocks: two batches and a cut one
+
+
+# What a batch is: a fixed group of four blocks, open while one of them can be completed with what is left.
+
+SURE = testing.a_truth(arms={"old": builders.Arm(0.1, 1.0, base=True, cost_hint_usd=1.0),
+                             "new": builders.Arm(0.9, 1.0, cost_hint_usd=1.0)},
+                       tasks={"t1": 0.0}, judges={"j1": builders.Reader(noise=0.0)}, run_sd=0.0, cost_sd=0.0)
+
+
+def paid(found, runs, usd, scores=True):
+    """Write runs that cost some dollars each. Returns their readings."""
+    drawn = [found.draw(run, cost={"usd": usd}) for run in runs]
+    found.put(*[line for d in drawn for line in (d.lines if scores else [d.row])])
+    return [line for d in drawn for line in d.scores]
+
+
+def test_a_block_that_does_not_fit_is_passed_over():
+    """The base of the second block was dear. The first block does not fit any more, and the second still does."""
+    found = Loop(SURE, builders.Plan(budget={"runs": 60, "usd": 4.0}, more={"min_runs": 1}))
+    first = found.ask()["runs"]
+    assert [run["pair"] for run in first] == ["t1#1", "t1#1", "t1#2", "t1#2"]
+    paid(found, first[2:3], 3.0)
+    seen = found.look()
+    assert first[2]["arm"] == "old" and not goals.fits(seen.engine, seen.experiment, seen.state, ["old", "new"])
+    again = found.ask()
+    assert again["action"] == "run" and again["runs"] == first[3:]
+    paid(found, again["runs"], 1.0)
+    answer = found.ask()
+    assert answer["stop"]["verdict"] == "adopt" and answer["stop"]["candidate"] == "new"
+    assert answer["spent"]["runs_usd"] == 4.0
+
+
+def test_a_block_of_a_later_batch_that_was_begun_is_completed_too():
+    """The first block cannot be paid for any more. What is missing in the second batch can, and no third one comes."""
+    found = Loop(SURE, builders.Plan(budget={"runs": 60, "usd": 12.0}, more=NEVER))
+    first = found.ask()["runs"]
+    assert len(first) == 8
+    paid(found, first[2:], 1.0)
+    late = [{**run, "id": f"mine-{run['arm']}", "pair": "t1#5", "chosen": None} for run in first[:2]]
+    paid(found, late[:1], 4.5)
+    answer = found.ask()
+    assert answer["action"] == "run" and keys(answer["runs"]) == keys(late[1:])
+    paid(found, answer["runs"], 1.0)
+    answer = found.ask()
+    assert answer["action"] == "stop" and "does not hold one more block" in answer["stop"]["grounds"]
+    assert answer["budget"]["usd_left"] == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("scores", [True, False])
+def test_cheaper_runs_open_the_same_batch_again(monkeypatch, scores):
+    """Two blocks fit at first. Their runs cost less, so the other two of the batch come, before a wait or a verdict,
+    also when the first two would already give one. It is all one look."""
+    got = seen_looks(monkeypatch)
+    found = Loop(SURE, builders.Plan(budget={"runs": 60, "usd": 4.0}, more={"min_runs": 2}))
+    first = found.ask()["runs"]
+    assert [run["pair"] for run in first] == ["t1#1", "t1#1", "t1#2", "t1#2"]
+    late = paid(found, first, 0.1, scores)
+    seen = found.look()
+    early = goals.verdict(seen.engine, seen.experiment, seen.state, looks=goals.Looks(1, None))
+    assert (early.verdict == "adopt") if scores else (early is None and len(seen.state.waiting()) == 4)
+    del got[:]
+    while (rest := found.ask())["action"] == "run":
+        assert {run["pair"] for run in rest["runs"]} <= {"t1#3", "t1#4"} and got == []
+        late += paid(found, rest["runs"], 0.1, scores)
+    assert found.look().state.made() == 8
+    if not scores:
+        assert rest["action"] == "wait" and len(rest["wait"]["blocking"]) == 8 and got == []
+        found.put(*late)
+        rest = found.ask()
+    assert rest["stop"]["verdict"] == "adopt" and rest["stop"]["candidate"] == "new"
+    assert {looks.nth for looks in got} == {1}
+
+
+def test_a_batch_that_the_budget_closed_is_a_look_of_its_own(monkeypatch):
+    """The second batch has one dear run and no whole block. Its number is 2 all the same."""
+    got = seen_looks(monkeypatch)
+    found = Loop(SURE, builders.Plan(budget={"runs": 60, "usd": 11.0}, more=NEVER))
+    paid(found, found.ask()["runs"], 1.0)
+    paid(found, found.ask()["runs"][:1], 2.8)
+    del got[:]
+    assert found.ask()["stop"]["verdict"] == "undecided"
+    assert got == [goals.Looks(2, 2)]
+
+
+def test_a_batch_that_the_budget_closed_waits_for_its_scores():
+    found = Loop(SURE, builders.Plan(budget={"runs": 60, "usd": 4.0}, more={"min_runs": 2}))
+    first = found.ask()["runs"]
+    late = paid(found, first, 1.0, scores=False)
+    waits = found.ask()
+    assert waits["action"] == "wait" and waits["wait"]["blocking"] == sorted(run["id"] for run in first)
+    found.put(*late)
+    assert found.ask()["stop"]["verdict"] == "adopt"
 
 
 # Nothing left.
@@ -322,6 +428,19 @@ def test_a_failed_run_is_paid_from_the_budget():
         found.fail(found.ask()["runs"][0])
     sizes, answer = found.finish()
     assert sizes == [6] and found.look().state.made() == 16 and answer["stop"]["verdict"] == "undecided"
+
+
+def test_a_block_with_a_key_that_failed_for_good_is_complete(monkeypatch):
+    """Ten runs are gone after the first batch, and five blocks are left: two more batches."""
+    got = seen_looks(monkeypatch)
+    found = Loop(TIE, builders.Plan(budget={"runs": 20}, more=NEVER))
+    first = found.ask()["runs"]
+    found.make(first[1:])
+    for _ in range(st.TRIES):
+        found.fail(found.ask()["runs"][0])
+    del got[:]
+    sizes, _ = found.finish()
+    assert sizes == [8, 2] and got == [goals.Looks(1, 3), goals.Looks(2, 3), goals.Looks(3, 3)]
 
 
 # Held back tasks: what this policy does not do yet, said out loud.

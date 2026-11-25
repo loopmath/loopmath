@@ -3,9 +3,9 @@ promise: that comes with the table of lines."""
 
 import collections
 
-from loopmath.app import build
+from decide_ways import fake_app
+
 from loopmath.contracts import builders, testing
-from loopmath.decide import ThinPolicy
 
 SEEDS = 200
 
@@ -14,7 +14,7 @@ def verdicts(gain, seeds=SEEDS):
     """The verdicts of a planted gain over some seeds."""
     truth = builders.with_arm(testing.a_truth(), "new", quality=0.5 + gain)
     plan = builders.Plan(goal={"kind": "best_under_cost"})
-    return collections.Counter(testing.play(build({"policy": ThinPolicy}), truth, plan, seed)["stop"]["verdict"]
+    return collections.Counter(testing.play(fake_app(), truth, plan, seed)["stop"]["verdict"]
                                for seed in range(seeds))
 
 

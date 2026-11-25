@@ -4,10 +4,10 @@ import io
 import json
 
 import pytest
+from decide_ways import fake_app
 
 from loopmath import cmd
-from loopmath.app import build
-from loopmath.contracts import answers, builders, fakes, testing
+from loopmath.contracts import answers, builders, testing
 from loopmath.contracts.canon import canonical
 from loopmath.decide import ThinPolicy
 
@@ -29,9 +29,7 @@ class Shell:
     """Runs commands in this process and reads what they print."""
 
     def __init__(self, capsys, folder, truth=TRUTH, plan=PLAN):
-        use = {"log": fakes.FakeLog, "store": fakes.FakeStore, "scorer": "fake", "designer": "fake", "engine": "fake",
-               "policy": Counted, "describer": "fake", "prior_source": "fake"}
-        self.app, self.capsys, self.folder = build(use, home=folder / "home"), capsys, folder
+        self.app, self.capsys, self.folder = fake_app(Counted, home=folder / "home"), capsys, folder
         self.truth, self.plan, self.count, self.minute = truth, plan, 0, 1
         self("experiment", "define", "--file", self.file(builders.experiment_input(truth, plan)))
 

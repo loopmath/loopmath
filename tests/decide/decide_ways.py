@@ -3,10 +3,16 @@
 import math
 from typing import Any
 
-from loopmath.app import build
+from loopmath.app import INTERFACES, build
 from loopmath.contracts import answers, builders, pipeline, testing
 from loopmath.contracts.canon import canonical
 from loopmath.decide import ThinPolicy
+
+
+def fake_app(policy=ThinPolicy, home=None, **use):
+    """An application with this policy and the fakes of the other stations, also when there are real ones. A test may
+    name a station of its own."""
+    return build({**dict.fromkeys(INTERFACES, "fake"), "policy": policy, **use}, home=home)
 
 
 class Loop:
@@ -14,7 +20,7 @@ class Loop:
 
     def __init__(self, truth=None, plan=None, seed=0, **use):
         self.truth, self.plan, self.seed = truth or testing.a_truth(), plan or builders.Plan(), seed
-        self.app = build({"policy": ThinPolicy, **use})
+        self.app = fake_app(**use)
         self.minute = 1
         testing.define(self.app, self.truth, self.plan)
 
