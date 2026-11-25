@@ -9,7 +9,7 @@ from . import answers, prices as price_tables
 from . import warnings
 from .experiment import Experiment
 from .interfaces import Design, Engine, ScoreInput, ScoreResult
-from .state import LoopState, loop_state, not_asked_warning, overview, run_rows
+from .state import LoopState, Overview, loop_state, not_asked_warning, overview, run_rows
 
 
 @dataclass
@@ -36,8 +36,9 @@ def look(app: Any, experiment: str) -> Look:
     return look_at(app, app.store.experiment(experiment), table)
 
 
-def look_at(app: Any, found: Experiment, table: Any) -> Look:
-    """The same, on a store that was refreshed with a price table."""
+def scored(app: Any, found: Experiment, table: Any) -> tuple[LoopState, Design, ScoreResult]:
+    """Read, score and design one experiment, on a store that was refreshed with a price table. No belief is made.
+    The state's `rows` are its scored runs as an engine takes them, and its warnings are those of a look."""
     state = loop_state(app.store, found)
     used = [(ident, state.runs[ident], c) for ident, c in sorted(state.counted.items()) if c.used]
     keep = {ident for ident, _, _ in used}
@@ -45,11 +46,9 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
                        tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped))
     scores = app.scorer.score(given)
     design = app.designer.design(found, sorted({r.arm for _, r, _ in used}))
-    engine = app.engine(found, design, app.prior_source.statements(found), table)
     rows = run_rows(state, scores, design, found)
-    engine.add(rows)
     state.rows = rows  # so that whoever reads the state has the one quality of each run, and not the readings again
-    # How many of the runs nobody asked for the belief uses is known for sure only here: those that were handed on.
+    # How many of the runs nobody asked for the belief uses is known for sure only here: those that are handed on.
     state.warnings = [not_asked_warning(state, found, sum(not r.asked for r in rows))
                       if w.get("code") == "run_not_asked" else w for w in state.warnings]
     if found.prices is not None and found.prices != price_tables.digest(table):
@@ -58,7 +57,27 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
         state.warnings.append(warnings.make("quality_cut", count=len(scores.cut)))
     state.warnings = warnings.unique([*state.warnings, *(dict(w) for w in (*design.warnings, *scores.warnings)),
                                       *warnings.about(app.store.report(), found.id)])
+    return state, design, scores
+
+
+def look_at(app: Any, found: Experiment, table: Any) -> Look:
+    """Read, score, design and fit one experiment, on a store that was refreshed with a price table."""
+    state, design, scores = scored(app, found, table)
+    engine = app.engine(found, design, app.prior_source.statements(found), table)
+    engine.add(state.rows)
     return Look(found, state, design, scores, engine)
+
+
+def look_at_all(app: Any, table: Any) -> Overview:
+    """The state of everything, on a store that was refreshed with a price table. The state of each experiment is the
+    one a look at it gives, with its scored runs in `rows`, so that a report on everything reads a run as the report
+    on its experiment does. No belief is made."""
+    seen = overview(app.store)
+    for found in seen.experiments:
+        seen.states[found.id] = scored(app, found, table)[0]
+    told = [w for state in seen.states.values() for w in state.warnings]
+    seen.warnings = warnings.unique([*app.store.report(), *told])
+    return seen
 
 
 def belief(app: Any, experiment: str) -> Engine:
@@ -138,9 +157,9 @@ def describe_answer(app: Any, experiment: str | None, options: Mapping[str, Any]
         return _kept_or_made(app, "describe", experiment, options,
                              lambda seen: app.describer.describe(seen.experiment, seen.engine, seen.state))
     for _ in range(TRIES):
-        refresh(app)
+        table = refresh(app)
         as_of = dict(app.store.as_of)
-        seen = overview(app.store)
-        if seen.as_of == as_of == app.store.as_of:
+        seen = look_at_all(app, table)
+        if seen.as_of == as_of == app.store.as_of and all(state.as_of == as_of for state in seen.states.values()):
             return app.describer.describe(None, None, seen)
     raise Moved

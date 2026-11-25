@@ -191,3 +191,45 @@ def test_a_look_leaves_the_scored_runs_in_the_state_for_the_describer():
     app._made["describer"] = Spy()
     pipeline.describe_answer(app, "exp-1")
     assert got == [seen.state.rows]
+
+
+def test_a_report_on_everything_gets_each_experiment_as_a_look_leaves_it():
+    from loopmath.contracts import builders, pipeline, prices, warnings
+    from test_contracts_readings import _app
+
+    app = _app()
+    testing.define(app, testing.a_truth(), builders.Plan(id="exp-2"))
+    assert app.log.append([
+        testing.a_row("r-1", experiment="exp-1", arm="old", pair="t1#1"),
+        testing.a_row("r-2", experiment="exp-1", arm="new", pair="t1#1"),
+        testing.a_row("r-3", experiment="exp-2", arm="new"), testing.a_row("r-4", experiment="exp-2", arm="old"),
+        testing.a_row("r-5"),
+        testing.a_score("s-1", "r-1", value=0.2), testing.a_score("s-2", "r-1", value=0.6, judge="ana", by="person"),
+        testing.a_score("s-2b", "r-2", value=0.9), testing.a_score("s-3", "r-3", value=0.4)]).ok
+    got, real = [], app.describer
+
+    class Spy:
+        def describe(self, experiment, engine, state):
+            got.append((experiment, engine, state))
+            return real.describe(experiment, engine, state)
+
+    app._made["describer"] = Spy()
+    pipeline.describe_answer(app, None)
+    (experiment, engine, seen), = got
+    assert experiment is None and engine is None and sorted(seen.states) == ["exp-1", "exp-2"]
+    looks = {ident: pipeline.look(app, ident) for ident in seen.states}
+    for ident, look in looks.items():  # a run reads the same in the report on everything and in its experiment's
+        assert seen.states[ident].rows == look.state.rows and seen.states[ident].warnings == look.state.warnings
+    assert [row.run for row in seen.states["exp-1"].rows] == ["r-1", "r-2"]
+    assert [row.run for row in seen.states["exp-2"].rows] == ["r-3"]  # a run with no score has no row
+    told = [w for look in looks.values() for w in look.state.warnings]
+    assert seen.warnings == warnings.unique([*app.store.report(), *told]) and told
+    assert len(seen.others) == 1 and seen.spent == st.overview(app.store).spent
+
+    table = prices.load(app.prices)
+    state, design, scores = pipeline.scored(app, app.store.experiment("exp-1"), table)
+    whole = looks["exp-1"]  # a look is this, and a belief that took the rows
+    assert (state.rows, scores.quality, design.keys) == (whole.state.rows, whole.scores.quality, whole.design.keys)
+    assert state.warnings == whole.state.warnings
+    assert st.overview(app.store).states["exp-1"].rows is None  # an overview that nothing scored says so
+
