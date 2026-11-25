@@ -1,0 +1,315 @@
+"""The log as files in folders (`spec/log.md`).
+
+Each writer has one file of lines, `<writer>.jsonl`, and attached files are in `docs`. The first folder is written to, the
+others are only read. What a line means, which of two lines holds and what an append writes is all in `contracts.lines`.
+Here are the files, the lock and the safe writing.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import fcntl
+import os
+import re
+import secrets
+import shutil
+import stat
+import tempfile
+import tomllib
+import weakref
+from collections import Counter
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
+
+from ..contracts import lines, warnings
+from ..contracts.canon import sha256
+from ..contracts.lines import AppendReport, Attached, Line, Snapshot
+from ..contracts.values import is_sha256
+from ..ocp import finite
+
+DOCS, LOCK, SUFFIX = "docs", ".lock", ".jsonl"
+KINDS = (".json", ".bin")  # what an attached file ends in: one that is JSON, and any other
+
+warnings.register("log_unreadable", "{place} is not read: {why}",
+                  "Check the folders of the log in config.toml or --log, and who may read them.")
+
+
+class FolderLog:
+    """Implements `Log`. With no folder it is a log of its own in a new folder, which goes away with it."""
+
+    def __init__(self, folders: Sequence[str | Path] = (), *, writer: str | None = None) -> None:
+        if not folders:
+            own = tempfile.mkdtemp(prefix="loopmath-log-")
+            weakref.finalize(self, shutil.rmtree, own, ignore_errors=True)
+            folders = [own]
+        given: dict[str, Path] = {}  # a folder named twice is one folder
+        for folder in folders:
+            path = Path(os.path.abspath(Path(folder).expanduser()))
+            given.setdefault(os.path.realpath(path), path)
+        self.folders = list(given.values())
+        self.folder = self.folders[0]
+        self.writer = file_name(writer or configured(self.folder) or os.uname().nodename)
+        self.cuts: dict[str, bytes] = {}  # what the last `repair` cut off, by file
+        self._kept: tuple[Any, str] | None = None  # the last stamp, and what the files looked like
+
+    # Reading.
+
+    def snapshot(self) -> Snapshot:
+        """Everything read at one moment."""
+        with self._reading():
+            return self._read(self.attached)
+
+    def read(self, kinds: Iterable[str] | None = None) -> list[Line]:
+        """The lines that can be used."""
+        return self.snapshot().of(kinds)
+
+    def diagnostics(self) -> list[dict[str, Any]]:
+        """What reading found."""
+        return self.snapshot().problems
+
+    def stamp(self) -> str:
+        """The digest of the snapshot. It is worked out again when the size or the change time of a file changed."""
+        looks = self._looks()
+        if self._kept is None or self._kept[0] != looks:
+            found = self.snapshot().stamp
+            if self._looks() != looks:  # something was written meanwhile: what was read may be of either side
+                return found
+            self._kept = (looks, found)
+        return self._kept[1]
+
+    def attached(self, sha: str) -> bytes | None:
+        """The bytes of an attached file. One whose content is not what its name says is not there."""
+        if not is_sha256(sha):
+            return None
+        for folder in self.folders:
+            data = _held(folder, sha)
+            if data is not None:
+                return data
+        return None
+
+    def _read(self, attached: Attached) -> Snapshot:
+        listed, problems = self._listed()
+        read: list[tuple[Path, bytes]] = []
+        for path, _ in listed:
+            try:
+                read.append((path, path.read_bytes()))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                problems.append(_unreadable(path, exc))
+        names = Counter(path.name for path, _ in read)  # two folders may each hold a file of one name
+        found = lines.read([(_shown(p.name if names[p.name] == 1 else os.path.realpath(p)), data) for p, data in read],
+                           attached)
+        found.problems = warnings.unique(found.problems + problems)
+        return found
+
+    def _listed(self) -> tuple[list[tuple[Path, os.stat_result]], list[dict[str, Any]]]:
+        """The files of lines in every folder, and the folders that cannot be read."""
+        out, problems = [], []
+        for folder in self.folders:
+            try:
+                names = sorted(n for n in os.listdir(folder) if n.endswith(SUFFIX) and not n.startswith("."))
+            except OSError as exc:
+                if folder != self.folder or not isinstance(exc, FileNotFoundError):
+                    problems.append(_unreadable(folder, exc))
+                continue
+            out += [(path, held) for path, held in map(_stat, (folder / n for n in names)) if held is not None]
+        return out, problems
+
+    def _looks(self) -> Any:
+        """What every file of the log looks like from outside. Two logs that look the same hold the same."""
+        listed, problems = self._listed()
+        for folder in self.folders:
+            with contextlib.suppress(OSError):
+                listed += [_stat(folder / DOCS / n) for n in sorted(os.listdir(folder / DOCS)) if n.endswith(KINDS)]
+        return ([(str(p), s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for p, s in listed if s is not None],
+                problems)
+
+    # Writing.
+
+    def append(self, new: Sequence[Line], expect: str | None = None) -> AppendReport:
+        """Append lines, all under one lock."""
+        with self._writing():
+            seen: dict[str, bytes | None] = {}
+
+            def once(sha: str) -> bytes | None:
+                if sha not in seen:
+                    seen[sha] = self.attached(sha)
+                return seen[sha]
+
+            before = self._read(once)
+            if expect is not None and expect != before.stamp:
+                return AppendReport(moved=True, stamp=before.stamp)
+            write, items = lines.plan_append(before, new, once)
+            if not write:
+                return AppendReport(items, False, before.stamp)
+            self._add(b"".join(map(lines.to_bytes, write)))
+            return AppendReport(items, False, self._read(self.attached).stamp)
+
+    def attach(self, data: bytes) -> str:
+        """Keep a file."""
+        sha = sha256(data)
+        with self._writing():
+            if _held(self.folder, sha) is None:
+                docs = self.folder / DOCS
+                docs.mkdir(exist_ok=True)
+                _put(docs / f"{sha}{KINDS[0] if _is_json(data) else KINDS[1]}", data)
+        return sha
+
+    def repair(self) -> list[str]:
+        """Cut a torn last line of each file in the folder that is written to. The names of the files that were cut."""
+        self.cuts = {}
+        if self.folder.is_dir():
+            with self._writing():
+                for path in [p for p, _ in self._listed()[0] if p.parent == self.folder]:
+                    rest = _cut(path)
+                    if rest:
+                        self.cuts[path.name] = rest
+        return sorted(self.cuts)
+
+    def _add(self, data: bytes) -> None:
+        """Write lines at the end of this writer's file, with one write that is cut back when it stops short."""
+        path = self.folder / f"{self.writer}{SUFFIX}"
+        made = not path.exists()
+        with _locked(path, os.O_RDWR | os.O_APPEND | os.O_CREAT) as fd:  # `harness_runs.rows.append` takes it too
+            start, done = os.fstat(fd).st_size, 0
+            if start and os.pread(fd, 1, start - 1) != b"\n":
+                data = b"\n" + data  # what was torn is a line of its own from here on, and is refused by itself
+            try:
+                done = os.write(fd, data)
+                if done != len(data):
+                    raise OSError(errno.EIO, f"wrote {done} of {len(data)} bytes, then cut them back", str(path))
+                os.fsync(fd)
+            except OSError:
+                with contextlib.suppress(OSError):  # if the cut fails, the next append keeps off the torn line
+                    if done and os.fstat(fd).st_size == start + done:  # nobody wrote after it
+                        os.ftruncate(fd, start)
+                raise
+        if made:
+            _sync(self.folder)
+
+    # The lock. It is a file beside the lines, and each use opens it anew, so threads wait for each other too.
+
+    @contextlib.contextmanager
+    def _writing(self) -> Iterator[None]:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with _locked(self.folder / LOCK, os.O_RDWR | os.O_CREAT):
+            yield
+
+    @contextlib.contextmanager
+    def _reading(self) -> Iterator[None]:
+        """Wait for an append that is on its way, so that it is read whole. Reading makes no file."""
+        with contextlib.ExitStack() as held:
+            with contextlib.suppress(OSError):
+                held.enter_context(_locked(self.folder / LOCK, os.O_RDONLY, fcntl.LOCK_SH))
+            yield
+
+
+def configured(folder: Path) -> str | None:
+    """The name of this machine's file that `config.toml` beside a log folder gives, as `writer` under `[log]`."""
+    try:
+        held = tomllib.loads((folder.parent / "config.toml").read_text("utf-8")).get("log")
+    except (OSError, ValueError):
+        return None
+    name = held.get("writer") if isinstance(held, dict) else None
+    return name if isinstance(name, str) else None
+
+
+def file_name(name: str) -> str:
+    """A writer's name as the name of a file."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:100] or "writer"
+
+
+def _unreadable(path: Path, exc: OSError) -> dict[str, Any]:
+    return warnings.make("log_unreadable", place=_shown(str(path)), why=exc.strerror or str(exc))
+
+
+def _shown(name: str) -> str:
+    """A file's name as text, also when it is no UTF-8."""
+    return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _stat(path: Path) -> tuple[Path, os.stat_result | None]:
+    """A file and what it looks like, or None when it is no plain file."""
+    try:
+        held = path.stat()
+    except OSError:
+        return path, None
+    return path, held if stat.S_ISREG(held.st_mode) else None
+
+
+def _is_json(data: bytes) -> bool:
+    try:
+        finite.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _held(folder: Path, sha: str) -> bytes | None:
+    """The bytes of an attached file of one folder."""
+    for kind in KINDS:
+        with contextlib.suppress(OSError):
+            data = (folder / DOCS / f"{sha}{kind}").read_bytes()
+            if sha256(data) == sha:
+                return data
+    return None
+
+
+def _put(path: Path, data: bytes) -> None:
+    """Write a whole file beside its place, then give it its name."""
+    made = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
+    try:
+        with open(made, "xb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(made, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(made)
+        raise
+    _sync(path.parent)
+
+
+def _cut(path: Path) -> bytes:
+    """Cut a file's torn last line off. Gives what was cut, nothing when the line is being written just now."""
+    try:
+        if not lines.split(path.read_bytes())[1]:
+            return b""
+    except OSError:
+        return b""
+    with _locked(path, os.O_RDWR) as fd:  # `harness_runs.rows.append` takes it too
+        with open(fd, "rb", closefd=False) as file:
+            data = file.read()
+        rest = lines.split(data)[1]
+        if not rest or os.fstat(fd).st_size != len(data):
+            return b""
+        os.ftruncate(fd, len(data) - len(rest))
+        os.fsync(fd)
+        return rest
+
+
+def _sync(folder: Path) -> None:
+    """Make the names in a folder last."""
+    with contextlib.suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def _locked(path: Path, flags: int, how: int = fcntl.LOCK_EX) -> Iterator[int]:
+    """Open a file and hold its lock, waiting for it. A process that dies lets go of it."""
+    fd = os.open(path, flags, 0o666)
+    try:
+        fcntl.flock(fd, how)
+        try:
+            yield fd
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
