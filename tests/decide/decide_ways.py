@@ -6,7 +6,7 @@ from typing import Any
 from loopmath.app import INTERFACES, build
 from loopmath.contracts import answers, builders, pipeline, testing
 from loopmath.contracts.canon import canonical
-from loopmath.decide import ThinPolicy
+from loopmath.decide import Policy, ThinPolicy
 
 
 def fake_app(policy=ThinPolicy, home=None, **use):
@@ -15,8 +15,16 @@ def fake_app(policy=ThinPolicy, home=None, **use):
     return build({**dict.fromkeys(INTERFACES, "fake"), "policy": policy, **use}, home=home)
 
 
+def as_thin(seen):
+    """Whether `Policy` must answer as the thin policy does: there are two candidates, no dollars for a point of quality,
+    no last runs on held back tasks and no take."""
+    return (len(seen.experiment.names) <= 2 and seen.experiment.usd_per_point is None and not seen.state.takes.ever and
+            not (seen.experiment.held_back and seen.experiment.held_back_use == "last"))
+
+
 class Loop:
-    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice."""
+    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice. Where `Policy`
+    must give the same one, it is asked too."""
 
     def __init__(self, truth=None, plan=None, seed=0, **use):
         self.truth, self.plan, self.seed = truth or testing.a_truth(), plan or builders.Plan(), seed
@@ -31,6 +39,8 @@ class Loop:
         seen = self.look()
         answer = ThinPolicy().next(seen.experiment, seen.engine, seen.state)
         assert canonical(answer) == canonical(ThinPolicy().next(seen.experiment, seen.engine, seen.state))
+        if as_thin(seen):
+            assert canonical(answer) == canonical(Policy().next(seen.experiment, seen.engine, seen.state))
         assert not answers.next_problems(answer), answers.next_problems(answer)
         names = [run["arm"] for run in answer["runs"]]
         left = answer["budget"]

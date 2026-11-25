@@ -12,7 +12,7 @@ import itertools
 import math
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from ..contracts import answers, goals, warnings
 from ..contracts import state as st
@@ -68,8 +68,9 @@ class _Place:
     first: Block  # the missing runs of the first block that fits, or when none does, of the first that is not complete
 
 
-def _place(experiment: Experiment, engine: Any, state: st.LoopState) -> _Place:
-    """A key that failed as often as it is tried counts as there: no run of it comes any more. The batches that were
+def _place(experiment: Experiment, engine: Any, state: st.LoopState,
+           fits: Callable[[list[str]], bool] | None = None) -> _Place:
+    """`fits` says whether runs of some candidates fit; `goals.fits` does when none is given. A key that failed as often as it is tried counts as there: no run of it comes any more. The batches that were
     begun are looked at in their order, with the first new one in its place. When the budget closed a batch before it,
     the new one is not begun. One beyond it that was begun already is still completed where that fits."""
     tasks = sorted(experiment.tasks, key=lambda task: (digest([experiment.seed, task]), task))
@@ -84,7 +85,7 @@ def _place(experiment: Experiment, engine: Any, state: st.LoopState) -> _Place:
         words = {key: state.status(key) for block in batch for key in block}
         done += sum(all(words[key] in ("filled", "failed") for key in block) for block in batch)
         missing = _missing(state, batch, words)
-        fit = _fitting(experiment, engine, state, missing)
+        fit = _fitting(missing, fits or (lambda names: goals.fits(engine, experiment, state, names)))
         if fit or "taken" in words.values():
             return _Place(nth, done, n in begun, fit, fit[0] if fit else [])
         short = short or (missing[0] if missing else [])
@@ -101,11 +102,11 @@ def _missing(state: st.LoopState, batch: list[Block], words: dict[st.Key, str]) 
             for keys in ([key for key in block if tried.get(key) == tries] for block in batch) if keys]
 
 
-def _fitting(experiment: Experiment, engine: Any, state: st.LoopState, missing: list[Block]) -> list[Block]:
+def _fitting(missing: list[Block], fits: Callable[[list[str]], bool]) -> list[Block]:
     """The blocks whose missing runs fit together in what is left of the budget. One that does not is passed over."""
     out: list[Block] = []
     for block in missing:
-        if goals.fits(engine, experiment, state, [key[0] for keys in (*out, block) for key in keys]):
+        if fits([key[0] for keys in (*out, block) for key in keys]):
             out.append(block)
     return out
 

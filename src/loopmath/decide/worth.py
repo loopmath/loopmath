@@ -1,0 +1,173 @@
+"""What a block of runs is worth, by goal (`9-decide-n.md`, section 3).
+
+The engine says how the joint normal of the candidates' mean quality moves when the runs of a block are in. Every
+candidate is picked again under each move, and the gain is how much better that pick is, by the moved belief, than the
+pick of now. Every block of an answer is valued with the same normals.
+
+- `best_under_cost`: the rise of the mean quality of the best candidate under the cap, in points. Whether one is under
+  the cap is judged by the optimistic end of its cost, as today, and one with no cost evidence is always eligible. One run
+  moves the belief in one direction, and there `block_gains` is exact. The runs of several keys move it in several.
+- `cheapest_within_margin`: the rise of what the pick saves. A pick that breaks the margin saves nothing, so a candidate
+  is worth its saving times the chance that it is inside. With no base the margin is below the best of the others.
+- `cost_per_accepted`: the fall of the pick's cost for each accepted result.
+
+The cost of a candidate is its own where there is evidence, and else the price that is planned. It is not moved.
+"""
+
+from __future__ import annotations
+
+from functools import cached_property, lru_cache
+from statistics import NormalDist
+from typing import Any, Sequence
+
+import numpy as np
+
+from ..frontier.blocks import POLICY_DEFAULTS
+from ..frontier.value import block_gains
+from .strategy import Seen
+
+RANK, LAST = 12, 16  # the draws to compare blocks with, and to state what one is worth, as powers of two
+NESTED = 7  # the draws of the belief now, and of the qualities under each, where both are drawn
+FEW = 0.05  # the smallest share of accepted results that a cost for each of them is worked out with
+
+Pairs = Sequence[tuple[str, str]]
+
+
+@lru_cache(maxsize=8)
+def normals(k: int, power: int, seed: int = 0) -> np.ndarray:
+    """Draws of a standard normal that fill the space evenly."""
+    from scipy.stats import norm, qmc
+
+    return norm.ppf(np.clip(qmc.Sobol(k, seed=seed).random_base2(power), 1e-12, 1 - 1e-12))
+
+
+def root(cov: Any) -> np.ndarray:
+    """A matrix whose product with its own transpose is a covariance."""
+    cov = np.asarray(cov, float)
+    values, vectors = np.linalg.eigh((cov + cov.T) / 2)
+    return vectors * np.sqrt(np.clip(values, 0, None))
+
+
+class Worth:
+    """Values the blocks of one answer. Two names with one key count once."""
+
+    def __init__(self, seen: Seen) -> None:
+        self.seen, self.goal = seen, seen.experiment.goal
+        self.keys = list(dict.fromkeys(seen.key_of(n) for n in seen.names))
+        mean, before = seen.engine.normal(self.keys)
+        self.mean, self.before = np.asarray(mean, float), np.asarray(before, float)
+        self.planned = seen.pairs(seen.pending)
+        self.now = self._look(()) if self.planned else self.before
+        self.base = self.keys.index(seen.key_of(seen.base)) if seen.base is not None else None
+        self._after: dict[tuple[tuple[str, str], ...], np.ndarray] = {}
+
+    def _look(self, pairs: Pairs) -> np.ndarray:
+        return np.asarray(self.seen.engine.lookahead_block([*self.planned, *pairs], self.keys), float)
+
+    def after(self, pairs: Pairs) -> np.ndarray:
+        """The covariance after a block, and after the runs that are planned on."""
+        at = tuple(pairs)
+        if at not in self._after:
+            self._after[at] = self._look(at)
+        return self._after[at]
+
+    # What the candidates are planned to cost.
+
+    @cached_property
+    def cost(self) -> np.ndarray:
+        """The cost of a run of each key: its own, else the price that is planned, else NaN."""
+        own = np.asarray(self.seen.engine.c(self.keys), float)
+        planned = np.array([np.nan if p is None else p for p in self.seen.engine.plan_price(self.keys)], float)
+        return np.where(np.isnan(own), planned, own)
+
+    @cached_property
+    def lowest(self) -> np.ndarray:
+        """The optimistic end of the cost of a run of each key, NaN with no cost evidence."""
+        low = np.asarray(self.seen.engine.c_interval(self.keys, 1 - 2 * POLICY_DEFAULTS["q0"])[0], float)
+        return np.where(np.isnan(low), np.asarray(self.seen.engine.c(self.keys), float), low)
+
+    @cached_property
+    def eligible(self) -> np.ndarray:
+        """Whether a key may be under the cap."""
+        if self.goal.kind != "best_under_cost" or self.goal.cost_cap_usd is None:
+            return np.ones(len(self.keys), bool)
+        low = self.lowest
+        return np.isnan(low) | (low <= self.goal.cost_cap_usd)
+
+    # The gain of a block.
+
+    def gain(self, pairs: Pairs, power: int = RANK) -> float:
+        """What a block is expected to bring: points of quality, or dollars for a goal that is about cost."""
+        after = self.after(pairs)
+        if self.goal.kind == "best_under_cost" and len(pairs) == 1 and not self.planned:
+            return self._one(after)
+        size = len(self.keys)
+        start = self.mean[None, :]
+        if self.goal.kind == "cheapest_within_margin" and self.base is None:
+            power = min(power, NESTED)
+        z = normals(2 * size if self.planned else size, power)
+        if self.planned:
+            start = start + z[:, size:] @ root(self.before - self.now).T
+        new = start + z[:, :size] @ root(self.now - after).T
+        return float(self._better(start, new, after).mean())
+
+    def _one(self, after: np.ndarray) -> float:
+        """One run moves every mean along one line."""
+        moved = np.asarray(self.before - after)
+        s = int(np.argmax(np.diag(moved)))
+        size = float(np.sqrt(max(moved[s, s], 0.0)))
+        if not size or not self.eligible.any():
+            return 0.0
+        one = np.ones(1)  # one budget, and a key is under it when it is eligible
+        return float(block_gains(self.mean, np.diag(self.before), moved[:, s][None] / size, np.diag(after)[None],
+                                 np.where(self.eligible, 1.0, 2.0), one, one)[0])
+
+    def _better(self, start: np.ndarray, new: np.ndarray, after: np.ndarray) -> np.ndarray:
+        """In each draw, how much better the pick under the new means is than the pick under the old ones."""
+        if self.goal.kind == "best_under_cost":
+            if not self.eligible.any():
+                return np.zeros(len(new))
+            old, value = np.where(self.eligible, start, -np.inf), np.where(self.eligible, new, -np.inf)
+        elif self.goal.kind == "cost_per_accepted":
+            cost = self._known_cost()
+            old, value = -cost / np.maximum(start, FEW), -cost / np.maximum(new, FEW)
+        else:
+            old, value = self._saved(start, self.now), self._saved(new, after)
+        pick = np.broadcast_to(old.argmax(axis=1), len(value))
+        return value.max(axis=1) - value[np.arange(len(value)), pick]
+
+    def _known_cost(self) -> np.ndarray:
+        """The costs. With no price at all every run counts the same."""
+        cost = self.cost
+        return np.where(np.isnan(cost), 1.0, cost)
+
+    def _saved(self, mean: np.ndarray, cov: np.ndarray) -> np.ndarray:
+        """What each key saves as a pick, for each row of means."""
+        from scipy.special import ndtr
+
+        cost, margin = self._known_cost(), self.goal.margin
+        if self.base is not None:
+            b = self.base
+            sd = np.sqrt(np.maximum(np.diag(cov) + cov[b, b] - 2 * cov[:, b], 1e-24))
+            inside = ndtr((mean - mean[:, [b]] + margin) / sd)
+            return (cost[b] - cost) * np.where(np.arange(len(cost)) == b, 1.0, inside)
+        worlds = normals(len(cost), NESTED, seed=1) @ root(cov).T
+        drawn = mean[:, None, :] + worlds[None, :, :]
+        inside = (drawn >= drawn.max(axis=2, keepdims=True) - margin).mean(axis=1)
+        return (cost.max() - cost) * inside
+
+    def hopeful(self) -> list[str]:
+        """The keys other than the base, the most hopeful first: those that may be in by the optimistic end of their
+        quality and cost, the best first. A key with no cost evidence has the most hopeful cost there is."""
+        quantile = NormalDist().inv_cdf(1 - POLICY_DEFAULTS["q0"])  # as far out as the optimistic end of a cost
+        high = self.mean + quantile * np.sqrt(np.maximum(np.diag(self.now), 0.0))
+        low = np.nan_to_num(self.lowest, nan=0.0)
+        if self.goal.kind == "best_under_cost":
+            rank = [(not e, -h) for e, h in zip(self.eligible, high)]
+        elif self.goal.kind == "cost_per_accepted":
+            rank = [(False, c / max(h, FEW)) for c, h in zip(low, high)]
+        else:
+            target = (self.mean[self.base] if self.base is not None else self.mean.max()) - self.goal.margin
+            rank = [(h < target, c) for c, h in zip(low, high)]
+        order = sorted(range(len(self.keys)), key=lambda i: (*rank[i], i))
+        return [self.keys[i] for i in order if i != self.base]

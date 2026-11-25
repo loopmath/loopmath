@@ -1,6 +1,7 @@
 """Runs to the history bank and the candidate's results, as `tasks pick` reads them.
 
-A run is an OCP run document from the store or a `loopmath.harness-runs/0.1` row. Its outcome comes from
+A run is an OCP run document from the store or a `loopmath.harness-runs/0.1` row, or, through `read_log`, a document of
+the store of the log. Its outcome comes from
 `compare.observe` under the rule, as `check-change from-runs` reads it: accepted or not, or a score from 0 to 1
 (counted as that share of one accepted run). A task is `run.task.id` (`task_id` in a row). A history arm is the
 run's arm label, else its configuration id and harness digest.
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 import numpy as np
 
@@ -66,6 +67,16 @@ def read_runs(docs: list, rule: Any, config: Any = None) -> list[Run]:
                        digest=o.harness, config=cfg if isinstance(cfg, str) else None,
                        labels={str(k): str(v) for k, v in labels.items()} if isinstance(labels, dict) else {},
                        spec=spec))
+    return out
+
+
+def read_log(documents: Iterable[Mapping[str, Any]], values: Mapping[str, float]) -> list[Run]:
+    """The runs of an experiment from the documents of the store of the log (`Store.runs`), with the arm and the task of
+    their line. `values`: the quality of each run that has one, on 0 to 1. Any other is unscored."""
+    out = []
+    for doc in documents:
+        log = doc["run"]["ext"]["dev.loopmath.log"]
+        out.append(Run(task=log["task"], value=values.get(log["run"]), name=log["run"], arm=log["arm"]))
     return out
 
 
