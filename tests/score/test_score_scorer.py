@@ -127,8 +127,8 @@ def test_below_the_range_is_cut_too():
     assert result.quality["r6"][0] == 0.0 and result.cut == ("r6",)
 
 
-@pytest.mark.parametrize("off, cut", [(2.2e-16, False), (1e-3, True)])
-def test_a_rounding_error_is_not_listed_as_cut(monkeypatch, off, cut):
+@pytest.mark.parametrize("off", [0.0, 2.2204460492503131e-16, 1e-12, 1e-9, 1e-3])
+def test_every_run_that_is_cut_is_listed_however_little_is_cut(monkeypatch, off):
     real = judges.fit_readings
 
     def moved(*given):
@@ -139,7 +139,18 @@ def test_a_rounding_error_is_not_listed_as_cut(monkeypatch, off, cut):
     monkeypatch.setattr(judges, "fit_readings", moved)
     result = score([run("r0"), run("r1")], [reading("r0", "j1", 1.0), reading("r1", "j1", 0.0)])
     assert (result.quality["r0"][0], result.quality["r1"][0]) == (1.0, 0.0)
-    assert result.cut == (("r0", "r1") if cut else ()) and codes(result) == (["quality_cut"] if cut else [])
+    assert result.cut == (("r0", "r1") if off else ()) and codes(result) == (["quality_cut"] if off else [])
+
+
+def test_a_quality_a_hair_below_the_range_is_listed_as_cut():
+    runs = [run(f"r{i}") for i in range(7)]
+    readings = [reading(f"r{i}", judge, value) for i in range(6) for judge, value in (("j1", 1e-9), ("j2", 0.0))]
+    readings.append(reading("r6", "j1", 0.0))
+    fitted, sd = carried(runs, readings)["r6"]
+    assert -1e-9 < fitted < 0
+    result = score(runs, readings)
+    assert result.quality["r6"] == (0.0, sd) and "r6" in result.cut and codes(result) == ["quality_cut"]
+    assert result.warnings[0]["count"] == len(result.cut)
 
 
 # The fallback.
@@ -189,7 +200,7 @@ def test_one_run_alone_is_fitted_and_not_refused():
         fitted, sd = carried([run("r0")], [reading("r0", "j1", value)])["r0"]
         assert result.quality["r0"] == (min(1.0, max(0.0, fitted)), sd)
         assert fitted == pytest.approx(value) and sd > 0.05
-        assert result.warnings == () and result.cut == ()
+        assert "judge_fit_refused" not in codes(result) and result.cut == (() if 0 <= fitted <= 1 else ("r0",))
         assert result.judges["j1"]["readings"] == 1 and result.judges["j1"]["bias"] == 0.0
 
 

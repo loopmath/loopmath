@@ -12,8 +12,6 @@ from typing import Any, Mapping, Sequence
 from ..contracts import warnings
 from ..contracts.interfaces import ScoreInput, ScoreResult
 
-ROUNDING = 1e-9  # a quality no further than this outside 0 to 1 is a rounding error of the fit and is not listed as cut
-
 warnings.register(
     "judge_fit_refused", "{count} judges gave readings and the judge fit takes at most {most}, so the quality of a run "
     "is the mean of its readings, with no correction for the judges", "Score with fewer judges.")
@@ -33,11 +31,12 @@ class JudgeScorer:
             said.append(warnings.make("judge_fit_refused", count=len(fit["judges"]), most=judges.MAX_SCORED_JUDGES))
         else:
             found = {run: (row["unpooled"], row["unpooled_sd"]) for run, row in fit["runs"].items()}
-        cut = tuple(run for run, (value, _) in sorted(found.items()) if not -ROUNDING <= value <= 1.0 + ROUNDING)
+        kept = {run: min(1.0, max(0.0, value)) for run, (value, _) in found.items()}
+        cut = tuple(run for run, (value, _) in sorted(found.items()) if kept[run] != value)
         if cut:
             said.append(warnings.make("quality_cut", count=len(cut)))
         return ScoreResult(
-            quality={run: (min(1.0, max(0.0, value)), sd) for run, (value, sd) in sorted(found.items())},
+            quality={run: (kept[run], sd) for run, (_, sd) in sorted(found.items())},
             cut=cut, skipped=tuple(given.skipped), warnings=tuple(said),
             judges={row["id"]: {"bias": row["bias"], "noise": row["noise"], "readings": row["n"]}
                     for row in fit["judges"]})
