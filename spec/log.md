@@ -54,6 +54,8 @@ For a row that names an `experiment`:
 | With `status: failed` | not for quality; its dollars are spent | `failed` |
 | Of an experiment that is not in the log | not yet | it waits |
 
+The words of several rows can hold at once: a failed run of a candidate that is not listed is `failed`, `undeclared` and `not asked`.
+
 The run that fills a key is, among its runs that are neither replaced nor failed: one that was handed out by the take that holds the key; then one that was asked for; then the earliest, then the smaller id.
 
 ### A row's `outcome`

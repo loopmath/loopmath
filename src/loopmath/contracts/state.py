@@ -123,15 +123,14 @@ def classify(runs: Iterable[Run], experiment: Experiment, takes: Takes) -> dict[
     out: dict[str, Counted] = {}
     filling: dict[Key, list[Run]] = {}
     for run in ordered:
-        asked = is_asked(run, takes)
-        extra = () if asked else (NOT_ASKED,)
+        listed = run.arm in names
+        more = (UNDECLARED, NOT_ASKED) if not listed else () if is_asked(run, takes) else (NOT_ASKED,)
         if run.task not in known:
-            out[run.id] = Counted(False, (UNKNOWN_TASK, *extra))
+            out[run.id] = Counted(False, (UNKNOWN_TASK, *more))
         elif run.id in replaced or run.status == "failed":
-            word = REPLACED if run.id in replaced else FAILED
-            out[run.id] = Counted(False, (word, *(extra if run.arm in names else (UNDECLARED, NOT_ASKED))))
-        elif run.arm not in names:
-            out[run.id] = Counted(True, (UNDECLARED, NOT_ASKED))
+            out[run.id] = Counted(False, (REPLACED if run.id in replaced else FAILED, *more))
+        elif not listed:
+            out[run.id] = Counted(True, more)
         else:
             filling.setdefault(run.key, []).append(run)
     for key, several in filling.items():
