@@ -1,5 +1,5 @@
-"""How often a planted gain is adopted, on the fake engine, under the goal of quality alone. Numbers to watch: no rate is
-promised before the table of lines is there."""
+"""How often a planted gain is adopted, on the fake engine, under the goal of quality alone. Numbers to watch, and no
+promise: that comes with the table of lines."""
 
 import collections
 
