@@ -31,8 +31,9 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Append the score lines of a file, and no other kind of line, or the one reading that the options give."""
-    from ...contracts.lines import kind_of
+    """Append the score lines of a file, or the one reading that the options give."""
+    from types import SimpleNamespace
+
     from ...output import EXIT_USER
     from ..common import Stop, append, read_lines
 
@@ -40,12 +41,27 @@ def run(args: Any, app: Any) -> int:
         if args.file is not None:
             raise Stop("give a file or the options of one reading, not both", EXIT_USER)
         return append(args, app, [_reading(args)])
-    lines = read_lines("-" if args.file is None else args.file)
-    other = [x for x in lines if kind_of(x) not in ("score", None)]
-    if other:
-        raise Stop(f"{len(other)} lines are not score lines, and nothing was written", EXIT_USER,
-                   "write them with: record add")
-    return append(args, app, lines)
+    return append(args, SimpleNamespace(log=_ScoresOnly(app.log)), read_lines("-" if args.file is None else args.file))
+
+
+class _ScoresOnly:
+    """A log that refuses each line of another kind by itself, so that one report holds every line in its order."""
+
+    def __init__(self, log: Any) -> None:
+        self.log = log
+
+    def append(self, lines: list[Any]) -> Any:
+        """Append the score lines. What is no line at all is for the log to refuse."""
+        from dataclasses import replace
+
+        from ...contracts.lines import AppendItem, kind_of, line_id
+
+        other = [kind_of(line) not in ("score", None) for line in lines]
+        report = self.log.append([line for line, no_score in zip(lines, other) if not no_score])
+        taken = iter(report.items)
+        return replace(report, items=[
+            AppendItem(kind_of(line), line_id(line), "refused", "it is not a score line; write it with: record add")
+            if no_score else next(taken) for line, no_score in zip(lines, other)])
 
 
 def _reading(args: Any) -> dict[str, Any]:

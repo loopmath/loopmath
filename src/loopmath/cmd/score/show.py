@@ -6,6 +6,7 @@ from typing import Any, Mapping
 
 SCHEMA = "loopmath.scores/1"
 AS_GIVEN = ("id", "judge", "name", "criterion", "value", "sd", "scale", "range", "better", "at")
+MADE_BY = ("scorer", "designer")  # what a report is made with: the numbers are the first's, and both give warnings
 
 
 def add(group: Any) -> None:
@@ -15,18 +16,30 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Print what the scorer made of the readings. Nothing is written."""
-    from ...contracts import pipeline
+    """Print what the scorer made of the readings. Nothing is written to the log."""
     from ..common import emit, experiment_of
 
-    shown = shown_of(pipeline.look(app, experiment_of(args, app)))
+    shown = report_of(app, experiment_of(args, app))
     return emit(args, shown, as_text(shown))
+
+
+def report_of(app: Any, experiment: str) -> dict[str, Any]:
+    """The report, from the cache when the state and what it is made with are the same (D9)."""
+    from ...contracts import answers, pipeline
+
+    table = pipeline.refresh(app)
+    found = app.store.experiment(experiment)
+    key = answers.key("score show", experiment, {}, {name: app.name_of(name) for name in MADE_BY}, app.store.as_of)
+    held = app.store.cached(key)
+    if held is not None:
+        return held
+    shown = answers.seal(shown_of(pipeline.look_at(app, found, table)))
+    app.store.cache(key, shown)
+    return shown
 
 
 def shown_of(look: Any) -> dict[str, Any]:
     """What is shown. A run on a held back task has no numbers, as in `describe`."""
-    from ...contracts import answers
-
     found, state, scores = look.experiment, look.state, look.scores
     why = {(s["run"], s["id"]): s["why"] for s in scores.skipped}
     judges = []
@@ -34,7 +47,7 @@ def shown_of(look: Any) -> dict[str, Any]:
         held = scores.judges.get(judge.id) or {"bias": None, "noise": None, "readings": 0}
         judges.append({"id": judge.id, "by": judge.by, **{m: held[m] for m in ("bias", "noise", "readings")}})
     return {"schema": SCHEMA, "experiment": found.id, "score": found.goal.score,
-            "as_of": answers.plain_as_of(state.as_of), "runs": [_run(look, ident, why) for ident in sorted(state.runs)],
+            "as_of": dict(state.as_of), "runs": [_run(look, ident, why) for ident in sorted(state.runs)],
             "judges": judges, "skipped": [dict(s) for s in scores.skipped],
             "warnings": [dict(w) for w in state.warnings]}
 

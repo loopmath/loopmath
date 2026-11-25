@@ -143,11 +143,24 @@ def test_the_log_refuses_a_bad_reading(shell, argv):
     assert report["refused"] == 1 and lines(shell) == []
 
 
-def test_a_line_that_is_no_score_is_not_written(shell, tmp_path):
-    path = tmp_path / "rows.jsonl"
-    path.write_text(json.dumps(testing.a_row()) + "\n")
-    shell("score", "add", path, code=1)
-    assert "record add" in shell.err
+def test_a_line_that_is_no_score_is_refused_by_itself(shell, tmp_path):
+    drawn = rows(shell)
+    before = len(list(shell.app.log.read()))
+    scores = [testing.a_score("s-one", drawn[0].row["id"]), testing.a_score("s-two", drawn[1].row["id"])]
+    given = [testing.a_row("r-good"), scores[0], {"schema": "loopmath.harness-runs/0.1", "id": "r-bad"},
+             "not json", scores[1], testing.a_score("s-bad", drawn[2].row["id"], value="high")]
+    path = tmp_path / "scores.jsonl"
+    path.write_text("".join((x if isinstance(x, str) else json.dumps(x)) + "\n" for x in given))
+    report = shell.json("score", "add", path, code=1)
+    assert (report["written"], report["refused"]) == (2, 4) and report["schema"] == "loopmath.append/1"
+    assert [(x["id"], x["status"]) for x in report["lines"]] == [
+        ("r-good", "refused"), ("s-one", "written"), ("r-bad", "refused"), (None, "refused"), ("s-two", "written"),
+        ("s-bad", "refused")]
+    assert all("record add" in report["lines"][k]["reason"] for k in (0, 2))
+    assert "record add" not in report["lines"][5]["reason"]
+    assert [x["id"] for x in lines(shell)] == ["s-one", "s-two"] and len(list(shell.app.log.read())) == before + 2
+    text = shell("score", "add", path, code=1)
+    assert "written 0, unchanged 2, refused 4" in text and "refused  run r-bad: " in text
 
 
 # score show
@@ -158,7 +171,9 @@ def test_each_run_has_its_readings_and_its_quality(shell):
     shell.app.log.append([s for d in drawn[:-1] for s in d.scores])
     shown = shell.json("score", "show", "--experiment", "exp-1")
     assert shown["schema"] == "loopmath.scores/1" and shown["experiment"] == "exp-1" and shown["score"] == "quality"
-    assert set(shown["as_of"]) == {"log", "prices", "software"}
+    assert shown["as_of"] == shell.app.store.as_of
+    assert shown["as_of"]["files"] == [{"name": f["name"], "lines": f["lines"]} for f in shell.app.store.as_of["files"]]
+    assert sum(f["lines"] for f in shown["as_of"]["files"]) == len(list(shell.app.log.read()))
     assert [r["id"] for r in shown["runs"]] == sorted(d.row["id"] for d in drawn)
     for d in drawn[:-1]:
         run = of_run(shown, d.row["id"])
@@ -259,6 +274,42 @@ def test_show_writes_nothing_and_needs_a_known_experiment(shell):
     assert len(list(shell.app.log.read())) == before
     shell("score", "show", "--experiment", "exp-2", code=2)
     assert "exp-2" in shell.err
+
+
+class Counted(JudgeScorer):
+    """The scorer, and how often it was asked."""
+
+    asked = 0
+
+    def score(self, given):
+        Counted.asked += 1
+        return super().score(given)
+
+
+def test_the_same_report_is_not_worked_out_twice(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(Counted, "asked", 0)
+    shell = Shell(build(use={"scorer": Counted}, home=tmp_path / "home"), capsys)
+    drawn = rows(shell)
+    shell.app.log.append([s for d in drawn[:-1] for s in d.scores])
+    first = shell.json("score", "show", "--experiment", "exp-1")
+    assert Counted.asked == 1
+    assert shell.json("score", "show") == first and shell("score", "show") and Counted.asked == 1
+    assert shell.app.store.answer(first["id"]) == first
+    shell.app.log.append(drawn[-1].scores)
+    later = shell.json("score", "show")
+    assert Counted.asked == 2 and later["id"] != first["id"] and later["as_of"]["log"] != first["as_of"]["log"]
+
+
+def test_two_experiments_and_two_scorers_do_not_share_a_report(tmp_path, capsys):
+    shell = Shell(build(use={"scorer": JudgeScorer}, home=tmp_path / "home"), capsys)
+    shell.app.log.append([s for d in rows(shell) for s in d.scores])
+    rows(shell, plan=builders.Plan(id="exp-2", blocks=1))
+    one, two = (shell.json("score", "show", "--experiment", e) for e in ("exp-1", "exp-2"))
+    assert (one["experiment"], two["experiment"]) == ("exp-1", "exp-2") and one["as_of"] == two["as_of"]
+    assert len(one["runs"]) == 2 * len(two["runs"])
+    fake = Shell(build(use={"log": lambda folders: shell.app.log}, home=tmp_path / "home"), capsys)
+    other = fake.json("score", "show", "--experiment", "exp-1")
+    assert other["as_of"] == one["as_of"] and other["judges"] != one["judges"]
 
 
 def test_show_works_with_the_fake_scorer(tmp_path, capsys):
