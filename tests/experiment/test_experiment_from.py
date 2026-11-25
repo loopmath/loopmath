@@ -5,9 +5,11 @@ import dataclasses
 
 import pytest
 
-from loopmath.contracts import pipeline, testing
+from loopmath.contracts import lines as log_lines
+from loopmath.contracts import pipeline, prices, testing
 from loopmath.contracts import experiment as experiments
 from loopmath.contracts.builders import START
+from loopmath.experiment import define
 
 FULL = testing.an_input(
     tasks={"ids": ["t1", "t2", "t3"], "held_back": ["t3"], "ref": "set-a"}, held_back_use="last",
@@ -174,7 +176,7 @@ def test_the_old_one_must_be_there(shell):
 def test_an_experiment_that_was_not_made_from_an_input(shell, monkeypatch):
     shell.define(testing.an_input())
     bare = dataclasses.replace(read(shell, "exp-1"), input={})
-    monkeypatch.setattr(shell.app.store, "experiment", lambda ident: bare)
+    monkeypatch.setattr(define, "source", lambda log, ident: (bare, log.stamp()))
     assert "was not made from an input file" in from_old(shell, code=1)["error"]
 
 
@@ -206,3 +208,76 @@ def test_each_build_is_checked_against_the_same_frame(shell):
     frames = [apart(dataclasses.replace(read(shell, f"exp-{n}"), candidates=())) for n in (1, 2, 3)]
     assert frames[0] == frames[1] == frames[2]
     assert [read(shell, f"exp-{n}").names[1] for n in (1, 2, 3)] == ["new", "build-2", "build-3"]
+
+
+def waits_for(shell, given, ident, **more):
+    """A define line of `given` in the log, with its document not here yet."""
+    line, data = experiments.define_line(given, at="2026-01-01T00:00:00+00:00", prices=prices.load(shell.app.prices))
+    shell.app.log.files["laptop.jsonl"] = log_lines.to_bytes({**line, **more})
+    return data, line
+
+
+def test_the_old_one_with_an_earlier_define_that_waits_is_refused(shell):
+    """What it says is not here, and it holds when it comes: a clone made now would be of another input."""
+    shell.define(testing.an_input(tasks={"ids": ["second"]}))
+    data, line = waits_for(shell, testing.an_input(tasks={"ids": ["first"]}), "exp-1")
+    before = shell.in_the_log
+    said = from_old(shell, code=1)
+    assert said["error"].startswith("experiment 'exp-1' has an earlier define line in the log, and what it says is not "
+                                    "here") and line["document"]["sha256"] in said["error"]
+    assert f"docs/{line['document']['sha256']}.json" in said["hint"] and shell.in_the_log == before
+    shell.app.log.attach(data)
+    assert from_old(shell)["written"] and read(shell, "exp-2").tasks == ("first",)
+
+
+def test_a_later_define_that_waits_is_not_in_the_way(shell):
+    """A later line never holds."""
+    shell.define(testing.an_input(tasks={"ids": ["first"]}))
+    waits_for(shell, testing.an_input(tasks={"ids": ["other"]}), "exp-1", at="2031-01-01T00:00:00+00:00")
+    assert from_old(shell)["written"] and read(shell, "exp-2").tasks == ("first",)
+
+
+def test_an_earlier_define_that_comes_while_the_new_one_is_made(shell, monkeypatch):
+    """Nothing is written of a source that changed after it was read."""
+    shell.define(testing.an_input(tasks={"ids": ["second"]}))
+    given = testing.an_input(tasks={"ids": ["first"]})
+    real, synced = shell.app.log.append, []
+
+    def append(new, expect=None):
+        if not synced:
+            synced.append(1)
+            data, _ = waits_for(shell, given, "exp-1")
+            shell.app.log.attach(data)
+        return real(new, expect)
+
+    monkeypatch.setattr(shell.app.log, "append", append)
+    said = from_old(shell)
+    assert said["written"] and read(shell, "exp-2").tasks == ("first",) == read(shell, "exp-1").tasks
+    assert from_old(shell) == {**said, "written": False}
+
+
+def test_a_log_that_keeps_moving_ends_the_clone(shell, monkeypatch):
+    shell.define(testing.an_input())
+    real, count = shell.app.log.append, iter(range(99))
+
+    def append(new, expect=None):
+        shell.app.log.files["laptop.jsonl"] = log_lines.to_bytes(
+            testing.a_row(f"r-{next(count)}", experiment="exp-1", arm="new"))
+        return real(new, expect)
+
+    monkeypatch.setattr(shell.app.log, "append", append)
+    said = from_old(shell, code=4)
+    assert said["error"] == "the log moved 3 times while the line was written, so nothing was written"
+    assert read(shell, "exp-1") and "exp-2" not in {e.id for e in shell.app.store.experiments()}
+
+
+def test_a_candidate_that_the_new_one_has_is_not_told_as_missing(shell):
+    shell.define(testing.an_input())
+    late = shell.file({"name": "late", "parts": {"prompt": "v9"}})
+    shell.json("experiment", "add", "--file", late, "--experiment", "exp-1")
+    assert from_old(shell)["left_out"]["candidates"] == ["late"]
+    shell.json("experiment", "add", "--file", late, "--experiment", "exp-2")
+    assert from_old(shell)["left_out"]["candidates"] == []
+    out = shell("experiment", "define", "--from", "exp-1", "--id", "exp-2")
+    assert out == "exp-2 is defined already, from exp-1; ask what to run with: next --experiment exp-2\n"
+    assert shell.json("experiment", "show", "exp-2")["candidates"][-1]["name"] == "late"
