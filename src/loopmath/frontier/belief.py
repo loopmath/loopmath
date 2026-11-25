@@ -12,10 +12,10 @@ task difficulties) with an inert cost head, so that it stands alone. Read as:
              (s, t) is the linear observation y = E[p] + a_t E[p(1-p)] (d - E d) + e, d = ability - difficulty,
              Var(e) = E[p](1 - E[p]) - (a_t E[p(1-p)])^2 Var(d), so one run has the predictive variance p(1-p).
 
-Scores. A run's outcome is a pass or fail, or a score from 0 to 1. Around its mean p a score has the variance of a pass or
-fail run times a dispersion, 4 (spread + sd^2) p(1-p), where sd is its own and `run_spread` learns the spread of a run from
-the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail run counts as one, and
-everything above then holds to the bit.
+Scores. A run's outcome is a pass or fail, or a score from 0 to 1. Around its mean p a score has the variance p(1-p) of
+a pass or fail run times a dispersion of 4 (spread + sd^2), where sd is its own and `run_spread` learns the spread of a
+run from the residuals. So it counts as `run_weight` = 1 / dispersion pass or fail runs. A pass or fail run counts as
+one, and everything above then holds to the bit. (The lookaheads still take the next run for a pass or fail one.)
 
 Cost model (`frontier-separate`): `FrontierCost` from `commands.frontier_cost`, fed and refitted apart from the
 success model. c() is the posterior expected mean cost per run; c_interval is exact for the lognormal mean.
@@ -142,14 +142,16 @@ class AdaptiveBelief:
 
     def run_spread(self, s, t, y, sd, weight):
         """The spread of a run, from the residuals of the runs taken in (arrays): their settings, tasks, scores, the sds
-        of these, and their weights. Each residual counts for the share of it that the fit has not taken up."""
+        of these, and their weights. Each residual counts for the share of it that the fit has not taken up, and a score
+        with a large sd for little: it says little of the spread, and a wrong sd would say much."""
         post, j = self.post, self.S + t
         p = post._p(post.z)[s, t]
         var = np.maximum(p * (1 - p), 1e-9)
         taken = weight * var * post.a[t] ** 2 * (post.Cz[s, s] + post.Cz[j, j] - 2 * post.Cz[s, j])
         left = 1 - np.minimum(taken, 1.0)
-        seen = np.sum((y - p) ** 2 / (4 * var) - left * sd ** 2)
-        return min((SPREAD_START * SPREAD_RUNS + max(seen, 0.0)) / (SPREAD_RUNS + left.sum()), RUN_VARIANCE)
+        says = (weight / weight.max()) ** 2
+        seen = np.sum(says * ((y - p) ** 2 / (4 * var) - left * sd ** 2))
+        return min((SPREAD_START * SPREAD_RUNS + max(seen, 0.0)) / (SPREAD_RUNS + np.sum(says * left)), RUN_VARIANCE)
 
     # ---- reading the success model
 

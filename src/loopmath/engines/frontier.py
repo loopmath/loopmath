@@ -1,15 +1,15 @@
 """The engine for experiments: today's frontier model behind the `Engine` interface (D17).
 
-The quality of a key on a task is expit(a_t (ability of the key - difficulty of the task)), as `frontier.belief` fits it.
-The candidates here have only a name, so in the tuned prior each is one setting of an unknown model of its own. Dollars
-are log normal, as `frontier.cost` fits them, around the typical dollars of the experiment.
+The quality of a key on a task is expit(a_t (ability of the key - difficulty of the task)), as `frontier.belief` fits
+it. The candidates here have only a name, so in the tuned prior each is one setting of an unknown model of its own.
+Dollars are log normal, as `frontier.cost` fits them, around the typical dollars of the experiment.
 
-A run of pass or fail counts as today, 0.25 / (0.25 + sd^2) of a run where its score has an sd. A score from 0 to 1 counts
-as 0.25 / (v + sd^2) runs, where v is the spread of a run around its mean. Scores show their own spread, so v is learned
-(`AdaptiveBelief.run_spread`); a fixed 0.25 would read a steady score as a coin toss.
+A run of pass or fail counts as today, and as 0.25 / (0.25 + sd^2) of a run where its score has an sd. A score from 0 to
+1 counts as 0.25 / (v + sd^2) runs, where v is the spread of a run around its mean. Scores show their own spread, so v
+is learned (`AdaptiveBelief.run_spread`); a fixed 0.25 would read a steady score as a coin toss.
 
-The belief is made from all runs at once, in the order of their ids, with a full refit at the end. So it depends on which
-runs there are, and not on the order they came in.
+The belief is made from all runs at once, in the order of their ids, with a full refit at the end. So it depends on
+which runs there are, and not on the order they came in.
 """
 
 from __future__ import annotations
