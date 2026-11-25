@@ -8,15 +8,15 @@ until its lane is merged, the command may be missing.
 Whoever merges a lane adds its name to `MERGED`. From then on its values and its commands are held to every check.
 
 A value in `REAL_ONLY` is about something that a fake module never does: the fake designer pools nothing and fits
-no part, and the fake scorer knows no rubric. Where such a station is a fake, the scenario waits for a real one,
-and is counted apart in the same way.
+no part, the fake scorer knows no rubric, and the fake plugin host loads no plugin. Where such a station is a fake,
+the scenario waits for a real one, and is counted apart in the same way.
 """
 
 from __future__ import annotations
 
 from .matrix import Scenario
 
-MERGED: frozenset[str] = frozenset({"generate"})  # the lanes of stage 3 that are merged
+MERGED: frozenset[str] = frozenset({"generate", "plugins"})  # the lanes of stage 3 that are merged
 
 WAITS: dict[tuple[str, str], tuple[str, ...]] = {
     ("tasks", "held_back"): ("decide-many",),
@@ -35,6 +35,7 @@ REAL_ONLY: dict[tuple[str, str], tuple[str, ...]] = {
     ("candidates", "identical_parts"): ("designer",),
     ("candidates", "overlapping_parts"): ("designer",),
     ("scores", "rubric_change"): ("scorer",),
+    ("fault", "plugin_fails"): ("plugins",),
 }
 
 COMMANDS: dict[str, str] = {

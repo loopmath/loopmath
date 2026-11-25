@@ -405,6 +405,51 @@ def _store_gone_holds(c: Customer, did: Injected, final: Step) -> list[str]:
     return [] if did.after.out == did.before.out else ["after the store was deleted, `next` printed other bytes"]
 
 
+# Plugins that are no good
+
+def plugin_that_raises(host: Any) -> None:
+    """A plugin that cannot be loaded."""
+    raise RuntimeError("the kit's plugin raises when it is loaded")
+
+
+def plugin_that_takes_a_command(host: Any) -> None:
+    """A plugin that wants the name of a command of the core."""
+    host.add_command("record", "add", lambda parser: lambda args, app: 7)
+
+
+def _bad_plugins(c: Customer) -> Injected:
+    """Three plugins that are no good are installed while the loop runs. Every command works as before."""
+    before = c.ask(keep=False)
+    names = c.seam.break_plugins()
+    listed = c.seam.cmd("self", "plugins", "list", keep=False)
+    return _wrap(c, [], [], before, names=names, listed=listed)
+
+
+def _bad_plugins_hold(c: Customer, did: Injected, final: Step) -> list[str]:
+    names, listed, out = did.seen["names"], did.seen["listed"], []
+    if not names:
+        return []  # this host loads no plugins; the scenario waits for a real one
+    if did.after.out != did.before.out:
+        out.append("with plugins that are no good installed, `next` printed other bytes")
+    for name in names:
+        if not any(line.startswith("warning:") and name in line for line in did.after.err.splitlines()):
+            out.append(f"no warning of `next` names plugin {name}, which is no good")
+    if listed.unbuilt:
+        return out
+    if listed.code != 0:
+        return [*out, f"`self plugins list` exited {listed.code}: {listed.said}"]
+    told = json.dumps((listed.data or {}).get("warnings") or [])
+    out += [f"`self plugins list` has no warning that names plugin {name}" for name in names if name not in told]
+    shown = {held.get("name"): held for held in (listed.data or {}).get("plugins") or []}
+    for name in names:
+        adds = [x for kind in ("commands", "generators", "adapters") for x in shown.get(name, {}).get(kind) or []]
+        if name not in shown:
+            out.append(f"`self plugins list` does not list plugin {name}, which is installed")
+        elif adds:
+            out.append(f"`self plugins list` says that plugin {name}, which is no good, adds {', '.join(adds)}")
+    return out
+
+
 def _nothing(c: Customer, did: Injected, final: Step) -> list[str]:
     return []
 
@@ -425,4 +470,5 @@ FAULTS: dict[str, Fault] = {
     "retry_of_good_run": Fault(_good_retry, _good_retry_holds, adds=1),
     "same_id_two_files": Fault(_two_files, _two_files_hold, own_file=True),
     "store_deleted": Fault(_store_gone, _store_gone_holds),
+    "plugin_fails": Fault(_bad_plugins, _bad_plugins_hold),
 }

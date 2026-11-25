@@ -416,8 +416,18 @@ class _KnowsRubrics(fakes.FakeScorer):
 GOOD = {"pools": {"designer": _Pools}, "says_merged": {"designer": _SaysMerged},
         "knows_rubrics": {"scorer": _KnowsRubrics}}
 
+def _silent_plugins(points: Any = None) -> Any:
+    """Loads the plugins, and says nothing of one that cannot be loaded."""
+    from loopmath.plugin import load_plugins
+
+    host = load_plugins(points)
+    host.warnings = []
+    return host
+
+
 STATIONS: dict[str, dict[str, Any]] = {
     **GOOD,
+    "silent_plugins": {"plugins": _silent_plugins},
     "shows_held_back": {"describer": _ShowsHeldBack, "policy": "fake"}, "hides_the_last": {"describer": _HidesTheLast},
     "verdict_on_no_run": {"policy": _VerdictOnNoRun}, "counts_every_reading": {"policy": _CountsEveryReading},
     "quiet_about_prices": {"policy": _QuietAboutPrices}, "ignores_priors": {"engine": _IgnoresPriors},

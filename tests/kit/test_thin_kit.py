@@ -321,6 +321,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("ignores_priors", Scenario(before="stated_prior"), "event before=stated_prior"),
     ("pools_in_silence", Scenario(candidates="identical_parts"), "verdict and evidence"),
     ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
+    ("silent_plugins", Scenario(fault="plugin_fails"), "fault plugin_fails"),
 ], ids=lambda v: v if isinstance(v, str) else v.name)
 def test_a_planted_bug_is_caught_by_its_check(bug, scenario, check, tmp_path):
     played = play(scenario, tmp_path, bug, kills=False)

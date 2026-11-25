@@ -70,7 +70,8 @@ class Seam:
         from loopmath import app as apps
 
         use = getattr(self.app, "use", None) or {}
-        return frozenset(name for name, real in apps.REAL.items() if use.get(name) is not real)
+        return frozenset(name for name, real in apps.REAL.items()
+                         if getattr(use.get(name), "stands_for", use.get(name)) is not real)
 
     def cmd(self, *argv: str, as_json: bool = True, keep: bool = True) -> Step:
         """Run one public command in process and return what it printed. `keep=False` is for a question the
@@ -130,6 +131,30 @@ class Seam:
         text = re.sub(r"(?m)^(\s*(?:input|cache_read|cache_write|output)\s*=\s*)([0-9.]+)", scaled,
                       DEFAULT_PRICES.read_text(encoding="utf-8"))
         self.app.prices = self.file("prices.toml", text)
+
+    def break_plugins(self) -> tuple[str, ...]:
+        """Install three plugins that are no good, and start again as a new process: one whose package is gone, one
+        that raises when it is loaded, and one that wants the name of a command of the core. Beside a new price table
+        this is the other thing the kit does that a customer cannot do with a command: a plugin comes with a package
+        that is installed. Gives their names, or none when the application's host loads no plugins."""
+        from importlib.metadata import EntryPoint
+
+        loads, group = self.app.use.get("plugins"), "loopmath.plugins"
+        points = [EntryPoint("kit-gone", "loopmath_kit_no_such_package:join", group),
+                  EntryPoint("kit-raises", "loopmath.kit.thin.faults:plugin_that_raises", group),
+                  EntryPoint("kit-takes", "loopmath.kit.thin.faults:plugin_that_takes_a_command", group)]
+        try:
+            loads(points)
+        except TypeError:  # a host that is given no entry points: the fake one
+            return ()
+
+        def with_bad_ones() -> Any:
+            return loads(points)
+
+        with_bad_ones.stands_for = getattr(loads, "stands_for", loads)
+        self.app.use["plugins"] = with_bad_ones
+        self.restart()
+        return tuple(point.name for point in points)
 
     def restart(self) -> None:
         """A new process: a new application on the same root folder and the same log. Nothing that the old one
