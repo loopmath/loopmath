@@ -157,20 +157,23 @@ class FolderLog:
         return sha
 
     def repair(self) -> list[str]:
-        """Cut a torn last line of each file in the folder that is written to. The names of the files that were cut."""
+        """Cut a torn last line of this machine's file. The names of the files that were cut."""
         self.cuts = {}
-        if self.folder.is_dir():
+        path = self._own()
+        if path.is_file():
             with self._writing():
-                for path in [p for p, _ in self._listed()[0] if p.parent == self.folder]:
-                    with contextlib.suppress(OSError):  # a file that cannot be written stays in `diagnostics`
-                        rest = _cut(path)
-                        if rest:
-                            self.cuts[path.name] = rest
-        return sorted(self.cuts)
+                rest = _cut(path)
+                if rest:
+                    self.cuts[path.name] = rest
+        return list(self.cuts)
+
+    def _own(self) -> Path:
+        """This machine's file."""
+        return self.folder / f"{self.writer}{SUFFIX}"
 
     def _add(self, data: bytes) -> None:
         """Write lines at the end of this writer's file, with one write that is cut back when it stops short."""
-        path = self.folder / f"{self.writer}{SUFFIX}"
+        path = self._own()
         made = not path.exists()
         with _locked(path, os.O_RDWR | os.O_APPEND | os.O_CREAT) as fd:  # `harness_runs.rows.append` takes it too
             start, done = os.fstat(fd).st_size, 0

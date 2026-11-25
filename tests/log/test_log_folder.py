@@ -172,7 +172,7 @@ def test_another_program_may_hold_the_lock_of_a_file_as_today(tmp_path):
     from loopmath.harness_runs import rows
 
     log, done = FolderLog([tmp_path]), []
-    path = tmp_path / "theirs.jsonl"
+    path = tmp_path / f"{log.writer}.jsonl"
     put(path, a_row())
     with rows.locked(path) as held:
         path.write_bytes(path.read_bytes() + b'{"half')
@@ -429,28 +429,23 @@ def test_the_writer(tmp_path):
         ["a.b_c-1", "x", "hidden", "writer", "x" * 100]
 
 
-def test_repair_cuts_every_file_of_its_own_folder_and_no_other(tmp_path):
+def test_repair_cuts_this_machines_file_and_no_other(tmp_path):
     torn = b'{"schema": "torn'
-    for place in ("a/1.jsonl", "a/2.jsonl", "b/3.jsonl"):
-        put(tmp_path / place, a_row(f"r-{place[2]}"))
+    for place in ("a/mine.jsonl", "a/theirs.jsonl", "b/mine.jsonl"):
+        put(tmp_path / place, a_row(f"r-{place}"))
         (tmp_path / place).write_bytes((tmp_path / place).read_bytes() + torn)
-    put(tmp_path / "a" / "whole.jsonl", a_row("r-4"))
-    (tmp_path / "a" / "no newline.jsonl").write_bytes(lines.to_bytes(a_row("r-5")).rstrip(b"\n"))
-    log = FolderLog([tmp_path / "a", tmp_path / "b"])
-    assert log.repair() == ["1.jsonl", "2.jsonl"] and log.cuts == {"1.jsonl": torn, "2.jsonl": torn}
-    assert codes(log) == ["torn_line"] and "3.jsonl" in log.diagnostics()[0]["text"]
-    assert ids(log) == {f"r-{n}" for n in range(1, 6)}
-    assert log.repair() == [] and log.cuts == {}
+    held = {p: p.read_bytes() for p in (tmp_path / "a" / "theirs.jsonl", tmp_path / "b" / "mine.jsonl")}
+    log = FolderLog([tmp_path / "a", tmp_path / "b"], writer="mine")
+    assert log.repair() == ["mine.jsonl"] and log.cuts == {"mine.jsonl": torn}
+    assert {p: p.read_bytes() for p in held} == held and codes(log) == ["torn_line"] * 2
+    assert (tmp_path / "a" / "mine.jsonl").read_bytes() == lines.to_bytes(a_row("r-a/mine.jsonl"))
+    assert log.repair() == [] and log.cuts == {} and len(ids(log)) == 3
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everything")
-def test_repair_goes_on_past_a_file_it_may_not_write(tmp_path):
-    for name in ("1", "2", "3"):
-        (tmp_path / f"{name}.jsonl").write_bytes(lines.to_bytes(a_row(f"r-{name}")) + b"{torn" * (name != "3"))
-    (tmp_path / "1.jsonl").chmod(0o444)
-    (tmp_path / "3.jsonl").chmod(0o444)
-    log = FolderLog([tmp_path])
-    assert log.repair() == ["2.jsonl"] and codes(log) == ["torn_line"]
+def test_repair_leaves_a_whole_last_line_with_no_newline(tmp_path):
+    (tmp_path / "mine.jsonl").write_bytes(lines.to_bytes(a_row()).rstrip(b"\n"))
+    log = FolderLog([tmp_path], writer="mine")
+    assert log.repair() == [] and ids(log) == {"r-1"}
 
 
 def test_with_no_folder_it_is_a_log_of_its_own():

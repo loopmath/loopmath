@@ -1,4 +1,4 @@
-"""`record repair`: cut a torn last line of a file of the log, and say what was cut."""
+"""`record repair`: cut a torn last line of this machine's file, and say what was cut."""
 
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ from typing import Any
 
 def add(group: Any) -> None:
     """Add the command."""
-    group.command("repair", run, "cut a last line that was written only in part, and say what was cut")
+    group.command("repair", run, "cut a torn last line of this machine's file, and say what was cut")
 
 
 def run(args: Any, app: Any) -> int:
-    """Repair the log."""
+    """Repair this machine's file. A file of another writer is left to its writer."""
     from ..common import Stop, emit
 
     try:
@@ -23,7 +23,7 @@ def run(args: Any, app: Any) -> int:
            for name in names]
     left = [w["file"] for w in app.log.diagnostics() if w["code"] == "torn_line"]
     text = [f"cut   {c['file']}" + (f": {c['text']}" if c["text"] is not None else "") for c in cut]
-    text += [f"left  {name}: it is in a folder that is only read, or it cannot be written" for name in left]
+    text += [f"left  {name}: its last line is torn too, and it is another writer's file" for name in left]
     emit(args, {"schema": "loopmath.record_repair/1", "cut": cut, "left": left},
          "\n".join(text) or "nothing to cut")
     return 0

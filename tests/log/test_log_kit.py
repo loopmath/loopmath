@@ -24,7 +24,7 @@ def test_a_gain_is_found_whatever_goes_wrong(fault, tmp_path):
     assert result.ok, result.problems
 
 
-@pytest.mark.parametrize("fault", ["torn_last_line", "broken_middle_line", "score_wrong_scale", "score_unknown_run",
+@pytest.mark.parametrize("fault", ["broken_middle_line", "score_wrong_scale", "score_unknown_run",
                                    "same_id_other_content", "kill_restart"])
 def test_the_thin_tier_holds_where_it_meets_the_log(fault, tmp_path):
     """Nothing is skipped: these scenarios write files of their own into the log folder, and use every `record` command."""

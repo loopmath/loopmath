@@ -255,21 +255,36 @@ def test_check_gives_the_same_on_the_fake_log(tmp_path, capsys):
 
 def test_repair_cuts_a_torn_line_and_says_what(shell):
     assert shell("record", "repair") == "nothing to cut\n" and not shell.folder.exists()
-    shell.put("runner.jsonl", a_row(), b'{"schema": "loopm')
+    mine = f"{shell.app.log.writer}.jsonl"
+    shell.put(mine, a_row(), b'{"schema": "loopm')
     assert named(shell.json("record", "check", code=1), "torn_line")
     assert shell.json("record", "repair") | {"loopmath": None} == {
         "schema": "loopmath.record_repair/1", "loopmath": None, "left": [],
-        "cut": [{"file": "runner.jsonl", "text": '{"schema": "loopm'}]}
-    assert (shell.folder / "runner.jsonl").read_bytes() == lines.to_bytes(a_row())
+        "cut": [{"file": mine, "text": '{"schema": "loopm'}]}
+    assert (shell.folder / mine).read_bytes() == lines.to_bytes(a_row())
     assert shell.json("record", "check")["ok"] and shell.json("record", "repair")["cut"] == []
-    shell.put("runner.jsonl", a_row(), b'{"half \xff')
-    assert shell("record", "repair") == 'cut   runner.jsonl: {"half \\xff\n'
+    shell.put(mine, a_row(), b'{"half \xff')
+    assert shell("record", "repair") == f'cut   {mine}: {{"half \\xff\n'
 
 
-def test_repair_says_what_it_leaves(shell):
+def test_repair_says_what_it_leaves_to_another_writer(shell):
     two = shell.root / "two"
     two.mkdir()
+    shell.put("runner.jsonl", a_row(), b"{torn")
     (two / "theirs.jsonl").write_bytes(b"{torn")
     argv = ("record", "repair", "--log", shell.folder, "--log", two)
-    assert shell.json(*argv)["left"] == ["theirs.jsonl"] and "theirs.jsonl" in shell(*argv)
+    found = shell.json(*argv)
+    assert (found["cut"], found["left"]) == ([], ["runner.jsonl", "theirs.jsonl"])
+    said = shell(*argv)
+    assert "left  runner.jsonl" in said and "left  theirs.jsonl" in said
     assert (two / "theirs.jsonl").read_bytes() == b"{torn"
+    assert (shell.folder / "runner.jsonl").read_bytes().endswith(b"{torn")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write everywhere")
+def test_repair_of_a_file_that_cannot_be_written(shell):
+    mine = f"{shell.app.log.writer}.jsonl"
+    shell.put(mine, b"{torn")
+    (shell.folder / mine).chmod(0o444)
+    shell("record", "repair", code=1)
+    assert "the log cannot be repaired" in shell.said.err
