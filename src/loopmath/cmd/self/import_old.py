@@ -32,6 +32,10 @@ def run(args: Any, app: Any) -> int:
         raise Stop(str(exc), EXIT_USER) from None
     except old_home.NotAHome as exc:
         raise Stop(str(exc), EXIT_NOT_FOUND, "give the root folder of loopmath 0.4 with --from") from None
+    for folder in app.folders()[:1]:  # the one that is written to
+        if old_home.holds(path, folder):
+            raise Stop(f"the log folder {folder} lies in {path}, where nothing is changed; use {path / 'log'}, or a "
+                       "folder outside it, with --log", EXIT_USER)
     done = importer.write(app.log, old, flows, prices.load(app.prices))
     emit(args, done, importer.text(done))
     return EXIT_OK

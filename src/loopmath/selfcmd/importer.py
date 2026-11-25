@@ -7,18 +7,16 @@ the second time.
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import experiment as experiments
 from ..contracts.canon import sha256
-from ..contracts.lines import Line, check_attached, check_line, kind_of, line_id, named_files
-from ..contracts.times import instant
-from ..contracts.values import is_name
-from ..harness_runs.rows import SCHEMA
+from ..contracts.lines import Line, check_attached, check_line, key_of, kind_of, line_id, named_files, plan_append
 from . import old_experiments
-from .old_experiments import CannotBe, OldExperiment
+from .old_experiments import CannotBe, OldExperiment, run_line
 from .old_home import OldHome, OldRun, left
 
 PAYLOAD = "loopmath.import/1"
@@ -78,7 +76,7 @@ def plan(old: OldHome, flows: Sequence[Any] = ()) -> Plan:
 def _add(out: Plan, what: str, ident: str, make: Any, *given: Any) -> None:
     try:
         found = make(*given)
-    except (ValueError, TypeError, KeyError, AttributeError) as exc:  # CannotBe, or a record that is not as 0.4.6 wrote it
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:  # CannotBe, or a record not as 0.4.6 wrote it
         why = str(exc) if isinstance(exc, CannotBe) else f"its record cannot be read: {exc!r}"
         out.left.append(left(what, ident, f"it cannot be an experiment, and its runs are imported on their own: {why}"))
         return
@@ -96,76 +94,66 @@ def _add(out: Plan, what: str, ident: str, make: Any, *given: Any) -> None:
     out.experiments.append(found)
 
 
-# Lines.
-
-
-def run_line(run: OldRun, members: Mapping[str, Any] | None = None, experiment: str | None = None) -> Line:
-    """The line of a run, with its document."""
-    held = run.doc["run"]
-    line: Line = {"schema": SCHEMA, "id": run.id, "document": {"sha256": sha256(run.data)}}
-    if experiment is not None:
-        line["experiment"] = experiment
-    line.update(members or {"task_id": _task(held, run.id)})
-    line["status"] = "done" if "outcome" in line else old_experiments.how(run)
-    for at in ("started_at", "ended_at"):
-        if instant(held.get(at)) is not None:
-            line[at] = held[at]
-    return line
-
-
-def _task(run: Mapping[str, Any], ident: str) -> str:
-    task = run.get("task")
-    name = task.get("id") if isinstance(task, Mapping) else None
-    return name if is_name(name) else ident
-
-
-def _problems(line: Line, data: bytes) -> list[str]:
-    return check_line(line) or check_attached(line, data)
-
-
 # Writing.
 
 
 def write(log: Any, old: OldHome, flows: Sequence[Any], prices: Any) -> dict[str, Any]:
-    """Import an old home into a log, and say what was done."""
+    """Import an old home into a log, and say what was done. A file is attached only when a line that the log takes
+    names it, so what is refused leaves nothing."""
     made = plan(old, flows)
     snapshot = log.snapshot()
+    for part in snapshot.problems:
+        if part["code"] == "log_unreadable":  # an append would say so, and the files would be there by then
+            raise OSError(errno.EIO, f"nothing was written, since a part of the log cannot be read ({part['why']})",
+                          part["place"])
     known = {line_id(line): line for line in (*snapshot.lines, *snapshot.held)}
-    waits = {sha for line in snapshot.held for sha in named_files(line)}
-    for run in old.runs.values():  # a line that waits for its document has it again
-        if sha256(run.data) in waits:
-            log.attach(run.data)
-    status = _define(log, made, known, waits, prices)
-    counts = {"written": 0, "unchanged": 0, "not_imported": 0}
+    files = {sha256(run.data): run.data for run in old.runs.values()}
+
+    def there(sha: str) -> bytes | None:
+        return files[sha] if sha in files else log.attached(sha)
+
+    status, defines = _define(snapshot, made, known, files, prices, there)
+    counts = {"written": 0, "unchanged": 0}
     new: list[Line] = []
     for run in old.runs.values():
-        if run.id in known:
-            counts["not_imported" if _there(made, known[run.id], run) else "unchanged"] += 1
-            continue
         line = _line(made, run)
-        if line is None:
-            counts["not_imported"] += 1
-            continue
-        log.attach(run.data)
-        new.append(line)
-    for item in log.append(new).items if new else ():
-        counts[item.status if item.status in counts else "not_imported"] += 1
-        if item.status == "refused":
-            _not_in(made, str(item.id), f"the log refuses it: {item.reason}")
+        if run.id in known:
+            counts["unchanged"] += _there(made, known[run.id], run, line)
+        elif line is not None:
+            new.append(line)
+    write_lines, items = plan_append(snapshot, [*defines, *new], there)
+    _refused(made, items)
+    named = {sha for line in (*write_lines, *snapshot.held) for sha in named_files(line)}  # what waits has it again
+    for sha, data in files.items():
+        if sha in named:
+            log.attach(data)
+    done = log.append(write_lines).items if write_lines else []
+    _refused(made, done)  # another program may have written meanwhile
+    counts["written"] = sum(1 for item in done if item.kind == "run" and item.status == "written")
+    counts["unchanged"] += sum(1 for item in done if item.kind == "run" and item.status == "unchanged")
+    counts["not_imported"] = len({item["id"] for item in made.left if item["what"] == "run"})
     return _payload(old, made, status, counts)
 
 
-def _there(made: Plan, before: Line, run: OldRun) -> bool:
-    """Whether a run that the log has is to be listed: it is not the same, so it is not imported."""
+def _there(made: Plan, before: Line, run: OldRun, line: Line | None) -> bool:
+    """Whether a run that the log has is the one this import would write. If not, it is listed."""
     why = _changed(before, run)
     if why is not None:
         _not_in(made, run.id, why)
-        return True
+        return False
     found = made.in_experiment.get(run.id)
-    if found is not None and not before.get("experiment"):
+    if found is None or line is None or before == line:
+        return True
+    if not before.get("experiment"):
         made.in_experiment.pop(run.id)
         made.alone[run.id] = (f"an earlier import wrote it on its own, so it cannot be in {found.of} {found.id} now: "
                               "a run has one line")
+        return True
+    where = (f"in experiment {before['experiment']!r}" if before["experiment"] != found.id
+             else "under another candidate, task or block" if key_of(before) != key_of(line)
+             else "with another outcome or status")
+    _not_in(made, run.id, f"the log has it {where}, so it cannot be in {found.of} {found.id} as it was: a run has one "
+                          "line")
     return False
 
 
@@ -185,38 +173,49 @@ def _line(made: Plan, run: OldRun) -> Line | None:
     return line
 
 
+def _problems(line: Line, data: bytes) -> list[str]:
+    return check_line(line) or check_attached(line, data)
+
+
+def _refused(made: Plan, items: Iterable[Any]) -> None:
+    """List the runs the log does not take."""
+    for item in items:
+        if item.status == "refused" and item.kind == "run":
+            _not_in(made, str(item.id), f"the log refuses it: {item.reason}")
+
+
 def _not_in(made: Plan, run: str, why: str) -> None:
     made.left.append(left("run", run, why))
     made.alone.pop(run, None)
     made.in_experiment.pop(run, None)
 
 
-def _define(log: Any, made: Plan, known: Mapping[str, Line], waits: set[str], prices: Any) -> dict[str, str]:
-    """Write the define lines, and give what became of each. An experiment that cannot be written has its runs on their
-    own."""
+def _define(snapshot: Any, made: Plan, known: Mapping[str, Line], files: dict[str, bytes], prices: Any, there: Any,
+            ) -> tuple[dict[str, str], list[Line]]:
+    """What becomes of each define line, and those to write. Their documents go to `files`. An experiment that cannot be
+    written has its runs on their own."""
     defined = {line["experiment"]: named_files(line) for line in known.values()
                if kind_of(line) == "experiment" and line.get("event") == "define"}
     status: dict[str, str] = {}
     lines: list[Line] = []
     for found in list(made.experiments):
         line, data = experiments.define_line(found.input, at=found.at, prices=prices)
+        files[named_files(line)[0]] = data
         if found.id not in defined:
-            log.attach(data)
             lines.append(line)
             status[found.id] = "written"
             defined[found.id] = named_files(line)
         elif defined[found.id] == named_files(line):
             status[found.id] = "unchanged"
-            if waits.intersection(named_files(line)):
-                log.attach(data)
         else:
             _drop(made, found, "the log has an experiment of that id with another definition")
-    for item, line in zip(log.append(lines).items if lines else (), lines):
+    for item, line in zip(plan_append(snapshot, lines, there)[1], list(lines)):
         if item.status == "refused":
             found = next(f for f in made.experiments if f.id == line["experiment"])
             _drop(made, found, f"the log refuses it: {item.reason}")
             status.pop(found.id, None)
-    return status
+            lines.remove(line)
+    return status, lines
 
 
 def _drop(made: Plan, found: OldExperiment, why: str) -> None:

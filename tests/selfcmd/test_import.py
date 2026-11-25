@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from shell import Shell  # noqa: E402
 
 DATA = Path(__file__).parent / "data"
+CACHE = "a cache is made again"
 
 
 def files(folder):
@@ -94,7 +95,7 @@ def test_every_finished_run_is_a_line_with_its_document(old, new):
     done = new.json("self", "import", "--from", old.path, "--flow", old.flow)
     there = run_lines(new)
     assert set(there) == set(old.docs()) and len(there) == 29
-    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 0}
+    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 1}
     for ident, (doc, file) in old.docs().items():
         assert new.app.log.attached(there[ident]["document"]["sha256"]) == file.read_bytes()
         assert new.store.run(ident)["run"]["task"] == doc["run"]["task"]
@@ -152,7 +153,7 @@ def test_twice_adds_nothing(old, new):
     log = files(new.home / "log")
     again = new.json("self", "import", "--from", old.path, "--flow", old.flow)
     assert files(new.home / "log") == log
-    assert again["runs"] == {"written": 0, "unchanged": 29, "not_imported": 0}
+    assert again["runs"] == {"written": 0, "unchanged": 29, "not_imported": 1}
     assert {e["status"] for e in first["experiments"]} == {"written"}
     assert {e["status"] for e in again["experiments"]} == {"unchanged"}
     assert again["not_imported"] == first["not_imported"]
@@ -186,7 +187,7 @@ def test_what_was_added_to_the_old_home_is_added(kept, new):
     new("self", "import", "--from", kept.path)
     run.write_bytes(data)
     assert new.json("self", "import", "--from", kept.path)["runs"] == {
-        "written": 1, "unchanged": 28, "not_imported": 0}
+        "written": 1, "unchanged": 28, "not_imported": 1}
 
 
 def test_a_run_that_changed_in_the_old_home_is_listed(kept, new):
@@ -195,7 +196,7 @@ def test_a_run_that_changed_in_the_old_home_is_listed(kept, new):
     log = files(new.home / "log")
     done = new.json("self", "import", "--from", kept.path)
     assert "it has changed in the old home since it was imported" in why(done, "run", "run_a")[0]
-    assert done["runs"] == {"written": 0, "unchanged": 28, "not_imported": 1}
+    assert done["runs"] == {"written": 0, "unchanged": 28, "not_imported": 2}  # and the open run
     assert files(new.home / "log") == log
 
 
@@ -210,7 +211,7 @@ def test_a_document_that_was_lost_from_the_log_is_there_again(kept, new):
                 file.unlink()
     assert len(new.app.log.snapshot().held) == 2
     assert new.json("self", "import", "--from", kept.path)["runs"] == {
-        "written": 0, "unchanged": 29, "not_imported": 0}
+        "written": 0, "unchanged": 29, "not_imported": 1}
     assert new.app.log.snapshot().held == [] and new.json("record", "check")["ok"] is True
 
 
@@ -286,7 +287,7 @@ def test_a_record_that_is_not_as_0_4_6_wrote_it_is_listed_and_its_runs_come_alon
     rec[member] = value
     file.write_text(json.dumps(rec))
     done = new.json("self", "import", "--from", kept.path)
-    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 0}
+    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 1}
     [said] = why(done, folder.removesuffix("s"), file.stem)
     assert said.startswith("it cannot be an experiment, and its runs are imported on their own: ")
 
@@ -344,7 +345,7 @@ def test_a_flow_whose_folder_is_not_named_has_its_runs_on_their_own(old, new):
     assert "experiment" not in run_lines(new)["run_q0"]
     again = new.json("self", "import", "--from", old.path, "--flow", old.flow)  # too late for those runs
     assert "an earlier import wrote it on its own" in alone(again, "run_q0")[0]
-    assert again["runs"] == {"written": 0, "unchanged": 29, "not_imported": 0}
+    assert again["runs"] == {"written": 0, "unchanged": 29, "not_imported": 1}
     assert [e["runs"] for e in again["experiments"] if e["experiment"] == "lit-brief"] == [0]
 
 
@@ -392,7 +393,8 @@ def test_a_score_of_a_named_judge_is_read_from_the_document_alone(tmp_path, new)
     from loopmath.store.home import Store
 
     scores = {arm: [{"score": 0.5, "scale": "fraction", "name": "quality", "judge": "j1"}] for arm in ("base", "cand")}
-    rec = make_old_home.check(Store(tmp_path / "old"), "q", rule="score:quality", tasks=("c1",), scores=scores)
+    rec = make_old_home.check(Store(tmp_path / "old"), "q", rule="score:quality", tasks=("c1",), scores=scores,
+                              settings={"objective": "gain"})
     new("self", "import", "--from", tmp_path / "old")
     assert [[(x["judge"], x["value"], x["used"]) for x in r["readings"]]
             for r in new.json("score", "show", "--experiment", rec)["runs"]] == [[("j1", 0.5, True)]] * 2
@@ -412,11 +414,11 @@ def test_two_arms_that_differ_in_nothing_have_no_parts(kept, new):
 def test_it_lists_what_it_did_not_import_and_why(old, new):
     done = new.json("self", "import", "--from", old.path, "--flow", old.flow)
     assert why(done, "run", "run_open") == ["it is open; finish it there and import again"]
-    assert {i for item in done["not_imported"] if item["what"] in ("file", "folder") for i in item["ids"]} == {
-        "config.toml", "receipts/ (1)", "recs/ (1)", "spend.jsonl", "views/ (1)"}
+    assert {i for item in done["not_imported"] if item["what"] in ("file", "folder") and item["why"] != CACHE
+            for i in item["ids"]} == {"config.toml", "receipts/ (1)", "recs/ (1)", "spend.jsonl", "views/ (1)"}
     text = new("self", "import", "--from", old.path, "--flow", old.flow)
     assert "not imported:\n" in text and "run run_open: it is open" in text
-    assert "runs: 0 written, 29 there already, 0 not imported" in text
+    assert "runs: 0 written, 29 there already, 1 not imported" in text
 
 
 def test_a_file_that_cannot_be_read_is_listed(kept, new):
@@ -441,7 +443,7 @@ def test_a_document_that_cannot_be_read_back_is_listed(kept, new):
     kept.change("run_a", lambda doc: doc.update(attempts="many"))
     done = new.json("self", "import", "--from", kept.path)
     assert why(done, "run", "run_a")[0].startswith("the log cannot hold it: ")
-    assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 1}
+    assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 2}
     assert new.json("record", "check")["ok"] is True
 
 
@@ -478,3 +480,375 @@ def test_a_folder_that_is_no_old_home(tmp_path, kept, new):
     new("self", "import", "--from", kept.path, "--flow", tmp_path / "empty", code=1)
     assert not (new.home / "log").exists()
     assert new.json("self", "import", "--from", tmp_path / "none", code=2)["error"]
+
+
+# What 0.4.6 said, or the reason why not (the review's findings).
+
+
+def signal(ident, name, value, at, ref=None, **more):
+    """A score of a document. With no `ref` nobody is named as its judge."""
+    return {"id": ident, "kind": "score", "name": name, "value": value, "scale": "fraction", "better": "higher",
+            "source": {"kind": "judge", **({"ref": ref} if ref else {})}, "observed_at": at, "tier": "reported", **more}
+
+
+def by_score(kept, signals):
+    """The check of a kept home, judged by the score `quality`. `signals` gives those of each run."""
+    rec = kept.record("checks")
+    rec["rule"] = "score:quality"
+    rec["settings"]["objective"] = "gain"
+    (kept.path / "checks" / f"{rec['check']}.json").write_text(json.dumps(rec))
+    for pair in rec["pairs"]:
+        for arm, run in pair["runs"].items():
+            kept.change(run, lambda doc: doc["run"].update(signals=signals(arm, run)))
+    return rec["check"]
+
+
+def used(shell, experiment):
+    """The value each run of an experiment is read with, by run."""
+    runs = shell.json("score", "show", "--experiment", experiment)["runs"]
+    return {r["id"]: [x["value"] for x in r["readings"] if x["used"]] for r in runs}
+
+
+EARLY, LATE = "2026-10-08T09:00:00-07:00", "2026-10-30T09:00:00-07:00"
+
+
+def fail(doc):
+    """Every attempt of a document failed."""
+    for attempt in doc["attempts"]:
+        attempt["status"] = attempt["outcome"]["result"] = "failed"
+
+
+def test_the_score_that_0_4_6_read_is_the_one_that_is_read(kept, new):
+    check = by_score(kept, lambda arm, run: [signal("a", "quality", 0.1, EARLY, "j1"), signal("b", "quality", 0.9, LATE)])
+    was = {run: compare.observe(doc, "score:quality").outcome for run, (doc, _) in kept.docs().items()
+           if run.startswith("run_k_")}
+    assert set(was.values()) == {0.9}
+    new("self", "import", "--from", kept.path)
+    assert used(new, check) == {run: [0.9] for run in was}
+
+
+def test_one_run_is_read_by_its_judge_and_another_by_a_later_score(kept, new):
+    check = by_score(kept, lambda arm, run: [signal("a", "quality", 0.1, EARLY, "j1"),
+                                             signal("b", "quality", 0.9, LATE, "j1" if arm == "base" else None)])
+    new("self", "import", "--from", kept.path)
+    assert len(used(new, check)) == 6 and all(values == [0.9] for values in used(new, check).values())
+
+
+def test_a_score_that_cannot_be_read_as_0_4_6_read_it_leaves_the_run_on_its_own(kept, new):
+    def signals(arm, run):  # `outcome` is the judge of a row's outcome too
+        late = [signal("a", "quality", 0.1, LATE, "outcome"), signal("b", "quality", 0.9, "2026-10-31T09:00:00-07:00")]
+        return late if run == "run_k_cand_0" else [signal("b", "quality", 0.9, LATE)]
+
+    check = by_score(kept, signals)
+    done = new.json("self", "import", "--from", kept.path)
+    assert "read it as 0.9" in alone(done, "run_k_cand_0")[0] and "experiment" not in run_lines(new)["run_k_cand_0"]
+    assert used(new, check) == {run: [0.9] for run in run_lines(new) if run.startswith("run_k_") and run != "run_k_cand_0"}
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [5]
+
+
+@pytest.mark.parametrize("rule", ["accept", "score:quality"])
+def test_a_failed_run_stays_failed_whatever_else_was_scored(kept, new, rule):
+    check = by_score(kept, lambda arm, run: [signal("a", "quality", 0.5, EARLY)])
+    rec = kept.record("checks")
+    rec["rule"] = rule
+    (kept.path / "checks" / f"{check}.json").write_text(json.dumps(rec))
+    for run in ("run_k_base_0", "run_k_cand_1"):
+        kept.change(run, lambda doc: (doc["run"].update(signals=[signal("o", "other", 0.4, LATE)]), fail(doc)))
+    for run in kept.docs():
+        if rule == "accept" and run.startswith("run_k_") and run not in ("run_k_base_0", "run_k_cand_1"):
+            kept.change(run, lambda doc: doc["run"].update(signals=[
+                {**signal("v", "accepted", "accept", EARLY), "kind": "verdict"}]))
+    new("self", "import", "--from", kept.path)
+    there = run_lines(new)
+    for run in ("run_k_base_0", "run_k_cand_1"):
+        assert there[run]["experiment"] == check and there[run]["status"] == "failed" and "outcome" not in there[run]
+    assert {there[r]["status"] for r in there if r.startswith("run_k_") and r not in ("run_k_base_0", "run_k_cand_1")} == {
+        "done"}
+    shown = {r["id"]: r for r in new.json("score", "show", "--experiment", check)["runs"]}
+    assert all(not shown[r]["readings"] for r in ("run_k_base_0", "run_k_cand_1") if r in shown)
+    told = {c["name"]: c["own_runs"] for c in new.json("describe", "--experiment", check)["candidates"]}
+    assert told == {"base": 2, "cand": 2}
+
+
+def test_a_failed_run_that_was_scored_all_the_same_has_its_score(kept, new):
+    check = by_score(kept, lambda arm, run: [signal("a", "quality", 0.5, EARLY)])
+    kept.change("run_k_base_0", fail)
+    assert compare.observe(kept.docs()["run_k_base_0"][0], "score:quality").outcome == 0.5
+    new("self", "import", "--from", kept.path)
+    assert run_lines(new)["run_k_base_0"]["status"] == "done" and used(new, check)["run_k_base_0"] == [0.5]
+
+
+def test_a_failed_run_of_no_experiment_is_failed_whatever_was_scored(kept, new):
+    kept.change("run_f", lambda doc: doc["run"].update(signals=[signal("o", "other", 0.4, LATE, "j1")]))
+    new("self", "import", "--from", kept.path)
+    assert run_lines(new)["run_f"]["status"] == "failed"
+
+
+def test_a_run_of_a_flow_that_nobody_asked_for_is_not_said_to_be_asked_for(kept, new):
+    (kept.flow / "plan.json").unlink()
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert all(run_lines(new)[run].get("chosen") is None for run in ("run_q0", "run_q1"))
+    [base] = new.json("describe", "--experiment", "lit-brief")["candidates"]
+    assert base["not_asked_runs"] == 2
+
+
+def test_a_run_of_a_flow_that_its_plan_or_a_slate_asked_for_is_planned(kept, new):
+    slate = {"id": "slt_1", "members": ["run_q0", "run_other"]}
+    kept.change("run_q0", lambda doc: (doc["run"].update(slate=slate),
+                                       doc["producer"]["capabilities"].update(slate=True)))
+    plan = json.loads((kept.flow / "plan.json").read_text())["id"]
+    kept.change("run_q1", lambda doc: doc["run"]["flow"].update(plan=plan))
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert {run_lines(new)[run]["chosen"]["by"] for run in ("run_q0", "run_q1")} == {"plan"}
+    told = {c["name"]: c["not_asked_runs"] for c in new.json("describe", "--experiment", "lit-brief")["candidates"]}
+    assert told["base"] == 0
+
+
+@pytest.mark.parametrize("rule, objective", [("accept", "cost"), ("score:quality", "cost"), ("accept", "other")])
+def test_a_screen_by_the_cost_of_a_run_is_no_experiment(kept, new, rule, objective):
+    rec = kept.record("screens")
+    rec["settings"]["objective"], rec["rule"] = objective, rule
+    (kept.path / "screens" / f"{rec['screen']}.json").write_text(json.dumps(rec))
+    done = new.json("self", "import", "--from", kept.path)
+    assert f"its objective {objective!r} is none of the goals of an experiment" in why(done, "screen", rec["screen"])[0]
+    assert "experiment" not in run_lines(new)["run_s_A_0"] and done["runs"]["written"] == 29
+
+
+def flow_of(kept, change):
+    """The flow folder of a kept home, changed, and its runs recorded for it as it then is."""
+    from loopmath.ocp.canonical import flow_digest
+
+    doc = json.loads((kept.flow / "flow.ocp.json").read_text())
+    change(doc["flow"])
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    (kept.flow / "flow.ocp.json").write_text(json.dumps(doc))
+    (kept.flow / "plan.json").unlink()
+    for run in ("run_q0", "run_q1"):
+        kept.change(run, lambda held: held["run"]["flow"].update(digest=doc["flow"]["digest"]))
+
+
+def by_cost(f, **rule):
+    """The flow asks for the lowest cost per accepted result."""
+    f["objective"].pop("margin")
+    f["objective"]["kind"] = "cost_per_accepted"
+    f["acceptance_rule"].update(rule)
+
+
+@pytest.mark.parametrize("change, said", [
+    (lambda f: f.pop("judges"), "no judge gives the score 'quality' of its objective"),
+    (lambda f: f["objective"].update(reference="other"), "it compares with 'other', and an experiment with its base"),
+    (lambda f: f["acceptance_rule"]["score"].update(better="lower"), "a lower 'quality' is better for its rule")])
+def test_a_flow_that_asks_what_no_experiment_can_is_none(kept, new, change, said):
+    flow_of(kept, change)
+    done = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert said in why(done, "flow", "lit-brief")[0] and "experiment" not in run_lines(new)["run_q0"]
+    assert done["runs"]["written"] == 29
+
+
+@pytest.mark.parametrize("judged", [True, False])
+@pytest.mark.parametrize("verdict, accepted", [("accept", 1.0), ("reject", 0.0), (None, None)])
+def test_a_flow_by_the_cost_per_accepted_result_has_the_results_its_rule_accepts(kept, new, judged, verdict, accepted):
+    def change(f):
+        by_cost(f, **({} if judged else {"score": None}))
+        if not judged:
+            f.pop("judges")
+            f["acceptance_rule"].pop("score")
+
+    flow_of(kept, change)
+    for run in ("run_q0", "run_q1"):
+        kept.change(run, lambda doc: doc["run"]["signals"].extend([] if verdict is None else [
+            {**signal("v", "claims-check", verdict, LATE), "kind": "verdict"}]))
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    goal = new.store.experiment("lit-brief").goal
+    assert (goal.kind, goal.score, goal.accept_at) == ("cost_per_accepted", "accepted", 1)
+    assert used(new, "lit-brief") == {run: [] if accepted is None else [accepted] for run in ("run_q0", "run_q1")}
+
+
+def test_a_flow_has_the_margin_of_its_plan(kept, new):
+    plan = json.loads((kept.flow / "plan.json").read_text())
+    (kept.flow / "plan.json").write_text(json.dumps({**plan, "margin": 0.05}))
+    new("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert new.store.experiment("lit-brief").goal.margin == pytest.approx(0.05)
+
+
+def test_a_score_of_a_flow_that_would_be_read_in_another_way_leaves_the_run_on_its_own(kept, new):
+    def change(doc):
+        for s in doc["run"]["signals"]:
+            s.update(scale="linear", value=s["value"] * 10, ext={"dev.loopmath.judge": {"range": [0, 10]}})
+
+    kept.change("run_q0", change)
+    done = new.json("self", "import", "--from", kept.path, "--flow", kept.flow)
+    assert ("loopmath 0.4 read it as 0.7, 0.8 on 0 to 1, and flow lit-brief would read it as a run with no score"
+            in alone(done, "run_q0")[0])
+    assert used(new, "lit-brief") == {"run_q1": [0.8, 0.7]}
+
+
+# Nothing is left behind, and nothing is written over.
+
+
+def docs(shell):
+    folder = shell.home / "log" / "docs"
+    return {p.stem for p in folder.iterdir()} if folder.is_dir() else set()
+
+
+def named(shell):
+    return {sha for line in shell.app.log.snapshot().lines for sha in lines.named_files(line)}
+
+
+def test_a_run_the_log_refuses_leaves_no_document(kept, new, tmp_path, capsys):
+    first = Shell(tmp_path / "first", capsys)
+    first("self", "import", "--from", kept.path)
+    check = kept.record("checks")["check"]
+    ident = next(x["id"] for x in first.app.log.snapshot().lines
+                 if x.get("kind") == "experiment" and x["experiment"] == check)
+    kept.change("run_a", lambda doc: doc["run"].update(id=ident))
+    done = new.json("self", "import", "--from", kept.path)
+    assert "the log refuses it" in why(done, "run", ident)[0]
+    assert docs(new) == named(new) and done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 2}
+
+
+def test_a_log_that_cannot_be_read_gets_nothing(kept, tmp_path, new):
+    new("self", "import", "--from", kept.path, "--log", tmp_path / "one", "--log", tmp_path / "none", code=1)
+    assert not (tmp_path / "one" / "docs").exists()
+
+
+@pytest.mark.parametrize("member, value", [("attempts", 1), ("run.signals", 3), ("run.ext", 3), ("run.task", 4),
+                                           ("events", 1)])
+def test_a_run_that_is_no_document_stops_no_other(kept, new, member, value):
+    others = set(kept.docs()) - {"run_b"}
+
+    def change(doc):
+        at, _, name = member.rpartition(".")
+        (doc[at] if at else doc)[name] = value
+
+    kept.change("run_b", change)
+    done = new.json("self", "import", "--from", kept.path)
+    assert why(done, "run", "run_b")[0].startswith("the log cannot hold it: ")
+    assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 2}
+    assert set(run_lines(new)) == others and docs(new) == named(new)
+
+
+def test_a_run_the_log_has_in_another_experiment_is_listed_and_not_counted(kept, new, tmp_path, capsys):
+    first = Shell(tmp_path / "first", capsys)
+    first("self", "import", "--from", kept.path)
+    line = {**run_lines(first)["run_k_base_0"], "experiment": "another"}
+    new.app.log.attach(first.app.log.attached(line["document"]["sha256"]))
+    assert new.app.log.append([line]).ok
+    done = new.json("self", "import", "--from", kept.path)
+    check = kept.record("checks")["check"]
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [5]
+    assert why(done, "run", "run_k_base_0") == [
+        "the log has it in experiment 'another', so it cannot be in check " + check + " as it was: a run has one line"]
+    assert done["runs"] == {"written": 28, "unchanged": 0, "not_imported": 2}
+
+
+def test_a_run_the_log_has_under_another_key_is_listed_and_not_counted(kept, new, tmp_path, capsys):
+    first = Shell(tmp_path / "first", capsys)
+    first("self", "import", "--from", kept.path)
+    defines = [x for x in first.app.log.snapshot().lines if x.get("kind") == "experiment"]
+    line = {**run_lines(first)["run_k_base_0"], "arm": "cand"}
+    for sha in [line["document"]["sha256"], *(s for d in defines for s in lines.named_files(d))]:
+        new.app.log.attach(first.app.log.attached(sha))
+    assert new.app.log.append([*defines, line]).ok
+    done = new.json("self", "import", "--from", kept.path)
+    check = kept.record("checks")["check"]
+    assert "under another candidate, task or block" in why(done, "run", "run_k_base_0")[0]
+    assert [e["runs"] for e in done["experiments"] if e["experiment"] == check] == [5]
+
+
+def test_every_score_that_is_not_imported_is_listed(kept, new):
+    folder = kept.path / "signals"
+    folder.mkdir(exist_ok=True)
+    one = json.dumps(signal("late", "quality", 0.5, LATE, "j1"))
+    (folder / "run_gone.jsonl").write_text(one + "\n")
+    (folder / "run_open.jsonl").write_text(one + "\n")
+    (folder / "run_a.jsonl").write_text(one + '\n{"id": "torn", "ki\n3\n')
+    done = new.json("self", "import", "--from", kept.path)
+    assert why(done, "signals", "run_gone") == ["there is no run of that name in that folder to hold its scores"]
+    assert why(done, "signals", "run_open") == ["its run is not imported, so its scores are not either"]
+    assert why(done, "signals", "run_a line 2") and why(done, "signals", "run_a line 3")
+    assert [s["id"] for s in new.store.run("run_a")["run"]["signals"] if s["kind"] == "score"] == ["late"]
+    assert done["runs"] == {"written": 29, "unchanged": 0, "not_imported": 1}  # the open run
+    assert "runs: 0 written, 29 there already, 1 not imported" in new("self", "import", "--from", kept.path)
+
+
+# The old home may be the new one, and it does not change.
+
+
+class Cut(Exception):
+    """The machine went off."""
+
+
+@pytest.fixture
+def own(kept):
+    """A kept home with the files that the new program has in its root folder too."""
+    (kept.path / "lock").write_text("")
+    (kept.path / "cache").mkdir()
+    (kept.path / "cache" / "update.json").write_text('{"latest": "0.4.6"}')
+    return kept
+
+
+def added(before, home):
+    """The top folders of what is new in a home, when every file that was there is as it was."""
+    after = files(home)
+    assert {name: after.get(name) for name in before} == before
+    return {name.split("/")[0] for name in after if name not in before}
+
+
+def test_an_import_into_the_old_home_adds_a_log_and_a_store_alone(own, capsys):
+    before = files(own.path)
+    shell = Shell(own.path, capsys)
+    shell("self", "import", "--from", own.path)
+    assert added(before, own.path) == {"log"}
+    shell("self", "import", "--from", own.path)
+    shell("self", "rebuild")
+    shell("describe")
+    assert added(before, own.path) == {"log", "store"}
+
+
+@pytest.mark.parametrize("calls", [1, 5, 20])
+@pytest.mark.parametrize("method", ["attach", "append"])
+def test_an_import_into_the_old_home_that_fails_half_way_changes_no_file(own, capsys, monkeypatch, method, calls):
+    from loopmath.log import FolderLog
+
+    real, seen = getattr(FolderLog, method), []
+
+    def broken(self, *given, **more):
+        seen.append(1)
+        if len(seen) >= calls:
+            raise OSError(28, "No space left on device")
+        return real(self, *given, **more)
+
+    before = files(own.path)
+    monkeypatch.setattr(FolderLog, method, broken)
+    shell = Shell(own.path, capsys)
+    if method == "append" and calls > 1:  # there is one append
+        shell("self", "import", "--from", own.path)
+    else:
+        shell("self", "import", "--from", own.path, code=1)
+    assert added(before, own.path) <= {"log"}
+    monkeypatch.setattr(FolderLog, method, real)
+    done = Shell(own.path, capsys).json("self", "import", "--from", own.path)
+    assert done["runs"]["written"] + done["runs"]["unchanged"] == 29
+    assert added(before, own.path) == {"log"} and docs(shell) == named(shell)
+
+
+@pytest.mark.parametrize("place", ["", "runs", "other/log", "log/inner"])
+def test_a_log_elsewhere_inside_the_old_home_is_refused(own, new, place):
+    before = files(own.path)
+    new("self", "import", "--from", own.path, "--log", own.path / place, code=1)
+    assert f"use {own.path / 'log'}, or a folder outside it, with --log" in new.said.err
+    assert files(own.path) == before and not (own.path / "other").exists()
+    assert new.json("self", "import", "--from", own.path, "--log", own.path / place, code=1)["error"]
+
+
+def test_a_new_home_inside_the_old_one_is_refused(own, capsys):
+    before = files(own.path)
+    Shell(own.path / "new", capsys)("self", "import", "--from", own.path, code=1)
+    assert files(own.path) == before and not (own.path / "new").exists()
+
+
+def test_the_log_folder_of_the_old_home_may_be_named(own, new):
+    before = files(own.path)
+    new("self", "import", "--from", own.path, "--log", own.path / "log")
+    assert added(before, own.path) == {"log"}
