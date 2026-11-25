@@ -498,13 +498,40 @@ def test_a_shared_part_does_not_hide_an_overlap_of_two_known_parts():
     cells |= {f"b{i}": {"effort": "low", "setting": "right", "batch": i} for i in (1, 2)}
     design = design_of(**cells)
     assert said(design, "parts_split_by_prior") == ["model and effort"]
-    assert said(design, "parts_merged") == ["model and setting"]
+    assert said(design, "parts_merged") == ["model=m and setting=left", "effort=low and setting=right"]
     assert {c for c in design.columns if " & " not in c} == {
-        "model=m + setting=left + not setting=right", "effort=low", "batch=1", "batch=2"}
-    assert design.merged[0]["parts"] == ["model=m", "setting=left", "not setting=right"]
+        "model=m + setting=left", "effort=low + setting=right", "batch=1", "batch=2"}
     other = design_of(**dict(reversed(cells.items())))
     assert said(other, "parts_split_by_prior") == ["effort and model"]
-    assert said(other, "parts_merged") == ["effort and setting"]
+    assert {c for c in other.columns if " & " not in c} == {c for c in design.columns if " & " not in c}
+
+
+def test_a_shared_part_stays_on_both_sides_beside_more_parts():
+    """Each side has a known part that holds its value of `s`. An unknown part on one side only goes with its side."""
+    cells = {"one": {"model": "m", "s": "left"}, "two": {"effort": "low", "s": "right", "q": 1}}
+    cells |= {k + "x": {**v, "x": 1} for k, v in cells.items()}
+    for several in (cells, dict(reversed(cells.items()))):
+        design = design_of(**several)
+        assert {frozenset(c.split(" + ")) for c in design.columns if " & " not in c and "x" not in c} == {
+            frozenset(("model=m", "s=left")), frozenset(("effort=low", "s=right", "q=1"))}
+        assert len(said(design, "parts_split_by_prior")) == 1
+
+
+def test_unknown_parts_on_two_sides_are_one_contrast_whatever_is_known():
+    """`p` and `q` are each on one side, and no prior knows them, so one term holds both."""
+    cells = {"one": {"model": "m", "p": 1, "s": "left"}, "two": {"effort": "low", "q": 1, "s": "right"}}
+    cells |= {k + "x": {**v, "x": 1} for k, v in cells.items()}
+    design = design_of(**cells)
+    assert [c for c in design.columns if "p=1" in c] == ["model=m + p=1 + s=left + not s=right + not q=1"]
+    assert "effort=low" in design.columns and said(design, "parts_split_by_prior") == ["model and effort"]
+
+
+def test_a_shared_part_is_in_one_contrast_when_one_side_has_no_known_part():
+    cells = {"one": {"model": "m", "s": "left"}, "two": {"q": 1, "s": "right"}}
+    cells |= {k + "x": {**v, "x": 1} for k, v in cells.items()}
+    design = design_of(**cells)
+    assert design.columns == ("model=m + s=left + not s=right + not q=1", "x=1")
+    assert said(design, "parts_split_by_prior") == []
 
 
 def test_a_shared_part_does_not_hide_an_overlap_of_two_unknown_parts():
@@ -538,7 +565,7 @@ def test_a_value_the_prior_does_not_read_goes_with_another_part():
     design = design_of(**cells, priors=[{"about": "quality", "part": "q", "candidate": "two", "value": 0, "sd": 0.1}])
     assert {c for c in design.columns if " & " not in c and "x" not in c} == {
         "model=m + not effort=3", "effort=low", "q=1"}
-    assert said(design, "parts_split_by_prior") == ["model=m, not q=1 and effort=low"]
+    assert said(design, "parts_split_by_prior") == ["effort=low, model=m and not q=1"]
 
 
 def test_three_parts_of_which_two_are_never_with_the_third():
@@ -691,7 +718,13 @@ def test_what_holds_for_any_candidates(seed):
         columns = [m for m in main_columns.values() if m in masks]
         assert sorted(map(sorted, columns)) == sorted(map(sorted, [mains[w] for w in sure])) if sure else \
             len(columns) == 1, "one column, or one for each that a prior knows"
-        merges += len(several) > len(sure) and len(several) > max(len(sure), 1) if sure else len(several) > 1
+        sides = [[w for w in several if mains[w] == m] for m in masks]
+        unknown = [{p for p, v in side if (p, v) not in sure} for side in sides]
+        if len(sides) == 2 and all(unknown) and all(set(side) & set(sure) for side in sides) and (
+                unknown[0] <= unknown[1] or unknown[1] <= unknown[0]):
+            merges += 2  # each side keeps its own
+        else:
+            merges += len(several) > len(sure) and len(several) > max(len(sure), 1) if sure else len(several) > 1
         splits += len({p for p, _ in sure}) > 1
     of_groups = [[m for m in main_columns.values() if m in {mains[w] for w in g}] for g in groups]
     assert sum(map(len, of_groups)) == len(main_columns), "and nothing else has a column"

@@ -214,12 +214,14 @@ def _guard(values: Sequence[_Value], everyone: int) -> tuple[list[_Term], list[T
     terms: list[_Term] = []
     merged, split = [], []
     for several in _groups(values, everyone):
-        sure, other = [v for v in several if v.known], [v for v in several if not v.known]
-        sure.sort(key=lambda v: v.part in {o.part for o in other})
-        one = _Term((*sure[:1], *other))
-        terms += [one, *(_Term((v,)) for v in sure[1:])]
-        if len(one.values) > 1:
-            merged.append(one)
+        for held in _sides(several):
+            sure, other = [v for v in held if v.known], [v for v in held if not v.known]
+            sure.sort(key=lambda v: v.part in {o.part for o in other})
+            one = _Term((*sure[:1], *other))
+            terms += [one, *(_Term((v,)) for v in sure[1:])]
+            if len(one.values) > 1:
+                merged.append(one)
+        sure = [v for v in several if v.known]
         if len({v.part for v in sure}) > 1:
             split.append(_Term(tuple(sure)))
     said = [warnings.make(code, names=names)
@@ -247,6 +249,18 @@ def _groups(values: Sequence[_Value], everyone: int) -> list[list[_Value]]:
             several = several + others
         out.append(several)
     return out
+
+
+def _sides(several: Sequence[_Value]) -> list[Sequence[_Value]]:
+    """The values of a group that go into terms together: all of them, or those of each side of a contrast. Each side
+    has terms of its own when both have a known value, and the parts with no known spread of one are on the other too.
+    Where each side has such a part that the other has not, one term must hold both."""
+    sides = _Term(tuple(several)).sides
+    open_ = [{v.part for v in side.values if not v.known} for side in sides]
+    apart = len(sides) == 2 and all(open_) and (open_[0] <= open_[1] or open_[1] <= open_[0])
+    if apart and all(any(v.known for v in side.values) for side in sides):
+        return [side.values for side in sides]
+    return [several]
 
 
 def _named(groups: Sequence[_Term], values: Sequence[_Value]) -> Iterator[str]:
