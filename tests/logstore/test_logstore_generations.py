@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from logstore_helpers import TABLE, filled, files_of, generation, held, log_of, rich_log, run_files
-from loopmath.contracts import builders, fakes
+from loopmath.contracts import answers, builders, fakes
 from loopmath.contracts import prices as price_tables
+from loopmath.contracts.canon import sha256
 from loopmath.contracts.testing import a_row, a_score, a_truth, dearer
 from loopmath.contracts.values import is_name
 from loopmath.logstore import LogStore
@@ -32,10 +33,13 @@ def generation_names(home):
 def test_what_is_in_the_folder(tmp_path):
     log = small_log()
     store = filled(tmp_path, log, LogStore)
-    store.cache("key_1", {"id": "ans_1"})
+    store.cache("key_1", answers.seal({"schema": "loopmath.next/1"}))
     inside = {p.name for p in (tmp_path / "store").iterdir()}
     assert inside == {"lock", "current", "answers", generation(tmp_path).name}
-    assert {p.name for p in generation(tmp_path).iterdir()} == {"runs", "state.json"}
+    assert {p.name for p in generation(tmp_path).iterdir()} == {"made.json", "runs", "state.json"}
+    made = json.loads((generation(tmp_path) / "made.json").read_text())
+    there = {name: sha256(data) for name, data in files_of(generation(tmp_path)).items() if name != "made.json"}
+    assert made == {"generation": generation(tmp_path).name, "files": there}
     names = {f"{d['run']['ext']['dev.loopmath.log']['run']}.ocp.json" for d in store.runs(None)}
     assert set(run_files(tmp_path)) == names and len(names) == 12
     state = json.loads((generation(tmp_path) / "state.json").read_text())
@@ -135,9 +139,12 @@ def dies_at_the_switch(*given, **more):
 if {files} >= 0:
     Path.write_bytes = dies
 elif {files} == -1:
-    module.atomic_write_text = dies_at_the_switch
+    module.replace = dies_at_the_switch
+elif {files} == -2:
+    take = LogStore._take_out
+    LogStore._take_out = lambda self, place: os._exit(7) if (self.folder / place).exists() else take(self, place)
 else:
-    module._delete = dies_at_the_switch
+    module.atomic_write_bytes = dies_at_the_switch
 store.{door}(log, TABLE)
 """
 
@@ -149,7 +156,7 @@ def kill(home, files, door="refresh"):
     assert done.returncode == 7, done.stderr
 
 
-@pytest.mark.parametrize("files", [0, 1, 7, 14, -1])  # so many files written, or at the switch
+@pytest.mark.parametrize("files", [0, 1, 7, 14, -1, -3])  # so many files written, or at the switch, or with no list
 def test_a_process_killed_during_a_fold_leaves_the_old_generation_in_use(files, tmp_path):
     log = small_log()
     filled(tmp_path / "fine", log, LogStore)
@@ -185,30 +192,25 @@ def test_a_process_killed_during_a_rebuild_leaves_nothing_that_is_used(tmp_path)
     assert store.folds == 1 and held(store) == held(filled(None, log, fakes.FakeStore))
 
 
+def test_a_process_killed_while_it_deletes_leaves_what_the_next_one_can_delete(tmp_path):
+    log = small_log()
+    store = filled(tmp_path, log, LogStore)
+    old = generation(tmp_path)
+    sorted((old / "runs").iterdir())[0].unlink()  # it had begun: the list is the last to go
+    (old / "state.json").unlink()
+    log.append([a_row("another")])
+    store.refresh(log, TABLE)
+    assert generation_names(tmp_path) == [generation(tmp_path).name] and not old.exists() and store.left == []
+
+
 def test_a_rebuild_deletes_the_generations_first(tmp_path, monkeypatch):
     log, seen = small_log(), []
     store = filled(tmp_path, log, LogStore)
-    (tmp_path / "store" / "gen-older" / "runs").mkdir(parents=True)
     pack = generations.pack
     monkeypatch.setattr("loopmath.logstore.store.pack", lambda *given: seen.append(
         (generation_names(tmp_path), (tmp_path / "store" / "current").exists())) or pack(*given))
     store.rebuild(log, TABLE)
     assert seen == [([], False)] and generation_names(tmp_path) == [generation(tmp_path).name]
-
-
-def test_nothing_outside_the_folder_is_deleted(tmp_path):
-    log, theirs = small_log(), tmp_path / "theirs"
-    (theirs / "runs").mkdir(parents=True)
-    (theirs / "runs" / "x.ocp.json").write_text("{}")
-    store = filled(tmp_path, log, LogStore)
-    (tmp_path / "store" / "gen-link").symlink_to(theirs)
-    (generation(tmp_path) / "runs" / "link").symlink_to(theirs)
-    store.rebuild(log, TABLE)
-    log.append([a_row("another")])
-    (tmp_path / "store" / "gen-link").symlink_to(theirs)
-    store.refresh(log, TABLE)
-    assert generation_names(tmp_path) == [generation(tmp_path).name]
-    assert files_of(theirs) == {"runs/x.ocp.json": b"{}"}
 
 
 def test_an_old_generation_that_cannot_be_deleted_is_no_reason_to_fail(tmp_path, monkeypatch):
@@ -217,7 +219,7 @@ def test_an_old_generation_that_cannot_be_deleted_is_no_reason_to_fail(tmp_path,
     old = generation(tmp_path)
     log.append([a_row("another")])
     with monkeypatch.context() as patched:
-        patched.setattr("loopmath.logstore.store._delete", lambda folder: (_ for _ in ()).throw(PermissionError(folder)))
+        patched.setattr("loopmath.logstore.store.delete_file", lambda *given: (_ for _ in ()).throw(PermissionError()))
         store.refresh(log, TABLE)
     assert old.exists() and generation(tmp_path) != old and filled(tmp_path, log, LogStore).folds == 0
     log.append([a_row("a-third")])
@@ -244,7 +246,23 @@ DAMAGE = {
     "the pointer is gone": lambda g: (g.parent / "current").unlink(),
     "the pointer names nothing": lambda g: (g.parent / "current").write_text("gen-nothing"),
     "a file is too many": lambda g: (g / "runs" / "more.ocp.json").write_text("{}") and cut(g / "state.json"),
+    "a run is a link": lambda g: link(sorted((g / "runs").iterdir())[3]),
+    "a run is a folder": lambda g: (sorted((g / "runs").iterdir())[3].unlink(), (g / "runs" / "a.ocp.json").mkdir()),
+    "the list is cut": lambda g: cut(g / "made.json"),
+    "the list is empty": lambda g: (g / "made.json").write_text("{}"),
+    "the list is another": lambda g: (g / "made.json").write_text((g / "made.json").read_text().replace("gen-", "gen-0")),
+    "the list is gone": lambda g: (g / "made.json").unlink(),
+    "the pointer is of no list": lambda g: (g.parent / "current").write_text(g.name),
+    "the pointer is of another list": lambda g: (g.parent / "current").write_text(f"{g.name} {'0' * 64}"),
+    "the pointer leads outside": lambda g: (g.parent / "current").write_text(f"../../fine/store/{g.name} {'0' * 64}"),
 }
+IN_DOUBT = {"a file is too many", "a run is a link", "a run is a folder", "the list is cut", "the list is empty",
+            "the list is another", "the list is gone"}  # what is in the folder is not all the store's: it goes beside
+
+
+def link(path):
+    path.unlink()
+    path.symlink_to(path.parent)
 
 
 @pytest.mark.parametrize("name", DAMAGE)
@@ -252,10 +270,15 @@ def test_a_damaged_generation_is_made_again(name, tmp_path):
     log = rich_log()
     filled(tmp_path / "fine", log, LogStore)
     filled(tmp_path / "home", log, LogStore)
-    DAMAGE[name](generation(tmp_path / "home"))
+    was = generation(tmp_path / "home")
+    DAMAGE[name](was)
     again = filled(tmp_path / "home", log, LogStore)
     assert again.folds == 1 and held(again) == held(filled(None, log, fakes.FakeStore))
-    assert files_of(generation(tmp_path / "home")) == files_of(generation(tmp_path / "fine"))
+    now, whole = files_of(generation(tmp_path / "home")), files_of(generation(tmp_path / "fine"))
+    assert (generation(tmp_path / "home") == was) == (name not in IN_DOUBT) and was.exists()
+    assert again.left == ([was.name] if name in IN_DOUBT else [])
+    assert {**now, "made.json": b""} == {**whole, "made.json": b""}
+    assert (now["made.json"] == whole["made.json"]) == (name not in IN_DOUBT)
     assert filled(tmp_path / "home", log, LogStore).folds == 0
 
 
@@ -352,8 +375,9 @@ def test_a_folder_that_cannot_be_written_to_keeps_nobody_from_an_answer(tmp_path
     log = small_log()
     store = filled(tmp_path, log, LogStore)
     assert held(store) == held(filled(None, log, fakes.FakeStore))
-    store.cache("key_1", {"id": "ans_1"})
-    assert store.cached("key_1") is None and store.answer("ans_1") is None
+    one = answers.seal({"schema": "loopmath.next/1"})
+    store.cache("key_1", one)
+    assert store.cached("key_1") is None and store.answer(one["id"]) is None
     with pytest.raises(OSError):
         store.rebuild(log, TABLE)
     assert (tmp_path / "store").read_text() == "in the way"

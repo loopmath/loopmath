@@ -29,7 +29,7 @@ def files_of(folder):
 
 def generation(home):
     """The folder of the generation in use."""
-    return home / "store" / (home / "store" / "current").read_text().strip()
+    return home / "store" / (home / "store" / "current").read_text().split()[0]
 
 
 def run_files(home):

@@ -75,8 +75,8 @@ def test_five_hundred_is_how_many():
 
 def test_the_names_of_the_files_are_hashes(tmp_path):
     store = LogStore(tmp_path)
-    store.cache("../../key", {**answer(), "id": "../../ans"})
-    assert store.cached("../../key")["id"] == "../../ans"
+    store.cache("../../key", answer())
+    assert store.cached("../../key") == answer() and store.answer("../../ans") is None
     names = [p.name for p in (tmp_path / "store" / "answers").iterdir()]
     assert sorted(n.split("-")[0] for n in names) == ["id", "key"]
     assert all(len(n.split("-")[1]) == 64 + len(".json") for n in names)

@@ -34,5 +34,7 @@ def run(args: Any, app: Any) -> int:
     readings = sum(len(readings_of(document)) for document in runs)
     text = [f"runs {len(runs)}, readings {readings}, refused {len(refused)}, waiting {len(waits)}"]
     text += [f"refused  {w['text']}" for w in refused] + [f"waiting  {w['text']}" for w in waits]
+    left = list(getattr(store, "left", ()))
+    text += [f"left     {name}: it holds what the store did not make" for name in left]
     return emit(args, {"schema": "loopmath.rebuild/1", "as_of": store.as_of, "runs": len(runs), "readings": readings,
-                       "refused": refused, "waiting": waits}, "\n".join(text))
+                       "refused": refused, "waiting": waits, "left": left}, "\n".join(text))

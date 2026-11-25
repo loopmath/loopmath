@@ -8,7 +8,7 @@ import pytest
 from logstore_helpers import ALL_FAKE, TABLE, files_of, generation, held, rich_log
 from loopmath import app as application
 from loopmath.cmd import main
-from loopmath.contracts import fakes
+from loopmath.contracts import answers, fakes
 from loopmath.contracts.testing import a_row, a_score, dearer
 from loopmath.logstore import LogStore
 from loopmath.store import lock
@@ -29,13 +29,14 @@ def run(capsys, *argv, app):
 def test_it_deletes_the_generations_and_folds_again_and_says_the_counts(made, capsys):
     app, home = made
     app.store.refresh(app.log, TABLE)
-    app.store.cache("key_1", {"id": "ans_1"})
+    one = answers.seal({"schema": "loopmath.next/1"})
+    app.store.cache("key_1", one)
     before, was = files_of(home / "store"), held(app.store)
-    (home / "store" / "gen-older" / "runs").mkdir(parents=True)
+    (home / "store" / ("gen-" + "a" * 32)).mkdir()
     code, out, err = run(capsys, app=app)
     assert (code, err) == (0, "") and app.store.folds == 2
-    assert files_of(home / "store") == before and not (home / "store" / "gen-older").exists()
-    assert held(app.store) == was and app.store.answer("ans_1") == {"id": "ans_1"}
+    assert files_of(home / "store") == before and not (home / "store" / ("gen-" + "a" * 32)).exists()
+    assert held(app.store) == was and app.store.answer(one["id"]) == app.store.cached("key_1") == one
     first, *rest = out.splitlines()
     readings = sum(len(d["run"]["signals"]) for d in app.store.runs(None))
     assert first == f"runs {len(app.store.runs(None))}, readings {readings}, refused 3, waiting 4"
@@ -47,7 +48,7 @@ def test_json(made, capsys):
     app, _ = made
     code, out, _ = run(capsys, "--json", app=app)
     said = json.loads(out)
-    assert code == 0 and list(said) == ["schema", "as_of", "runs", "readings", "refused", "waiting"]
+    assert code == 0 and list(said) == ["schema", "as_of", "runs", "readings", "refused", "waiting", "left"]
     assert said["schema"] == "loopmath.rebuild/1" and said["as_of"] == app.store.as_of
     assert said["runs"] == len(app.store.runs(None))
     assert {w["code"] for w in said["refused"]} == {"line_refused", "duplicate_id"}
