@@ -42,7 +42,7 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
     used = [(ident, state.runs[ident], c) for ident, c in sorted(state.counted.items()) if c.used]
     keep = {ident for ident, _, _ in used}
     given = ScoreInput(found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": c.block} for i, r, c in used),
-                       tuple(u for u in state.used if u["run"] in keep))
+                       tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped))
     scores = app.scorer.score(given)
     design = app.designer.design(found, sorted({r.arm for _, r, _ in used}))
     engine = app.engine(found, design, app.prior_source.statements(found), table)
@@ -51,7 +51,7 @@ def look_at(app: Any, found: Experiment, table: Any) -> Look:
         state.warnings.append(warnings.make("prices_changed"))
     if scores.cut:
         state.warnings.append(warnings.make("quality_cut", count=len(scores.cut)))
-    state.warnings = warnings.unique([*state.warnings, *(dict(w) for w in design.warnings),
+    state.warnings = warnings.unique([*state.warnings, *(dict(w) for w in (*design.warnings, *scores.warnings)),
                                       *_about(app.store.report(), found.id)])
     return Look(found, state, design, scores, engine)
 
@@ -66,12 +66,19 @@ def belief(app: Any, experiment: str) -> Engine:
     return look(app, experiment).engine
 
 
+_FIT = ("engine", "scorer", "designer", "prior_source")  # what a belief is made with
+
+
+def _fit(app: Any, *also: str) -> dict[str, Any]:
+    """What an answer is made with, for the key of a cached answer."""
+    return {"kind": "quick", **{name: app.name_of(name) for name in (*_FIT, *also)}}
+
+
 def next_answer(app: Any, experiment: str, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The answer of `next`, from the cache when the question and the state are the same."""
     table = refresh(app)
     found = app.store.experiment(experiment)
-    key = answers.key("next", experiment, options or {}, {"engine": app.name_of("engine"), "kind": "quick",
-                                                          "policy": app.name_of("policy")}, app.store.as_of)
+    key = answers.key("next", experiment, options or {}, _fit(app, "policy"), app.store.as_of)
     held = app.store.cached(key)
     if held is not None:
         return held
@@ -87,8 +94,7 @@ def describe_answer(app: Any, experiment: str | None, options: Mapping[str, Any]
     if experiment is None:
         return app.describer.describe(None, None, overview(app.store))
     found = app.store.experiment(experiment)
-    key = answers.key("describe", experiment, options or {}, {"engine": app.name_of("engine"), "kind": "quick",
-                                                              "policy": app.name_of("describer")}, app.store.as_of)
+    key = answers.key("describe", experiment, options or {}, _fit(app, "describer"), app.store.as_of)
     held = app.store.cached(key)
     if held is not None:
         return held

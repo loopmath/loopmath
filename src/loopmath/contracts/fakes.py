@@ -8,6 +8,7 @@ under that folder's name, so that one command sees what the one before it wrote.
 from __future__ import annotations
 
 import math
+import threading
 from statistics import NormalDist
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -18,26 +19,28 @@ from . import prices as price_tables
 from .canon import sha256
 from .experiment import Candidate, Experiment
 from .fold import Folded, fold
-from .interfaces import Design, ScoreInput, ScoreResult
+from .interfaces import Design, NotBuilt, ScoreInput, ScoreResult
 from .lines import AppendReport, Line, Snapshot
 from .state import LoopState, Overview, RunRow
+from .values import same_json
 
 # The log and the store.
 
 
 class FakeLog:
     """Lines in memory, with the append and read rules of `lines`. It writes to the first folder and reads the others;
-    with no folder it is a log of its own that nobody else sees."""
+    with no folder it is a log of its own that nobody else sees. Writers of one folder wait for each other."""
 
-    _kept: dict[str, tuple[dict[str, bytes], dict[str, bytes]]] = {}
+    _kept: dict[str, tuple[dict[str, bytes], dict[str, bytes], Any]] = {}
 
     def __init__(self, folders: Sequence[Any] = (), *, writer: str = "fake", others: "Sequence[FakeLog]" = ()) -> None:
         self.writer = writer
         self.files: dict[str, bytes] = {}
         self.docs: dict[str, bytes] = {}
+        self.lock = threading.RLock()
         self.others = list(others)
         if folders:
-            self.files, self.docs = FakeLog._kept.setdefault(str(folders[0]), ({}, {}))
+            self.files, self.docs, self.lock = FakeLog._kept.setdefault(str(folders[0]), ({}, {}, self.lock))
             self.others += [FakeLog([x]) for x in folders[1:]]
 
     def _all(self) -> list[tuple[str, bytes]]:
@@ -64,6 +67,10 @@ class FakeLog:
 
     def append(self, new: Sequence[Line], expect: str | None = None) -> AppendReport:
         """Append lines."""
+        with self.lock:
+            return self._append(new, expect)
+
+    def _append(self, new: Sequence[Line], expect: str | None) -> AppendReport:
         before = self.snapshot()
         if expect is not None and expect != before.stamp:
             return AppendReport(moved=True, stamp=before.stamp)
@@ -79,11 +86,12 @@ class FakeLog:
     def repair(self) -> list[str]:
         """Cut a torn last line of this log's own file."""
         name = f"{self.writer}.jsonl"
-        data = self.files.get(name, b"")
-        rest = lines.split(data)[1]
-        if not rest:
-            return []
-        self.files[name] = data[:len(data) - len(rest)]
+        with self.lock:
+            data = self.files.get(name, b"")
+            rest = lines.split(data)[1]
+            if not rest:
+                return []
+            self.files[name] = data[:len(data) - len(rest)]
         return [name]
 
     def attach(self, data: bytes) -> str:
@@ -199,7 +207,7 @@ class FakeScorer:
                 cut.append(run)
             quality[run] = (inside, sd)
         judges = {j: {"bias": 0.0, "noise": SCORER_SD, "readings": n} for j, n in sorted(by_judge.items())}
-        return ScoreResult(quality, tuple(cut), (), judges)
+        return ScoreResult(quality, tuple(cut), tuple(given.skipped), judges)
 
 
 class FakeDesigner:
@@ -383,7 +391,7 @@ class FakeEngine:
         own = [r for r in self._rows.values() if r.key == key and r.block is not None]
         parts = dict(self.design.parts.get(key) or {})
         near = {k for k, held in self.design.parts.items() if k != key and
-                any(parts.get(p) == v for p, v in held.items())}
+                any(p in parts and same_json(parts[p], v) for p, v in held.items())}
         return {"own_runs": len(own), "own_priced_runs": sum(r.usd is not None for r in own),
                 "part_runs": sum(r.key in near for r in self._rows.values()),
                 "prior_only": not any(r.key == key for r in self._rows.values())}
@@ -457,6 +465,9 @@ def _freeze(value: Any) -> str:
     return repr(value)
 
 
+LOOKS = goals.Looks(1, 1)  # this policy plans one look at the verdict
+
+
 class FakePolicy:
     """Runs every candidate on every task `n` times, block by block; then the held back tasks, when a candidate wins on
     the search tasks; then it stops with what `goals.verdict` gives."""
@@ -484,12 +495,12 @@ class FakePolicy:
                 blocking = waiting or ["/".join(key) for key in taken]
                 return answers.next_answer(experiment, engine, state, action="wait",
                                            wait={"reason": reason, "blocking": blocking})
-        found = goals.verdict(engine, experiment, state, ended="every planned run is made")
+        found = goals.verdict(engine, experiment, state, ended="every planned run is made", looks=LOOKS)
         return answers.next_answer(experiment, engine, state, action="stop", stop=found)
 
     def _work(self, experiment: Experiment, engine: Any, state: LoopState) -> Iterable[tuple[str, list[list[st.Key]]]]:
         yield "search", st.open_blocks(experiment, state, experiment.tasks, self.n)[:self.batch]
-        winner = goals.wants_held_back(engine, experiment, state)
+        winner = goals.wants_held_back(engine, experiment, state, looks=LOOKS)
         if winner is not None:
             names = [n for n in experiment.names if n in (winner, experiment.base)]
             yield "held_back", st.open_blocks(experiment, state, experiment.held_back, 1, names)[:self.batch]
@@ -584,8 +595,13 @@ class FakeDescriber:
             experiment, engine, state,
             candidates=[answers.candidate_entry(experiment, engine, state, n) for n in (*experiment.names, *observed)],
             tasks=self._tasks(experiment, engine), criteria=answers.criteria_means(experiment, state),
-            lost_where=self._lost(experiment, engine),
-            parts=engine.effects())
+            lost_where=self._lost(experiment, engine), parts=self._parts(engine))
+
+    def _parts(self, engine: Any) -> list[dict[str, Any]]:
+        try:
+            return engine.effects()
+        except NotBuilt:  # a thin engine
+            return []
 
     def _tasks(self, experiment: Experiment, engine: Any) -> list[dict[str, Any]]:
         names, tasks = list(experiment.names), [*experiment.tasks, *experiment.held_back]
@@ -622,7 +638,7 @@ class FakeGenerator:
         out: list[Candidate] = []
         for part, value in changes:
             parts = {**base.parts, part: value}
-            if parts not in known:
+            if not any(same_json(parts, held) for held in known):
                 known.append(parts)
                 out.append(Candidate(name=f"{base.name}+{part}={value}", parts=parts))
         return out[:int(options.get("count", 5))]

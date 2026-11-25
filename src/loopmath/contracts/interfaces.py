@@ -25,22 +25,25 @@ class NotBuilt(NotImplementedError):
 
 @dataclass(frozen=True)
 class ScoreInput:
-    """What a scorer takes. Each run is `{id, arm, task, block}`; each reading is one that `readings.select` used."""
+    """What a scorer takes. Each run is `{id, arm, task, block}`; each reading is one that `readings.select` used, and
+    each of `skipped` is one that it left out, `{id, run, judge, name, why}`, of any run of the experiment."""
 
     experiment: Experiment
     runs: tuple[Mapping[str, Any], ...]
     readings: tuple[Mapping[str, Any], ...]
+    skipped: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
 class ScoreResult:
     """What a scorer gives: each scored run's quality on 0 to 1 with its sd, the runs whose quality was cut to that
-    range, `{run, judge, why}` for a reading it could not use, and each judge's `{bias, noise, readings}`."""
+    range, the `skipped` of its input, each judge's `{bias, noise, readings}`, and the scorer's own warnings."""
 
     quality: Mapping[str, tuple[float, float]]
     cut: tuple[str, ...] = ()
     skipped: tuple[Mapping[str, Any], ...] = ()
     judges: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    warnings: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)

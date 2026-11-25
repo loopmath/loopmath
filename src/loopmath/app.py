@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import secrets
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +68,7 @@ class App:
     logs: tuple[Path, ...] = ()
     prices: str | Path | None = None
     _made: dict[str, Any] = field(default_factory=dict, repr=False)
+    _own: dict[str, str] = field(default_factory=dict, repr=False)  # the names of what was made on the spot
 
     def _get(self, name: str, *given: Any) -> Any:
         if name not in self._made:
@@ -135,9 +138,14 @@ class App:
         return self.use["live_belief"](self)
 
     def name_of(self, interface: str) -> str:
-        """The name of the implementation of an interface, for the key of a cached answer."""
+        """The name of the implementation of an interface, for the key of a cached answer. A class or a function of a
+        module has one; what is made on the spot, such as a lambda, has a name that no other application shares."""
         made = self.use[interface]
-        return f"{getattr(made, '__module__', '')}.{getattr(made, '__qualname__', type(made).__qualname__)}"
+        named = isinstance(made, type) or inspect.isfunction(made)
+        name = getattr(made, "__qualname__", type(made).__qualname__)
+        if not named or "<" in name:
+            name += "#" + self._own.setdefault(interface, secrets.token_hex(8))
+        return f"{getattr(made, '__module__', '')}.{name}"
 
     def at(self, home: str | Path | None = None, logs: Sequence[str | Path] = ()) -> "App":
         """The same application on another root folder and other log folders. With neither, it is this one."""

@@ -70,3 +70,12 @@ class TestFakePriorSource(testing.PriorSourceContract):
 class TestFakePluginHost(testing.PluginHostContract):
     def make(self):
         return fakes.FakePluginHost()
+
+
+def test_parts_are_compared_as_json():
+    found = testing.an_experiment(candidates=[{"name": "old", "base": True, "parts": {"n": 1}},
+                                              {"name": "new", "parts": {"n": True}}])
+    made = fakes.FakeGenerator().propose(found, {}, {"parts": {"n": [1.0, True, 2]}})
+    assert [c.parts for c in made] == [{"n": 2}]
+    design = fakes.FakeDesigner().design(found, [])
+    assert fakes.FakeEngine(found, design).support("old")["part_runs"] == 0

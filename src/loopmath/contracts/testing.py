@@ -13,6 +13,8 @@ from __future__ import annotations
 import copy
 import itertools
 import math
+import sys
+import threading
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -24,7 +26,7 @@ from . import experiment as experiments
 from . import prices as price_tables
 from . import state as st
 from .canon import canonical, sha256
-from .interfaces import Design, ScoreInput
+from .interfaces import Design, NotBuilt, ScoreInput
 
 # Shared pieces.
 
@@ -106,6 +108,23 @@ def play(app: Any, truth: builders.Truth, plan: builders.Plan, seed: int = 0, mo
     raise AssertionError(f"no stop after {most} answers")
 
 
+FULL_PART = ("c_by_task", "lookahead", "lookahead_pairs", "lookahead_block", "effects")
+
+
+def thin(factory: Any) -> Any:
+    """An engine factory whose engines have the thin part alone."""
+    def not_built(*given: Any, **more: Any) -> Any:
+        raise NotBuilt("the full part of the engine is not built")
+
+    def made(*given: Any, **more: Any) -> Any:
+        engine = factory(*given, **more)
+        for name in FULL_PART:
+            setattr(engine, name, not_built)
+        return engine
+
+    return made
+
+
 def _experiments(app: Any) -> list[Any]:
     pipeline.refresh(app)
     return app.store.experiments()
@@ -183,6 +202,54 @@ class LogContract:
         late = log.append([a_row("r-3")], expect=stamp)
         assert late.moved and not late.ok and not late.count("written")
         assert len(log.read(["run"])) == 2
+
+    def test_of_two_writers_that_expect_one_stamp_one_writes(self, tmp_path: Path) -> None:
+        before = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            for n in range(20):
+                logs = [self.make([tmp_path / f"a{n}"]) for _ in range(2)]
+                logs[0].append([a_row()])
+                stamp, start, reports = logs[0].stamp(), threading.Barrier(2), []
+
+                def write(which: int) -> None:
+                    start.wait()
+                    reports.append(logs[which].append([a_row(f"r-{which}x")], expect=stamp))
+
+                threads = [threading.Thread(target=write, args=(i,)) for i in range(2)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join()
+                assert sorted(r.moved for r in reports) == [False, True]
+                assert sum(r.count("written") for r in reports) == 1 and len(logs[1].read(["run"])) == 2
+        finally:
+            sys.setswitchinterval(before)
+
+    def test_an_id_names_one_line_whatever_its_kind(self, tmp_path: Path) -> None:
+        log = self.make([tmp_path / "a"])
+        report = log.append([a_row("x"), a_score("x", "x")])
+        assert [i.status for i in report.items] == ["written", "refused"] and "run" in report.items[1].reason
+        self.put_raw(tmp_path / "b", "other.jsonl", lines.to_bytes(a_row("y")) + lines.to_bytes(a_score("y", "y")))
+        both = self.make([tmp_path / "a", tmp_path / "b"])
+        assert sorted(lines.line_id(x) for x in both.read()) == ["x", "y"]
+        assert "duplicate_id" in _codes(both.diagnostics())
+        assert [i.status for i in both.append([a_score("x", "x"), a_row("y"), a_score("y", "y")]).items].count(
+            "refused") == 2
+
+    def test_a_line_that_would_undo_another_goes_alone(self, tmp_path: Path) -> None:
+        log = self.make([tmp_path / "a"])
+        one, data = builders.define_line(an_input())
+        earlier, other = builders.define_line({**an_input(), "sure": 0.9}, "2026-01-01T00:00:00+00:00")
+        unrelated, third = builders.define_line({**an_input(), "id": "exp-2"})
+        for attached in (data, other, third):
+            log.attach(attached)
+        assert log.append([one]).ok
+        for new in ([earlier, unrelated], [unrelated, earlier]):
+            report = log.append(new)
+            said = {i.id: i.status for i in report.items}
+            assert said.pop(earlier["id"]) == "refused" and said.popitem()[1] in ("written", "unchanged")
+        assert {x["id"] for x in log.read(["experiment"])} == {one["id"], unrelated["id"]}
 
     def test_a_stale_stamp_of_another_folder_counts_too(self, tmp_path: Path) -> None:
         other = self.make([tmp_path / "b"])
@@ -515,7 +582,16 @@ class ScorerContract:
         found = app.store.experiment("exp-1")
         state = st.loop_state(app.store, found)
         return ScoreInput(found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": state.counted[i].block}
-                                       for i, r in sorted(state.runs.items())), tuple(state.used))
+                                       for i, r in sorted(state.runs.items())), tuple(state.used), tuple(state.skipped))
+
+    def test_what_was_left_out_is_passed_on(self) -> None:
+        given = self.given()
+        left = given.readings[0]
+        skipped = ({"id": "s-0", "run": left["run"], "judge": left["judge"], "name": left["name"], "why": "a reason"},)
+        more = ScoreInput(given.experiment, given.runs, given.readings, skipped)
+        result = self.make().score(more)
+        assert [dict(s) for s in result.skipped] == [dict(s) for s in skipped]
+        assert dict(result.quality) == dict(self.make().score(given).quality), "it is not read again"
 
     def test_every_run_with_a_reading_has_a_quality(self) -> None:
         given = self.given()
@@ -971,6 +1047,26 @@ class PolicyContract:
         assert answer["action"] == "stop"
         assert answer["spent"]["runs_usd"] <= 6.0 + 16 * 1.6  # the first answer is given before any price is known
 
+    def test_a_thin_engine_is_enough(self) -> None:
+        app = self.app(engine=thin(fakes.FakeEngine))
+        answer = play(app, a_truth(), builders.Plan(budget={"runs": 120}), 1)
+        assert answer["stop"]["verdict"] == "adopt"
+
+    def test_a_decision_against_the_answer_borrows_no_number(self) -> None:
+        for seed, quality, did in ((1, 0.7, "keep"), (5, 0.5, "keep"), (3, 0.3, "adopt")):
+            app = self.app()
+            answer = play(app, builders.with_arm(a_truth(), "new", quality=quality), builders.Plan(budget={"runs": 12}),
+                          seed)
+            line = answers.act_line(did, answer, by="ana", at="2027-01-01T00:00:00+00:00", now=answer["as_of"],
+                                    candidate="new" if did == "adopt" else None)
+            assert app.log.append([line]).ok
+            held = pipeline.next_answer(app, "exp-1")
+            same = answer["stop"]["verdict"] == did
+            assert held["stop"]["verdict"] == did and held["numbers"] == {"decision": line["id"], "against": not same}
+            assert held["stop"]["sure"] == (answer["stop"]["sure"] if same else None)
+            assert held["stop"]["checked"] == (answer["stop"]["checked"] if same else [])
+            assert "ana" in held["stop"]["grounds"] and not answers.next_problems(held)
+
     def test_no_verdict_rests_on_an_unknown_cost(self) -> None:
         truth = builders.with_arm(a_truth(), "new", usd=None)
         plan = builders.Plan(goal={"kind": "cheapest_within_margin", "margin": 0.1}, budget={"runs": 60})
@@ -1044,6 +1140,23 @@ class DescriberContract:
         assert canonical(one) == canonical(two)
         text = printing.render(one)
         assert all(name in text for name in ("old", "new", "stray"))
+
+    def test_a_thin_engine_is_enough(self) -> None:
+        from ..app import build
+
+        app = build({"describer": self.make, "engine": thin(fakes.FakeEngine)})
+        define(app, a_truth(), builders.Plan())
+        report = pipeline.describe_answer(app, "exp-1")
+        assert not answers.describe_problems(report) and report["parts"] == []
+
+    def test_it_says_what_it_rests_on_with_no_experiment_named(self) -> None:
+        app, seen = self.seen()
+        report = pipeline.describe_answer(app, None)
+        one = pipeline.describe_answer(app, "exp-1")["rests_on"]
+        held = report["rests_on"]["experiments"]["exp-1"]
+        assert held["not_asked_runs"] >= seen.state.count(st.NOT_ASKED) - 1 and held["undeclared"] == one["undeclared"]
+        assert held["own_runs"] == sum(c["own_runs"] for c in one["candidates"].values())
+        assert "exp-1" in printing.render(report)
 
     def test_it_works_with_no_runs(self) -> None:
         from ..app import build
