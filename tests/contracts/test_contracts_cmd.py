@@ -145,6 +145,19 @@ def test_score_add_takes_scores_alone(defined):
     assert defined.json("score", "add", defined.file(testing.a_score()))["written"] == 1
 
 
+@pytest.mark.parametrize("flags", [(), ("--json",)])
+def test_a_line_whose_id_cannot_be_printed_is_refused_by_itself(defined, flags):
+    """Half a character, written as its escape, is good JSON and good UTF-8, and no id that can be said. Found by the
+    review of lane `log` in `record add`; `score add` and every other command that appends had the same."""
+    defined.json("record", "add", defined.file(testing.a_row("r-1")))
+    odd = {**testing.a_score("s-1", "r-1"), "id": "s-\udcff"}
+    path = defined.file(odd, testing.a_score("s-2", "r-1"))
+    for command in ("score", "record"):
+        out = defined(command, "add", path, *flags, code=1)
+        assert "Traceback" not in out + defined.err and "refused" in out
+    assert [line["id"] for line in defined.app.log.read() if line.get("judge")] == ["s-2"]
+
+
 def test_which_experiment(shell):
     assert "define one first" in shell.json("next", code=1)["hint"]
     for ident in ("tone-1", "tone-2"):

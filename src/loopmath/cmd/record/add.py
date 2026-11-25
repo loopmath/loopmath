@@ -12,7 +12,7 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Append the lines of a file."""
+    """Append the lines of a file. Exit 1 when a line was refused; the others are taken."""
     from ..common import append, read_lines
 
-    return append(args, app, read_lines(args.file))
+    return append(args, app, read_lines(args.file))  # a line whose id cannot be printed is refused there, as its text
