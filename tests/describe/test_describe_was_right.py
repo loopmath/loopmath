@@ -773,10 +773,10 @@ def test_over_everything_it_holds_the_decisions_of_every_experiment():
     assert [(e["decision"], e["experiment"]) for e in held["decisions"]] == [("p-1", None), (line["id"], "exp-1")]
     one, alone = held["decisions"][1], entry(app, line)
     assert one["said"] == alone["said"] and alone["held"] is True and held["decisions"][0]["why"]
-    # The pipeline passes no rows of the experiments yet. Once it does, the two lines below are: `one` is `alone` but for
-    # `now`, and the summary has `held` 1.
-    assert (one["now"], one["later"], one["held"]) == (None, [], None) and "nothing scored" in one["why"]
-    assert held["summary"]["not_known"] == 1
+    # The pipeline passes the scored rows of each experiment (contracts, 7aa3f95), so the report on everything reads
+    # the later runs as the report on the experiment does. Only today's chance is not there: no belief is made.
+    assert {**one, "now": None} == {**alone, "now": None} and one["held"] is True
+    assert held["summary"]["held"] == 1
 
 
 def whole(app, rows):
