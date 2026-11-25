@@ -181,5 +181,6 @@ def build(use: Mapping[str, Any] | None = None, home: str | Path | None = None, 
 from .decide import ThinPolicy  # noqa: E402
 from .describe import ThinDescriber  # noqa: E402
 from .experiment import PlainDesigner  # noqa: E402
+from .score import JudgeScorer  # noqa: E402
 
-REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber)
+REAL.update(designer=PlainDesigner, policy=ThinPolicy, describer=ThinDescriber, scorer=JudgeScorer)

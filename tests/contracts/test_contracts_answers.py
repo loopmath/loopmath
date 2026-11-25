@@ -217,16 +217,19 @@ def test_the_warning_about_runs_nobody_asked_for_says_how_many_the_belief_uses()
 
 
 def test_the_text_of_an_answer_names_its_fit_and_the_runs_of_a_candidate_that_is_not_listed():
-    app, _ = looked(*a_run("x-1", "stray", 0.2), *a_run("x-2", "stray", 0.4, pair="t1#2"),
-                    *a_run("y-1", "ghost", status="failed"))
+    app, _ = looked(*a_run("g-1", "new", 0.2))
     report, answer = pipeline.describe_answer(app, "exp-1"), pipeline.next_answer(app, "exp-1")
     for one in (report, answer):
         assert f"fit         {one['fit']['engine']}, {one['fit']['kind']}" in printing.render(one).splitlines()
-    text = printing.render(report).splitlines()
-    for name, runs in (("stray", 2), ("ghost", 1)):
+    other = {**report["candidates"][-1], "base": False, "listed": False}  # as a describer gives one it found in the runs
+    more = [{**other, "name": "ghost", "not_asked_runs": 1}, {**other, "name": "stray", "not_asked_runs": 2},
+            {**other, "name": "bare"}]
+    text = printing.render({**report, "candidates": [*report["candidates"], *more]}).splitlines()
+    for name, runs in (("stray", 2), ("ghost", 1), ("bare", None)):
         at = text.index(f"candidate   {name} (not listed)")
         block = text[at + 1:next(i for i in range(at + 1, len(text)) if not text[i].startswith("  "))]
-        assert f"  runs      {runs}, none of them asked for" in block
+        assert [x for x in block if x.startswith("  runs")] == \
+            ([] if runs is None else [f"  runs      {runs}, none of them asked for"])
     listed = text[text.index("candidate   new") + 1:text.index("candidate   ghost (not listed)")]
     assert not [x for x in listed if x.startswith("  runs")]
     everything = pipeline.describe_answer(app, None)

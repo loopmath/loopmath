@@ -112,8 +112,8 @@ def _describe(answer: Mapping[str, Any]) -> str:
             out.append("  parts     " + ", ".join(f"{k}={v}" for k, v in sorted(held["parts"].items())))
         out += [f"  quality   {_range(held.get('quality'))}", f"  cost      {_range(held.get('cost_usd'), True)}",
                 f"  sure      {_num(held.get('sure'))}"]
-        if not held.get("listed", True):  # a listed one has its counts under "rests on"
-            out.append(f"  runs      {held.get('not_asked_runs', 0)}, none of them asked for")
+        if not held.get("listed", True) and held.get("not_asked_runs") is not None:
+            out.append(f"  runs      {held['not_asked_runs']}, none of them asked for")  # a listed one: "rests on"
         if held.get("misfit"):
             out.append(f"  misfit    {held['misfit']}")
     for task in answer["tasks"]:

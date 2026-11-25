@@ -319,7 +319,7 @@ def test_two_experiments_and_two_scorers_do_not_share_a_report(tmp_path, capsys)
     one, two = (shell.json("score", "show", "--experiment", e) for e in ("exp-1", "exp-2"))
     assert (one["experiment"], two["experiment"]) == ("exp-1", "exp-2") and one["as_of"] == two["as_of"]
     assert len(one["runs"]) == 2 * len(two["runs"])
-    fake = Shell(build(use={"log": lambda folders: shell.app.log}, home=tmp_path / "home"), capsys)
+    fake = Shell(build(use={"log": lambda folders: shell.app.log, "scorer": "fake"}, home=tmp_path / "home"), capsys)
     other = fake.json("score", "show", "--experiment", "exp-1")
     assert other["as_of"] == one["as_of"] and other["judges"] != one["judges"]
 
