@@ -2,14 +2,14 @@
 
 A form names the run, the step and what to score. It never names the candidate: a plan with an id or a reference that
 spells out an arm, a model or a model family is refused, as when the plan is made, and so is a form with such an id in
-it. Its assignments are not looked at, which the plan numbers, nor its components and its reviewer, which are the same
-for every candidate.
+it. The numbers that `score labels` gives its assignments are no such ids.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Sequence
@@ -21,11 +21,13 @@ from ..eval.adapters.log import Tables
 from . import study, tools
 
 NOT_BLIND = ("the sheet would not be blind: {n} of {of} assignments have {what} that spells out an arm, a model or a "
-             "model family. Give the runs and the items ids and references that do not name the configuration (r001, "
-             "outputs/r001), take the study in under those ids, fit again and make a new plan")
+             "model family. Give the runs, the items and what else the form shows ids and references that do not name "
+             "the configuration (r001, outputs/r001), take the study in under those ids, fit again and make a new plan")
 CHANGED = ('the assignment "{assignment}" has another answer already, "{before}"; a row that corrects it names it in a '
            'column "replaces"')
-SHOWN = ("run", "a", "b", "step", "item")  # what a form says of a candidate's work
+NOT_ITS = ('the row "{id}" corrects "{target}", which is no answer that counts to the same question: the same '
+           'assignment, runs, step, component, item and judge')
+SHOWN = ("assignment", "run", "a", "b", "step", "component", "judge", "item")  # the ids on a form
 
 
 def blank(plan: str, fit: str, folder: Path) -> tuple[str | None, str | None]:
@@ -42,12 +44,20 @@ def blank(plan: str, fit: str, folder: Path) -> tuple[str | None, str | None]:
         offers.append(labels.Offer(row["ask"], tuple(at[p["run"]] for p in places), places[0]["step"], [], row["refs"]))
     forms, names = labels.forms(labels.Result(made, {}, {}, found, folder)), labels.naming(found)
     rows = [row for form in forms if form is not None for row in csv.DictReader(io.StringIO(form))]
-    shown = {row["assignment"] for row in rows if any(names(row.get(m) or "") for m in SHOWN)}
+    looked = SHOWN[1:] if _numbered([row["id"] for row in made["assignments"]]) else SHOWN
+    shown = {row["assignment"] for row in rows if any(names(row.get(m) or "") for m in looked)}
     named = [(labels.identifying(found, offers), "a run id or a reference"), (len(shown), "an id on the form")]
     for n, what in named:
         if n and not labels.all_simulated(found, folder, offers):
             raise study.Refused([NOT_BLIND.format(n=n, of=len(offers), what=what)])
     return forms
+
+
+def _numbered(idents: Sequence[str]) -> bool:
+    """Whether the assignments of a plan have the ids that `score labels` gives: one digest, and numbers in order."""
+    prefix = idents[0].partition("-")[0] if idents else ""
+    return bool(re.fullmatch("lb[0-9a-f]{6}", prefix)) and all(
+        ident == f"{prefix}-{n:03d}" for n, ident in enumerate(idents, 1))
 
 
 def write(out: str, readings: str | None, pairs: str | None) -> list[str]:
@@ -80,21 +90,29 @@ def read(found: Tables, forms: Sequence[str], plan: str | None) -> tuple[Tables,
         if said.code or payload.get("refused"):
             raise study.Refused([entry["reason"] for entry in payload.get("refused", [])] or [said.beside.strip()])
         after = study.read_folder(made)
-    out, changed = Tables(found.rubric, found.judges), []
+    out, wrong = Tables(found.rubric, found.judges), []
     for name, file in (("scores", C.SCORES_FILE), ("pairs", C.PAIRS_FILE)):
-        had, held = getattr(found, name), {row["id"] for row in getattr(found, name)}
-        answers = {_asked(row): row for row in scores.read_rows(had, file) if row.get("assignment") is not None}
+        had = getattr(found, name)
+        held, counts = {row["id"] for row in had}, {row["id"]: row for row in scores.read_rows(had, file)}
+        answers = {_asked(row): row for row in counts.values() if row.get("assignment") is not None}
         for row in getattr(after, name):
-            before = None if row.get("assignment") is None else answers.get(_asked(row))
-            if row["id"] in held or (before is not None and _answer(row) == _answer(before)):
+            target, before = row.get("replaces"), answers.get(_asked(row))
+            if row["id"] in held or (target is None and before is not None and _answer(row) == _answer(before)
+                                     and row.get("cost_usd") in (None, before.get("cost_usd"))):
                 continue
-            if before is not None and row.get("replaces") != before["id"]:
-                changed.append(CHANGED.format(assignment=row["assignment"], before=before["id"]))
+            if before is not None and target != before["id"]:
+                wrong.append(CHANGED.format(assignment=row["assignment"], before=before["id"]))
+                continue
+            if target is not None and (target not in counts or _asked(counts[target]) != _asked(row)):
+                wrong.append(NOT_ITS.format(id=row["id"], target=target))
                 continue
             getattr(out, name).append(row)
-            answers[_asked(row)] = row
-    if changed:
-        raise study.Refused(changed)
+            counts.pop(target, None)
+            counts[row["id"]] = row
+            if row.get("assignment") is not None:
+                answers[_asked(row)] = row
+    if wrong:
+        raise study.Refused(wrong)
     return out, payload["not_used"]
 
 

@@ -298,6 +298,73 @@ def test_a_sheet_whose_items_name_the_candidate_is_refused(shell, tmp_path):
     assert "would not be blind" in shell.err and not form.exists()
 
 
+def neutral(tmp_path, shell):
+    """A study of the log whose runs are real and name no arm, and a fit of it."""
+    folder = simulated("gated", tmp_path / "study")
+    change_rows(folder, C.RUNS_FILE, lambda rows: [{**r, "simulated": False} for r in rows])
+    shell.json("study", "import", folder, "--study", "s")
+    quick_fit(shell, "s")
+    return folder
+
+
+def test_a_sheet_whose_reviewer_names_the_candidate_is_refused(shell, tmp_path):
+    neutral(tmp_path, shell)
+    arm = sorted({r["arm"] for r in shell.tables("s").runs})[-1]
+    folder, plan, form = tmp_path / "study", tmp_path / "plan.json", tmp_path / "form.csv"
+    judges = json.loads((folder / "judges.json").read_text())
+    person = next(j for j in judges["judges"] if j["kind"] == "person")
+    judges["judges"].append({**person, "id": f"reader-{arm}"})
+    (folder / "judges.json").write_text(json.dumps(judges))
+    shell.json("study", "import", folder, "--study", "s")
+    quick_fit(shell, "s")
+    shell.json("labels", "--n", "6", "--reviewer", f"reader-{arm}", "--arms", arm, "--out", plan)
+    shell("sheet", "blank", plan, "--out", form, code=1)
+    assert "6 of 6 assignments have an id on the form" in shell.err and not form.exists()
+    shell.json("labels", "--n", "6", "--reviewer", person["id"], "--arms", arm, "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    assert arm not in form.read_text()
+
+
+def test_a_sheet_whose_assignments_name_the_candidate_is_refused(shell, tmp_path):
+    neutral(tmp_path, shell)
+    arms = {r["run"]: r["arm"] for r in shell.tables("s").runs}
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "6", "--reviewer", "reviewer", "--out", plan)
+    made = json.loads(plan.read_text())
+    prefix = made["assignments"][0]["id"].partition("-")[0]
+    named = [f"{arms[a['target']['run']]}-{n}" for n, a in enumerate(made["assignments"])]
+    numbered = [a["id"] for a in made["assignments"]]
+    for idents, fine in ((named, False), (numbered, True), ([f"a{n}" for n in range(6)], True),
+                         ([f"{prefix}-{i}" for i in named], False)):
+        made["assignments"] = [{**a, "id": i} for a, i in zip(made["assignments"], idents)]
+        C.write_document(plan, made)
+        out = tmp_path / f"{idents[0]}.csv"
+        shell("sheet", "blank", plan, "--out", out, code=0 if fine else 1)
+        assert out.exists() == fine and ("an id on the form" in shell.err) != fine
+    assert not form.exists()
+
+
+@pytest.mark.parametrize("suffix, code", [("", 0), ("{arm}", 1)])
+def test_a_sheet_whose_component_names_a_candidate_is_refused(shell, tmp_path, suffix, code):
+    folder = simulated("gated", tmp_path / "study")
+    arm = sorted({r["arm"] for r in rows_of(folder, C.RUNS_FILE)})[-1]
+    change_rows(folder, C.RUNS_FILE, lambda rows: [{**r, "simulated": False} for r in rows])
+    rubric = (folder / "rubric.json").read_text()
+    old = json.loads(rubric)["components"][0]["id"]
+    new = old + suffix.format(arm=arm)
+    (folder / "rubric.json").write_text(rubric.replace(f'"{old}"', f'"{new}"'))
+    change_rows(folder, C.SCORES_FILE, lambda rows: [{**r, "component": new} if r["component"] == old else r
+                                                     for r in rows])
+    if (folder / "value.json").exists():
+        (folder / "value.json").write_text((folder / "value.json").read_text().replace(f'"{old}"', f'"{new}"'))
+    shell.json("study", "import", folder, "--study", "s")
+    quick_fit(shell, "s")
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "6", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form, code=code)
+    assert form.exists() == (code == 0) and (code == 0 or "an id on the form" in shell.err)
+
+
 def change_one(form, rubric, **more):
     """Change the answer of the first row of a form that has been read, and set some other cells of that row."""
     with open(form, newline="") as held:
@@ -341,6 +408,84 @@ def test_a_changed_answer_of_a_form_is_refused_unless_it_is_a_correction(shell, 
     change_one(form, rubric, replaces=held["id"], value=str(held["value"]), observed_at="2026-12-30T09:00:00-08:00")
     shell("sheet", "read", form, "--plan", plan, code=1)  # what it names is not the answer that is read
     assert mine[0]["id"] in shell.err and shell.stamp() == stamp
+
+
+def read_once(shell, tmp_path):
+    """A form that was filled and read: its file, its rows, and the plan."""
+    plan, form = tmp_path / "plan.json", tmp_path / "form.csv"
+    shell.json("labels", "--n", "8", "--reviewer", "reviewer", "--out", plan)
+    shell("sheet", "blank", plan, "--out", form)
+    rows = fill(form, shell.tables("s").rubric)
+    shell.json("sheet", "read", form, "--plan", plan)
+    return plan, form, rows
+
+
+def sheet_of(form, rows):
+    """Write rows as a form."""
+    with open(form, "w", newline="") as held:
+        out = csv.DictWriter(held, list({k: None for r in rows for k in r}))
+        out.writeheader()
+        out.writerows(rows)
+
+
+def answer_to(shell, row):
+    """The answers of the log to a row of a form that count."""
+    live, _ = C.live(shell.tables("s").scores)
+    return [r for r in live if (r.get("assignment"), r["component"], r.get("item") or "") == (
+        row["assignment"], row["component"], row["item"])]
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_correction_of_the_answer_to_another_question_is_refused(shell, blind, tmp_path, asked):
+    """The first answer to an assignment, and an answer to none, that name the answer to another one."""
+    plan, form, rows = read_once(shell, tmp_path)
+    other, = answer_to(shell, rows[0])
+    new = next(r for r in rows if r["run"] != rows[0]["run"])
+    blank = {**new, "observed_at": "2026-12-30T09:00:00-08:00", "replaces": other["id"], "id": "new"}
+    if asked:
+        again = json.loads(plan.read_text())
+        row = next(a for a in again["assignments"] if a["id"] == new["assignment"])
+        again["assignments"] = [{**row, "id": "other"}]
+        C.write_document(plan, again)
+        blank["assignment"] = "other"
+    else:
+        blank["assignment"] = ""
+    sheet_of(form, [blank])
+    stamp = shell.stamp()
+    shell("sheet", "read", form, *(["--plan", plan] if asked else []), code=1)
+    assert '"new"' in shell.err and other["id"] in shell.err and "same question" in shell.err
+    assert shell.stamp() == stamp and [r["id"] for r in answer_to(shell, rows[0])] == [other["id"]]
+
+
+def test_a_correction_of_what_an_answer_cost_is_kept(shell, blind, tmp_path):
+    plan, form, rows = read_once(shell, tmp_path)
+    first, = answer_to(shell, rows[0])
+    at = "2026-12-30T09:00:00-08:00"
+    sheet_of(form, [{**rows[0], "id": "c1", "replaces": first["id"], "cost_usd": "0.10", "observed_at": at}])
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 1
+    sheet_of(form, [{**rows[0], "id": "c2", "replaces": "c1", "cost_usd": "1.00", "observed_at": at}])
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 1
+    held, = answer_to(shell, rows[0])
+    assert (held["id"], held["cost_usd"], held["value"]) == ("c2", 1.0, first["value"])
+    stamp = shell.stamp()
+    assert shell.json("sheet", "read", form, "--plan", plan)["new"]["scores"] == 0 and shell.stamp() == stamp
+    sheet_of(form, [{**rows[0], "id": "c3", "replaces": "", "cost_usd": "2.00", "observed_at": at}])
+    shell("sheet", "read", form, "--plan", plan, code=1)  # another cost, and no word of what it corrects
+    assert '"c2"' in shell.err and shell.stamp() == stamp
+    sheet_of(form, [{**rows[0], "id": "c4", "replaces": "c1", "cost_usd": "2.00", "observed_at": at}])
+    shell("sheet", "read", form, "--plan", plan, code=1)  # what it names does not count any more
+    assert '"c2"' in shell.err and shell.stamp() == stamp
+
+
+def test_an_answer_without_an_assignment_corrects_one_like_it(shell, blind, tmp_path):
+    _, form, rows = read_once(shell, tmp_path)
+    plain = {**rows[0], "assignment": "", "observed_at": "2026-12-30T09:00:00-08:00"}
+    sheet_of(form, [{**plain, "id": "p1", "replaces": ""}])
+    assert shell.json("sheet", "read", form)["new"]["scores"] == 1
+    sheet_of(form, [{**plain, "id": "p2", "replaces": "p1"}])
+    assert shell.json("sheet", "read", form)["new"]["scores"] == 1
+    live, gone = C.live(shell.tables("s").scores)
+    assert "p1" in {e["id"] for e in gone} and "p2" in {r["id"] for r in live}
 
 
 def test_two_answers_to_one_question_on_a_form_are_refused(shell, blind, tmp_path):
