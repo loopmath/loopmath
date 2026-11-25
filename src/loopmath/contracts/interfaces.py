@@ -50,13 +50,20 @@ class ScoreResult:
 @dataclass(frozen=True)
 class Design:
     """How candidates become model columns. `keys` maps every name, a listed candidate's or an observed arm's, to its
-    key; names with identical parts share one. `listed` are the keys of listed candidates, which alone can win."""
+    key; names with identical parts share one. `listed` are the keys of listed candidates, which alone can win.
+
+    `terms` says what each column marks, in the order of `columns`. An entry is the terms that the column is the
+    product of, and a term is `{part: value}`, with the value as a candidate states it. A column of one part has one
+    term with one part. Parts that always change together and are fitted as one are one term with several parts. An
+    interaction has two terms. A key has 1 in a column when its parts have every value of every term, and 0 otherwise.
+    A column that stands for more than one thing says the first here and the others in `merged`."""
 
     keys: Mapping[str, str]
     listed: tuple[str, ...]
     parts: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)  # by key
     columns: tuple[str, ...] = ()
     rows: Mapping[str, tuple[float, ...]] = field(default_factory=dict)  # by key, one number per column
+    terms: tuple[tuple[Mapping[str, Any], ...], ...] = ()  # by column: the terms it is the product of
     merged: tuple[Mapping[str, Any], ...] = ()  # {parts, why}
     known_spread: tuple[str, ...] = ()  # the parts whose spread a prior knows
     cost_hints: Mapping[str, float] = field(default_factory=dict)  # by key
@@ -69,6 +76,12 @@ class Design:
     def names_of(self, key: str) -> tuple[str, ...]:
         """The names that share a key."""
         return tuple(n for n, k in self.keys.items() if k == key)
+
+    def part_of(self, column: int) -> tuple[str, Any] | None:
+        """The part and the value that a column alone is for. None for a column of more than one part: parts that
+        change together, or an interaction. None also for a design made by hand that states no terms."""
+        terms = self.terms[column] if column < len(self.terms) else ()
+        return next(iter(terms[0].items())) if len(terms) == 1 and len(terms[0]) == 1 else None
 
 
 # The log and the store.
