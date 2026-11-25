@@ -2,13 +2,17 @@
 
 import argparse
 import json
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from loopmath.app import build
 from loopmath.cmd import generate as shared
-from loopmath.contracts import lines
+from loopmath.contracts import lines, pipeline, prices
 from loopmath.contracts.experiment import Candidate
+from loopmath.generate import Edits, Proposal
 
 ROOT = Path(__file__).resolve().parents[2]
 FLOW = ROOT / "examples/flows/lit-brief/flow.ocp.json"
@@ -125,6 +129,73 @@ def test_a_log_that_moves_is_read_again(shell, monkeypatch):
     monkeypatch.setattr(shell.app.log, "append", moving)
     got = shell.json("generate", "edits", "--part", "tool", "t2", "t3", "--add")
     assert names(got) == ["tool=t3"] and shell.experiment().names == ("old", "theirs", "tool=t3")
+
+
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_refresh_that_ends_late_does_not_hide_a_candidate(shell, tmp_path, monkeypatch, folder):
+    """A refresh of the same application reads the log before a candidate is added, and ends after the report is made.
+    The store then holds the older state again, in which the candidate is not there."""
+    shell.define(OLD)
+    if not folder:
+        shell.app = build(home=None, logs=(tmp_path / "home" / "log",))
+    log, real = shell.app.log, pipeline.describe_answer
+    before = log.snapshot()
+    table = prices.load(shell.app.prices)
+    reads, goes = threading.Event(), threading.Event()
+
+    def read():
+        reads.set()
+        assert goes.wait(30)
+        return before
+
+    late = threading.Thread(target=lambda: shell.app.store.refresh(
+        SimpleNamespace(snapshot=read, attached=log.attached), table))
+    late.start()
+    assert reads.wait(30)
+    assert log.append([{"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate", "id": "e_1",
+                        "experiment": "exp-1", "candidate": {"name": "theirs", "parts": {**OLD[1], "tool": "t2"}},
+                        "at": "2026-11-02T00:00:00+00:00"}]).ok
+
+    def then_the_late_one_ends(app, *given):
+        answer = real(app, *given)
+        goes.set()
+        late.join(30)
+        assert app.store.experiment("exp-1").names == ("old",)
+        return answer
+
+    monkeypatch.setattr(pipeline, "describe_answer", then_the_late_one_ends)
+    got = shell.json("generate", "edits", "--part", "tool", "t2", "--add")
+    assert got["candidates"] == [] and got["added"] is None
+    assert shell.experiment().names == ("old", "theirs")
+
+
+def test_a_log_that_moves_after_the_report_is_read_again(shell, monkeypatch):
+    shell.define(OLD)
+    real, calls = pipeline.describe_answer, []
+
+    def then_it_moves(app, *given):
+        answer = real(app, *given)
+        calls.append(answer["as_of"]["log"])
+        if len(calls) == 1:
+            assert app.log.append([{"schema": "loopmath.log/0.1", "kind": "experiment", "event": "candidate",
+                                    "id": "e_1", "experiment": "exp-1", "at": "2026-11-02T00:00:00+00:00",
+                                    "candidate": {"name": "theirs", "parts": {**OLD[1], "tool": "t2"}}}]).ok
+        return answer
+
+    monkeypatch.setattr(pipeline, "describe_answer", then_it_moves)
+    got = shell.json("generate", "edits", "--part", "tool", "t2", "t3")
+    assert names(got) == ["tool=t3"] and len(set(calls)) == len(calls) == 2
+
+
+def test_a_generator_is_given_the_experiment_and_the_report_of_one_stamp(shell, monkeypatch):
+    shell.define(OLD, ("new", {"prompt": "v2"}))
+    shell.json("generate", "edits", "--part", "tool", "t2", "--add")
+    seen = []
+    monkeypatch.setattr(Edits, "proposal", lambda self, *given: seen.append(given) or Proposal())
+    shell.json("generate", "edits", "--part", "tool", "t3", "--add")
+    [(found, report, _)] = seen
+    assert found == shell.experiment() and found.names == ("old", "new", "tool=t2")
+    assert report["as_of"]["log"] == shell.app.log.snapshot().stamp
 
 
 def test_a_log_that_never_stands_still(shell, monkeypatch):

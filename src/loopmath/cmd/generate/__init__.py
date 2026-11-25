@@ -30,8 +30,9 @@ def flow(args: Any) -> dict[str, Any]:
 
 
 def give(args: Any, app: Any, how: str, generator: Any, more: Mapping[str, Any]) -> int:
-    """Ask a generator for candidates, print them, and add them when that was asked for. The lines are written only to
-    the log that the candidates were made from, so no candidate is added twice."""
+    """Ask a generator for candidates, print them, and add them when that was asked for. The report and the experiment
+    are of one stamp of the log, and the lines are written only to the log of that stamp, so no candidate is added
+    twice."""
     from ...contracts import pipeline
     from ...output import EXIT_LOCKED, EXIT_OK, EXIT_USER
     from ..common import Stop, emit, experiment_of
@@ -39,13 +40,15 @@ def give(args: Any, app: Any, how: str, generator: Any, more: Mapping[str, Any])
     ident, report = experiment_of(args, app), None
     for _ in range(pipeline.TRIES):
         answer = pipeline.describe_answer(app, ident)
-        found = app.store.experiment(ident)
+        stamp, found = _at(app.log, ident)
+        if found is None or stamp != answer["as_of"]["log"]:
+            continue
         try:
             got, said = _ask(generator, found, answer, {**_options(args, found), **more})
             lines = [_line(ident, one) for one in got]
         except ValueError as exc:
             raise Stop(str(exc), EXIT_USER) from None
-        report = app.log.append(lines, expect=answer["as_of"]["log"]) if args.add and lines else None
+        report = app.log.append(lines, expect=stamp) if args.add and lines else None
         if report is None or not report.moved:
             break
     else:
@@ -56,6 +59,16 @@ def give(args: Any, app: Any, how: str, generator: Any, more: Mapping[str, Any])
                "added": None if report is None else report.to_dict()}
     emit(args, payload, _text(payload))
     return EXIT_OK if report is None or report.ok else EXIT_USER
+
+
+def _at(log: Any, ident: str) -> tuple[str, Any]:
+    """The stamp of the log, and the experiment that the lines of that stamp give. It is the one that a store at that
+    stamp holds. The application's store does not tell: another call may refresh it between its stamp and its
+    experiment, to a newer state or back to an older one."""
+    from ...contracts.lines import resolve
+
+    snapshot = log.snapshot()
+    return snapshot.stamp, resolve(snapshot.lines, log.attached).experiments.get(ident)
 
 
 def _ask(generator: Any, found: Any, report: Any, given: Mapping[str, Any]) -> tuple[list[Any], list[dict[str, Any]]]:
