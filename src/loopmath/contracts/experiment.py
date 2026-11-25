@@ -149,8 +149,9 @@ class BadInput(ValueError):
 # The input file.
 
 
-def input_problems(given: Any) -> list[str]:
-    """Every problem with an input file, each naming its member."""
+def input_problems(given: Any, units: bool = True) -> list[str]:
+    """Every problem with an input file, each naming its member. `units` is whether its goal is in the units of the
+    score, as a customer writes it, or on 0 to 1, as a document holds it."""
     if not isinstance(given, Mapping):
         return ["the input is a JSON object"]
     out: list[str] = []
@@ -173,7 +174,7 @@ def input_problems(given: Any) -> list[str]:
         _task_problems(tasks, out)
     names = _candidate_list(given.get("candidates"), out, members)
     scores = _scoring_list(given.get("scoring"), out, members)
-    _goal_problems(given.get("goal"), scores, out, members)
+    _goal_problems(given.get("goal"), scores if units else dict.fromkeys(scores, {}), out, members)
     _judge_problems(given.get("judges"), scores, out, members)
     budget = given.get("budget")
     if budget is not None and members(budget, ("usd", "runs"), "budget"):
@@ -424,7 +425,7 @@ def _objective(goal: Mapping[str, Any]) -> dict[str, Any]:
     kind, score = goal["kind"], goal["score"]
     if kind == "cheapest_within_margin":
         return {"kind": kind, "score": score, "margin": goal["margin"]}
-    if kind == "best_under_cost" and goal["cost_cap_usd"] is None:
+    if kind == "best_under_cost" and goal.get("cost_cap_usd") is None:
         return {"kind": "best_quality", "score": score}
     if kind == "best_under_cost":
         return {"kind": kind, "score": score, "cost_cap_usd": goal["cost_cap_usd"]}
@@ -475,21 +476,24 @@ def document_problems(doc: Any) -> list[str]:
     out += [f"flow.ext.{EXPERIMENT_KEY}: {why}" for why in exts.problems(EXPERIMENT_KEY, ext)]
     if out:
         return out
-    names, scores = [c["name"] for c in ext["candidates"]], [s["name"] for s in ext["scoring"]]
-    base = [c["name"] for c in ext["candidates"] if c.get("base")]
-    for what, several in (("candidates", names), ("scoring", scores)):
-        out += [f"{what}: {n!r} is there twice" for n in sorted({n for n in several if several.count(n) > 1})]
-    if ([ext["goal"].get("base")] if ext["goal"].get("base") is not None else []) != base:
+    out = input_problems(_as_input(flow, ext), units=False)
+    base = ext["goal"].get("base")
+    if [c["name"] for c in ext["candidates"] if c.get("base")] != ([] if base is None else [base]):
         out.append("goal.base: not the one candidate marked as the base")
-    out += [f"scoring.{s['name']}.range: {why}" for s in ext["scoring"] if s["scale"] == "linear"
-            if (why := range_problem(s.get("range"))) is not None]
-    out += [f"{where}: {n!r} is not a score of the experiment" for where, n in
-            [("goal.score", ext["goal"]["score"]),
-             *(("judges", j["score"]) for j in flow["judges"] if j.get("score"))] if n not in scores]
-    needs = {"cheapest_within_margin": "margin", "cost_per_accepted": "accept_at"}.get(ext["goal"]["kind"])
-    if needs is not None and ext["goal"].get(needs) is None:
-        out.append(f"goal.{needs}: missing")
-    return out
+    names = [c["name"] for c in ext.get("criteria") or ()]
+    return out + [f"criteria: {n!r} is there twice" for n in sorted({n for n in names if names.count(n) > 1})]
+
+
+def _as_input(flow: Mapping[str, Any], ext: Mapping[str, Any]) -> dict[str, Any]:
+    """A document as the input that says the same, but for the goal's numbers: one set of rules holds for both."""
+    inputs = flow["inputs"]
+    same = ("scoring", "candidates", "budget", "usd_per_point", "usd_per_minute", "sure", "min_runs", "held_back_use",
+            "seed", "task_weights")
+    return {**{m: ext.get(m) for m in same}, "id": flow.get("id"),
+            "tasks": {"ids": inputs.get("ids"), "held_back": inputs.get("holdout"), "ref": inputs.get("ref")},
+            "goal": {m: v for m, v in ext["goal"].items() if m != "base"},
+            "judges": [{"id": j.get("id"), "score": j.get("score")} for j in flow["judges"]],
+            "criteria": {c["name"]: c["weight"] for c in ext.get("criteria") or ()} or None}
 
 
 def read(doc: Mapping[str, Any], lines: Iterable[Mapping[str, Any]] = ()) -> Experiment:

@@ -149,6 +149,15 @@ def test_a_goal_and_an_objective_that_disagree_are_named():
     (lambda f, e: e["scoring"][0].update(range=[5, 1]), "range"), (lambda f, e: f.pop("inputs"), "inputs"),
     (lambda f, e: f.pop("acceptance_rule"), "acceptance_rule"), (lambda f, e: f.update(judges=[]), "judges"),
     (lambda f, e: e.update(budget=3), "budget"),
+    (lambda f, e: e.update(criteria=[{"name": "tone", "weight": None}]), "criteria"),
+    (lambda f, e: e.update(criteria=[{"name": "tone", "weight": 0}]), "at least one above 0"),
+    (lambda f, e: e.update(criteria=[{"name": "tone", "weight": 1}, {"name": "tone", "weight": 2}]), "there twice"),
+    (lambda f, e: e.update(task_weights={"t9": 1}), "task_weights"), (lambda f, e: e.update(min_runs=6.0), "min_runs"),
+    (lambda f, e: e["budget"].update(usd=0), "budget.usd"), (lambda f, e: e.update(usd_per_point=10 ** 400), "usd_per"),
+    (lambda f, e: e["goal"].update(margin=0.1, kind="best_under_cost"), "goal.margin"),
+    (lambda f, e: e["goal"].update(kind="best_under_cost", cost_cap_usd=0), "cost_cap_usd"),
+    (lambda f, e: f["inputs"].update(holdout=["t9"]), "'t9' is not among inputs.ids"),
+    (lambda f, e: f["inputs"].update(ids=["t1", "t1"], holdout=[]), "lists 't1' twice"),
 ])
 def test_a_flow_with_a_member_missing_is_no_experiment(change, says):
     doc = experiments.from_input(given(GOALS[0][0]))
@@ -158,6 +167,48 @@ def test_a_flow_with_a_member_missing_is_no_experiment(change, says):
     assert says in " ".join(experiments.document_problems(doc))
     with pytest.raises(ValueError, match=says):
         experiments.read(doc)
+
+
+def document_with(**change):
+    doc = experiments.from_input(given(GOALS[0][0], scoring=[{"name": "quality", "scale": "fraction"}]))
+    for member, value in change.items():
+        held = doc["flow"]["ext"][experiments.EXPERIMENT_KEY]
+        *path, last = member.split("__")
+        for step in path:
+            held = held[int(step) if step.isdigit() else step]
+        if value is ...:
+            held.pop(last)
+        else:
+            held[last] = value
+    doc["flow"]["digest"] = flow_digest(doc["flow"])
+    return doc
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"goal__cost_cap_usd": ...}, None), ({"scoring__0__range": [0, 100]}, "a fraction goes from 0 to 1"),
+    ({"scoring__0__range": [0, 1]}, None), ({"criteria": [{"name": "tone", "weight": None}]}, "criteria"),
+    ({"goal__margin": ..., "goal__accept_at": ..., "seed": ..., "sure": ..., "criteria": ...}, None),
+    ({"task_weights": ...}, None),
+])
+def test_a_definition_is_read_or_refused_alone(change, says):
+    """What `document_problems` lets through, every later step can read. A definition never stops another line."""
+    from loopmath.app import build
+    from loopmath.contracts import builders, fakes, pipeline, testing
+
+    doc = document_with(**change)
+    data = canonical(doc).encode()
+    line, _ = builders.define_line(given(GOALS[0][0]))
+    log = fakes.FakeLog()
+    report = log.append([{**line, "document": {"sha256": log.attach(data)}}, testing.a_row("r-1")])
+    assert [i.status for i in report.items] == ["refused" if says else "written", "written"]
+    if says:
+        assert says in report.items[0].reason
+        return
+    log.append([testing.a_row("r-2", experiment=line["experiment"], arm="new", pair="t1#1"),
+                testing.a_score("s-1", "r-2", value=0.8)])
+    app = build({"log": lambda folders: log})
+    assert pipeline.look(app, line["experiment"]).scores.quality["r-2"][0] == 0.8
+    assert pipeline.next_answer(app, line["experiment"]) and pipeline.describe_answer(app, line["experiment"])
 
 
 def test_parts_are_compared_as_json():
