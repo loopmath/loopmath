@@ -14,7 +14,7 @@ from loopmath.app import build
 from loopmath.cmd import entry
 from loopmath.cmd.self.plugins import attach
 from loopmath.contracts import testing
-from loopmath.plugin import load_plugins
+from loopmath.plugin import GROUP, load_plugins
 
 README = SAMPLE.parent / "README.md"
 BROKEN = "raise RuntimeError('no good')"
@@ -219,7 +219,7 @@ def test_the_list(shell, sample, module):
     text = run("self", "plugins", "list")
     assert "not used    broken-list\n            RuntimeError: no good\n" in text
     assert "installed   sample\n            commands: record count\n" in text
-    assert "can add     harness: tune a harness (loopmath self plugins add harness)" in text
+    assert "later       harness: tune a harness (not published yet)" in text
     assert run("self", "plugins") == text
 
 
@@ -235,9 +235,17 @@ def test_the_list_on_the_fake_host(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["plugins"] == []
 
 
+@pytest.fixture
+def published(monkeypatch):
+    """Every plugin of ours, as if it were published."""
+    from loopmath.plugin import KNOWN
+
+    monkeypatch.setattr("loopmath.plugin.KNOWN", {name: k._replace(published=True) for name, k in KNOWN.items()})
+
+
 @pytest.mark.parametrize("kind, starts", [("uv", "uv tool install loopmath --with loopmath-harness"),
                                           ("pipx", "pipx inject loopmath loopmath-harness"), ("pip", None)])
-def test_add_prints_one_command(kind, starts, shell, monkeypatch):
+def test_add_prints_one_command(kind, starts, shell, monkeypatch, published):
     monkeypatch.setattr("loopmath.update.installer", lambda: kind)
     run = shell()
     text = run("self", "plugins", "add", "harness")
@@ -248,7 +256,7 @@ def test_add_prints_one_command(kind, starts, shell, monkeypatch):
                      "command": text.strip(), "installed": False}
 
 
-def test_add_runs_nothing(shell, monkeypatch):
+def test_add_runs_nothing(shell, monkeypatch, published):
     for name in ("run", "Popen", "call", "check_call", "check_output"):
         monkeypatch.setattr(subprocess, name, lambda *a, **k: pytest.fail("a command was run"))
     monkeypatch.setattr("os.system", lambda *a: pytest.fail("a command was run"))
@@ -260,11 +268,6 @@ def test_add_of_one_that_is_not_known(shell):
     failed = run.json("self", "plugins", "add", "harnes", code=2)
     assert "did you mean 'harness'" in failed["error"] and "adapters, harness, ocp-old, research" in failed["hint"]
     run("self", "plugins", "add", code=2)
-
-
-def test_add_of_one_that_is_there(shell, module):
-    made = module("plug_there", "def join(host):\n    pass")
-    assert shell(point(made.value, "harness")).json("self", "plugins", "add", "harness")["installed"] is True
 
 
 # The page.
@@ -299,10 +302,61 @@ def test_the_page_names_every_plugin_of_ours():
     from loopmath.plugin import KNOWN
 
     rows = re.findall(r"^\| `([a-z-]+)` \| `([a-z-]+)` \| (.*) \|$", README.read_text(), re.M)
-    assert {name: (package, says) for name, package, says in rows} == KNOWN
+    assert {name: (package, says) for name, package, says in rows} == {name: k[:2] for name, k in KNOWN.items()}
+    if not any(k.published for k in KNOWN.values()):
+        assert "None of them is published yet" in README.read_text()
 
 
 def test_no_dash_as_punctuation():
     dashes = "".join(map(chr, (0x2013, 0x2014)))
     for path in (README, *SAMPLE.rglob("*.py")):
         assert not re.search(f" - |[{dashes}]", path.read_text()), path
+
+
+# A host with nothing but the three calls of the contract.
+
+
+class Bare:
+    def add_command(self, group, name, add):
+        pass
+
+    add_generator = add_adapter = add_command
+
+
+def test_a_host_that_lists_nothing_breaks_no_command(shell):
+    run = shell(host=Bare)
+    assert run.json("record", "check")["ok"] is True and run.err == ""
+    assert run.json("self", "plugins", "list")["plugins"] == []
+
+
+# What is installed, and what is published.
+
+
+@pytest.mark.parametrize("package_name, entry, there", [
+    ("study-tools", "research", False), ("loopmath-research", "research", True), ("Loopmath_Research", "other", True),
+    ("loopmath.research", "research", True), ("loopmath-research-more", "research", False)])
+def test_a_plugin_of_ours_is_known_by_its_package(package_name, entry, there, package, module, shell, published):
+    made = module("plug_research", "def join(host):\n    pass")
+    package(package_name, f"[{GROUP}]\n{entry} = {made.value}\n")
+    run = shell(host=load_plugins)
+    (known,) = [k for k in run.json("self", "plugins", "list")["known"] if k["name"] == "research"]
+    assert known["installed"] is there and known["published"] is True
+    assert run.json("self", "plugins", "add", "research")["installed"] is there
+
+
+def test_what_is_not_published_is_not_advertised(shell):
+    run = shell()
+    for known in run.json("self", "plugins", "list")["known"]:
+        assert known["published"] is False
+        failed = run.json("self", "plugins", "add", known["name"], code=2)
+        assert "not published yet" in failed["error"]
+        run("self", "plugins", "add", known["name"], code=2)
+        assert "install" not in run.err
+    text = run("self", "plugins", "list")
+    assert text.count("not published yet") == 4 and "self plugins add" not in text
+
+
+def test_what_is_published_is_advertised(shell, published):
+    run = shell()
+    assert "can add     harness: tune a harness (loopmath self plugins add harness)" in run("self", "plugins", "list")
+    assert run("self", "plugins", "add", "research").endswith(" loopmath-research\n")

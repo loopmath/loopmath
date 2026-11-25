@@ -34,31 +34,36 @@ def wired():
 WIRED = wired()
 
 
-class Shell:
-    """Runs a command line in this process, with the lines in place that `cmd.entry.main` needs. They are the change that
-    the lane asks for in its report: after `parser()`, put the plugins' commands in and print the warnings."""
+def main(argv, app=None):
+    """`cmd.main` with the lines in place that it needs. They are the change that the lane asks for in its report: after
+    `parser()`, put the plugins' commands in and print the warnings."""
+    plain = entry.parser
 
-    def __init__(self, app, monkeypatch, capsys):
-        self.app, self.monkeypatch, self.capsys, self.err = app, monkeypatch, capsys, ""
+    def whole():
+        entry.parser = plain  # `main` asks first; a command gets the plain one
+        made = plain()
+        for warning in attach(made, app) if not WIRED else ():
+            print(f"warning: {warning['text']}", file=sys.stderr)
+        return made
+
+    entry.parser = whole
+    try:
+        return cmd.main([str(a) for a in argv], app)
+    except SystemExit as exc:
+        return exc.code or 0
+    finally:
+        entry.parser = plain
+
+
+class Shell:
+    """Runs a command line in this process, and gives what it prints."""
+
+    def __init__(self, app, capsys):
+        self.app, self.capsys, self.err = app, capsys, ""
 
     def __call__(self, *argv, code=0):
-        plain = entry.parser
-
-        def whole():
-            self.monkeypatch.setattr(entry, "parser", plain)  # `main` asks first; a command gets the plain one
-            made = plain()
-            for warning in attach(made, self.app) if not WIRED else ():
-                print(f"warning: {warning['text']}", file=sys.stderr)
-            return made
-
         self.capsys.readouterr()
-        self.monkeypatch.setattr(entry, "parser", whole)
-        try:
-            got = cmd.main([str(a) for a in argv], self.app)
-        except SystemExit as exc:
-            got = exc.code or 0
-        finally:
-            self.monkeypatch.setattr(entry, "parser", plain)
+        got = main(argv, self.app)
         out, self.err = self.capsys.readouterr()
         assert got == code, (argv, got, out, self.err)
         return out

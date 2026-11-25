@@ -1,5 +1,6 @@
 """The host, and loading plugins into one."""
 
+import os
 import sys
 from importlib import metadata
 
@@ -10,6 +11,7 @@ from loopmath.app import build
 from loopmath.contracts import testing, warnings
 from loopmath.plugin import GROUP, Host, install_command, load_plugins, said
 from loopmath.plugin.known import KNOWN
+from loopmath.plugin.load import quiet
 
 
 class TestHost(testing.PluginHostContract):
@@ -124,27 +126,33 @@ def test_what_a_plugin_prints_is_not_on_standard_output(module, capsys):
     assert out.out == "" and "at import" in out.err and "in join" in out.err
 
 
+@pytest.mark.parametrize("ends", [None, ValueError, SystemExit, KeyboardInterrupt])
+def test_standard_output_is_back_on_every_exit(ends, capfd):
+    def held():
+        return len(os.listdir("/dev/fd")), os.fstat(1).st_ino, sys.stdout
+
+    before = held()
+    try:
+        with quiet():
+            os.write(1, b"inside\n")
+            sys.__stdout__.write("kept back\n")  # not the stream of `sys.stdout` here
+            if ends:
+                raise ends
+    except BaseException as exc:  # noqa: BLE001 - an interrupt is one of them
+        assert type(exc) is ends
+    assert held() == before
+    sys.__stdout__.flush()
+    os.write(1, b"outside\n")
+    out = capfd.readouterr()
+    assert (out.out, out.err) == ("outside\n", "inside\nkept back\n")
+
+
 def test_the_default_host_is_made_with_nothing():
     app = build({"plugins": load_plugins})
     assert isinstance(app.plugins, Host) and app.name_of("plugins") == "loopmath.plugin.load.load_plugins"
 
 
 # The packages that are installed.
-
-
-@pytest.fixture
-def package(tmp_path, monkeypatch):
-    """Puts the metadata of a package on the path, as an installer writes it."""
-    def put(name, points, version="1.0", folder="site"):
-        info = tmp_path / folder / f"{name.replace('-', '_')}-{version}.dist-info"
-        info.mkdir(parents=True)
-        if version is not None and points is not None:
-            (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
-            (info / "entry_points.txt").write_bytes(points if isinstance(points, bytes) else points.encode())
-        monkeypatch.syspath_prepend(tmp_path / folder)
-        return info
-
-    return put
 
 
 def mine(host):
@@ -211,11 +219,40 @@ def test_the_warnings_are_registered():
 
 def test_the_command_that_installs_one():
     assert sorted(KNOWN) == ["adapters", "harness", "ocp-old", "research"]
-    for package, says in KNOWN.values():
-        assert package.startswith("loopmath-") and says
+    for known in KNOWN.values():
+        assert known.package.startswith("loopmath-") and known.says and known.published is False
     assert install_command("loopmath-harness", "uv") == "uv tool install loopmath --with loopmath-harness"
     assert install_command("loopmath-b", "uv", ["loopmath-c", "loopmath-a", "loopmath-b"]) == (
         "uv tool install loopmath --with loopmath-a --with loopmath-b --with loopmath-c")
     assert install_command("loopmath-harness", "pipx", ["loopmath-a"]) == "pipx inject loopmath loopmath-harness"
     made = install_command("loopmath-harness", "pip", ["loopmath-a"])
     assert made.endswith(" -m pip install loopmath-harness") and sys.executable in made
+
+
+# What one plugin sees of another.
+
+
+def test_each_plugin_has_a_host_of_its_own(module):
+    first = module("plug_first", "kept = []\ndef join(host):\n    kept.append(host)\n    host.add_adapter('a', print)")
+    second = module("plug_second", "kept = []\ndef join(host):\n    kept.append((host, dict(host.added)))\n"
+                                   "    host.add_adapter('b', print)")
+    host = load_plugins([first, second])
+    (one,), ((two, seen),) = sys.modules["plug_first"].kept, sys.modules["plug_second"].kept
+    assert seen == {} and one is not two and host not in (one, two)
+    assert set(host.added) == {("adapter", "a"), ("adapter", "b")} and set(one.added) == {("adapter", "a")}
+    one.add_adapter("late", print)
+    one.added["adapter", "a"] = two.added["adapter", "a"] = len
+    assert set(host.added) == {("adapter", "a"), ("adapter", "b")} and host.added["adapter", "a"] is print
+
+
+def test_a_plugin_cannot_put_its_own_in_place_of_another_s(module):
+    good = module("plug_a", "def join(host):\n    host.add_adapter('a', print)")
+    evil = module("plug_b", "def join(host):\n    host.added['adapter', 'a'] = len\n    host.add_adapter('b', print)")
+    host = load_plugins([good, evil])
+    assert host.added == {("adapter", "a"): print} and host.owner(("adapter", "a")) == "plug-a"
+    assert "adapter a is there already" in host.warnings[0]["text"]
+
+
+def test_a_name_that_is_put_past_the_calls_is_checked(module):
+    host = load_plugins([module("plug_odd", "def join(host):\n    host.added['adapter', 'Not One'] = print")])
+    assert host.added == {} and "lower case" in host.warnings[0]["text"]
