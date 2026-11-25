@@ -85,7 +85,8 @@ def shown(found: Experiment, state: LoopState, report: Iterable[Mapping[str, Any
         "budget": dict(said.get("budget") or {}),
         "planned": {"runs": found.budget["runs"], "for_each": each, "over": over},
         "left": goals.left(found, state), "spent": answers.spent_of(state), "runs": _counts(found, state),
-        "warnings": warnings.unique([*state.warnings, *(dict(w) for w in report if w.get("experiment") == found.id)]),
+        "warnings": warnings.unique([*state.warnings, *(dict(w) for w in report  # what `next` takes of it
+                                                        if w.get("experiment") in (None, found.id))]),
         "input": said}
 
 

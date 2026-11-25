@@ -35,17 +35,25 @@ def define_line(given: Any, *, at: str, prices: Any) -> tuple[Line, bytes]:
     if problems:
         raise BadInput(problems)
     try:
-        return experiments.define_line(given, at=at, prices=prices)
+        line, data = experiments.define_line(given, at=at, prices=prices)
+        wrong = experiments.document_problems(finite.loads(data.decode("utf-8")))  # it must be read back
     except BadInput as exc:  # the input's own problems are told above, so these are the OCP check's
-        raise BadInput([in_the_input(text, given) for text in exc.problems]) from None
+        wrong = exc.problems
+    if wrong:
+        raise BadInput([in_the_input(text, given) for text in wrong])
+    return line, data
 
 
 def _unreadable(given: Any) -> list[str]:
-    """What the check of the input cannot look at: text that is not Unicode, and a list or an object where the name of a
-    score belongs."""
+    """What the check of the input cannot look at: text that is not Unicode, a task id that is no text, and a list or an
+    object where the name of a score belongs."""
     out = [f"{where}: text with half a character in it (a lone surrogate)" for where in _halves(given, "")]
-    if not isinstance(given, Mapping):
+    if out or not isinstance(given, Mapping):  # such text cannot be printed, so no other message may quote it
         return out
+    tasks = given.get("tasks")
+    ids = tasks.get("ids") if isinstance(tasks, Mapping) else None
+    if isinstance(ids, list):
+        out += [f"tasks.ids.{i}: a task id is text, got {_short(v)}" for i, v in enumerate(ids) if not isinstance(v, str)]
     judges = given.get("judges") if isinstance(given.get("judges"), list) else []
     for where, held in (("goal", given.get("goal")), *((f"judges.{i}", j) for i, j in enumerate(judges))):
         if isinstance(held, Mapping) and isinstance(held.get("score"), (list, dict)):
@@ -84,10 +92,11 @@ _JUDGE = {"kind": "by"}
 
 
 def in_the_input(text: str, given: Mapping[str, Any]) -> str:
-    """A refusal of the OCP check, about the member of the input file that caused it."""
+    """A refusal of the flow document, about the member of the input file that caused it."""
     found = _IN_FLOW.fullmatch(text)
     if found is None:
-        return f"the input: {text}"
+        said = text.removeprefix(f"flow.ext.{EXPERIMENT_KEY}: ")
+        return said if re.split(r"[.:]", said)[0] in INPUT else f"the input: {text}"
     member = _member([name or index for name, index in _STEP.findall(found[1])], given)
     if member == "goal.margin" and is_number(given["goal"].get("margin")):
         return _margin(given)
@@ -146,12 +155,10 @@ def put(log: Any, line: Line, data: bytes) -> tuple[Line, bool]:
     held = holding(log, line["experiment"])
     if held is None:
         log.attach(data)
-        held = holding(log, line["experiment"])  # a line that waited for this very document holds from here on
-    if held is None:
         report = log.append([line])
         if report.ok:
             return line, report.count("written") == 1
-        held = holding(log, line["experiment"])  # somebody else defined it in between
+        held = holding(log, line["experiment"])  # one that waited for this very document, or came in between
         if held is None:
             raise NotWritten("; ".join(item.reason or "" for item in report.items))
     first, found = held

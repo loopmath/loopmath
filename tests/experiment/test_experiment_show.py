@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from loopmath.contracts import builders, goals, lines, pipeline, testing
+from loopmath.cmd.common import now
+from loopmath.contracts import answers, builders, goals, lines, pipeline, testing
 from loopmath.contracts import experiment as experiments
 from loopmath.contracts.builders import START
 from loopmath.contracts.state import loop_state
@@ -109,6 +110,30 @@ def test_the_counts_are_those_of_the_state(shell):
         {w: n for w, n in answer["rests_on"].items() if w != "candidates"}
     assert held["spent"] == answer["spent"] and held["left"] == answer["budget"] and held["as_of"] == answer["as_of"]
     assert {w["code"] for w in held["warnings"]} >= {"candidate_not_listed", "task_not_listed", "run_not_asked"}
+
+
+def test_runs_that_are_taken_and_not_here_yet(shell):
+    played(shell, laps=0)
+    answer = shell.json("next", "--experiment", "tone-1")
+    line = answers.take_line(answer, by="ana", at=now(), now=shell.app.store.as_of, writer=shell.app.log.writer)
+    assert shell.app.log.append([line]).ok and len(line["runs"]) > 2
+    held = shell.json("experiment", "show", "tone-1")
+    assert held["runs"]["handed_out"] == held["runs"]["made"] == len(line["runs"])
+    assert f"{len(line['runs'])} not here yet" in shell("experiment", "show", "tone-1")
+
+
+def test_the_warnings_are_those_of_next_and_not_another_experiments(shell):
+    for ident in ("exp-1", "exp-2"):
+        shell.define(testing.an_input(id=ident))
+    key = {"experiment": "exp-1", "arm": "old", "pair": "t1#1"}
+    again = [testing.a_row("r-1", **key), testing.a_row("r-2", replaces="r-1", **key)]  # r-1 did not fail
+    assert shell.app.log.append(again).ok
+    shell.app.log.files["b.jsonl"] = b"{not a line"
+    said = {i: [w["code"] for w in shell.json("experiment", "show", i)["warnings"]] for i in ("exp-1", "exp-2")}
+    assert "torn_line" in said["exp-1"] and said["exp-2"] == ["torn_line"] and len(said["exp-1"]) > 2
+    for ident in said:
+        answered = {w["code"] for w in shell.json("next", "--experiment", ident)["warnings"]}
+        assert set(said[ident]) == answered - {"prior_only"}, "that one is the engine's"
 
 
 def test_what_was_defined_is_shown(shell):
