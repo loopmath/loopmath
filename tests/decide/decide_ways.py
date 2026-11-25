@@ -1,0 +1,102 @@
+"""A loop that a test drives by hand, on the fakes and the thin policy."""
+
+import math
+from typing import Any
+
+from loopmath.app import INTERFACES, build
+from loopmath.contracts import answers, builders, pipeline, testing
+from loopmath.contracts.canon import canonical
+from loopmath.decide import ThinPolicy
+
+
+def fake_app(policy=ThinPolicy, home=None, **use):
+    """An application with this policy and the fakes of the other stations, also when there are real ones. A test may
+    name a station of its own."""
+    return build({**dict.fromkeys(INTERFACES, "fake"), "policy": policy, **use}, home=home)
+
+
+class Loop:
+    """One experiment: ask, make runs, write them. Every answer it sees is checked, and asked for twice."""
+
+    def __init__(self, truth=None, plan=None, seed=0, **use):
+        self.truth, self.plan, self.seed = truth or testing.a_truth(), plan or builders.Plan(), seed
+        self.app = fake_app(**use)
+        self.minute = 1
+        testing.define(self.app, self.truth, self.plan)
+
+    def look(self):
+        return pipeline.look(self.app, self.plan.id)
+
+    def ask(self) -> dict[str, Any]:
+        seen = self.look()
+        answer = ThinPolicy().next(seen.experiment, seen.engine, seen.state)
+        assert canonical(answer) == canonical(ThinPolicy().next(seen.experiment, seen.engine, seen.state))
+        assert not answers.next_problems(answer), answers.next_problems(answer)
+        names = [run["arm"] for run in answer["runs"]]
+        left = answer["budget"]
+        assert len(names) <= left["runs_left"]
+        price = answer["price_usd"]["usd"]
+        if price is not None and left["usd_left"] is not None:
+            assert price <= left["usd_left"] + 1e-9
+        assert (answer["price_usd"]["usd"] is None) == (answer["price_usd"]["why"] is not None)
+        assert answer["value"]["usd"] is None and answer["value"]["why"]
+        assert set(answer["rests_on"]["candidates"]) == set(seen.experiment.names)
+        assert answer["spent"] == answers.spent_of(seen.state)
+        return answer
+
+    def draw(self, run, **more):
+        drawn = builders.draw_run(self.truth, self.plan, run, self.seed, self.minute)
+        self.minute += 3
+        drawn.row.update(more)
+        return drawn
+
+    def put(self, *lines):
+        report = self.app.log.append(list(lines))
+        assert report.ok, report.to_dict()
+
+    def fail(self, run):
+        row = self.draw(run).row
+        self.put({**{k: v for k, v in row.items() if k != "outcome"}, "status": "failed"})
+
+    def make(self, runs, scores=True):
+        """Make runs and write them. Returns their readings, written or not."""
+        lines, said = [], []
+        for run in runs:
+            drawn = self.draw(run)
+            lines += drawn.lines if scores else [drawn.row]
+            said += drawn.scores + drawn.late
+        self.put(*lines)
+        return said
+
+    def act(self, did, answer, at="2027-01-01T00:00:00+00:00", **more):
+        line = answers.act_line(did, answer, by="ana", at=at, now=self.look().state.as_of,
+                                experiment=self.plan.id, **more)
+        self.put(line)
+        return line
+
+    def finish(self):
+        """Play to the stop. Returns the number of runs of each batch, and the last answer."""
+        sizes = []
+        while True:
+            answer = self.ask()
+            if answer["action"] != "run":
+                return sizes, answer
+            sizes.append(len(answer["runs"]))
+            self.make(answer["runs"])
+
+
+def keys(runs):
+    return [(run["arm"], run["task_id"], run["pair"]) for run in runs]
+
+
+def blocks(runs):
+    """The arms of each block, in the order of the answer."""
+    out: dict[str, list[str]] = {}
+    for run in runs:
+        out.setdefault(run["pair"], []).append(run["arm"])
+    return out
+
+
+def at_least(share, n):
+    """The fewest of `n` that a rate of `share` allows, two standard errors below it."""
+    return math.floor(n * (share - 2 * math.sqrt(share * (1 - share) / n)))
