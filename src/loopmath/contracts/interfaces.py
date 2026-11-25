@@ -340,7 +340,10 @@ class PriorSource(Protocol):
 
 @runtime_checkable
 class PluginHost(Protocol):
-    """What a plugin may add."""
+    """What a plugin may add. `added` holds what was added, under `("command", group, name)`, `("generator", name)` or
+    `("adapter", name)`: whoever uses a plugin's generator or adapter reads it there."""
+
+    added: Mapping[tuple[str, ...], Any]
 
     def add_command(self, group: str, name: str, add: Any) -> None:
         """A command in a group."""

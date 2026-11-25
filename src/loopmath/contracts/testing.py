@@ -1367,3 +1367,24 @@ class PluginHostContract:
         assert _raises(ValueError, host.add_command, "record", "mine", None)
         assert _raises(ValueError, host.add_generator, "mine", None)
         assert _raises(ValueError, host.add_adapter, "mine", None)
+
+    def test_what_was_added_can_be_read(self) -> None:
+        host = self.make()
+        assert dict(host.added) == {}
+
+        def command(parser: Any) -> None:
+            """A command."""
+
+        def generator() -> None:
+            """A generator."""
+
+        def adapter() -> None:
+            """An adapter."""
+
+        host.add_command("record", "mine", command)
+        host.add_generator("mine", generator)
+        host.add_adapter("mine", adapter)
+        assert dict(host.added) == {("command", "record", "mine"): command, ("generator", "mine"): generator,
+                                    ("adapter", "mine"): adapter}
+        assert _raises(ValueError, host.add_generator, "mine", generator)
+        assert host.added[("generator", "mine")] is generator  # a name that is taken keeps what it had
