@@ -4,7 +4,9 @@ that state the search reads, taken as `route` takes them, `getattr(live, "state"
 configurations and numbers are those of the carried search on the same state. The fake belief has no state: no search
 and no error."""
 
+import functools
 import inspect
+import json
 import re
 
 import pytest
@@ -31,6 +33,7 @@ def real(tmp_path_factory):
     given = live(app)
     carried, asked = engine.recommend, []
 
+    @functools.wraps(carried)  # the builder reads the signature (`offered_kw`), so it must stay that of `recommend`
     def told(*args, **kwargs):
         asked.append((args, kwargs))
         return carried(*args, **kwargs)
@@ -46,6 +49,22 @@ def timeless(payload):
     """A `recommend` payload without the seconds its search took."""
     found = payload.get("search")
     return {**payload, "search": None if found is None else {k: v for k, v in found.items() if k != "seconds"}}
+
+
+def page(session):
+    """The builder's context with the id of the task as shown, which `recommend` makes up anew for each session, put
+    in one word wherever it is."""
+    return json.loads(json.dumps(context_payload(session)).replace(session.rec.task.id, "shown-task"))
+
+
+def test_the_recorded_session_is_the_builders_own(real):
+    """Recording the call to `recommend` changes nothing the builder asks: it still passes the offered models, and its
+    page is that of a session built with nothing recorded."""
+    given, session, (_, kwargs) = real
+    assert session.offered and kwargs.get("offered") == session.offered
+    plain, code = build_session(options(), given)
+    assert code == 0 and session.rec.retired == plain.rec.retired
+    assert page(session) == page(plain)
 
 
 def test_the_builder_searches_the_state_behind_the_live_belief(real):
