@@ -81,6 +81,7 @@ loopmath = [
     "priors/bundle/*",
     "views/assets/*",
     "ocp/schema/*.json",
+    "contracts/CHANGES.md",
 ]
 
 [tool.setuptools.data-files]
