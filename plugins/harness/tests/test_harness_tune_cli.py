@@ -58,9 +58,13 @@ def run_cli(capsys, *argv: str) -> tuple[int, str, str]:
     return code, out, err
 
 
+# The verbs whose --json output is not one object, by name and why (review round 2).
+STREAMS = {"watch": "one JSON object per event, one per line: the bundled watcher reads it live"}
+
+
 def json_of(capsys, *argv: str) -> tuple[int, dict]:
     """Under --json a verb prints one object on stdout and nothing else, and its `ok` says whether it succeeded
-    (review round 1). `watch --json` streams one object per event, and `schema` and `skill` print their document."""
+    (review rounds 1 and 2). Not `watch` (STREAMS)."""
     code, out, _ = run_cli(capsys, *argv, "--json")
     got = json.loads(out)
     assert isinstance(got, dict) and got["ok"] is (code == 0), (argv, code, got)
@@ -388,6 +392,46 @@ def test_watch_on_a_dead_engine_says_why_on_stderr_and_in_the_json_error(tmp_pat
     code, out, err = run_cli(capsys, "watch", str(tune), "--json", "--from", "3", "--poll", "0.05", "--grace", "0")
     got = json.loads(out)
     assert code == EXIT["error"] and got["schema"] == "loopmath.error/1" and got["error"] == why and why in err
+
+
+@pytest.fixture
+def ended_tune(tmp_path):
+    """A tune folder whose stream has ended, delivered, with no engine."""
+    tune = tmp_path / "tune-20260115-103000-abcd"
+    tune.mkdir()
+    evs = [{"v": 1, "seq": 1, "ts": "2026-01-15T10:30:00-07:00", "tune": tune.name, "type": "tune.start",
+            "data": {"plan": {"stages": ["base", "edit", "probe"], "caps": {"usd": 10}}}},
+           {"v": 1, "seq": 2, "ts": "2026-01-15T10:31:00-07:00", "tune": tune.name, "type": "stage.start",
+            "stage": "probe", "data": {"planned": 12}},
+           {"v": 1, "seq": 3, "ts": "2026-01-15T10:53:00-07:00", "tune": tune.name, "type": "tune.end",
+            "data": {"status": "delivered", "exit": 0}}]
+    (tune / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in evs), encoding="utf-8")
+    return tune
+
+
+@pytest.mark.parametrize("argv", [("status", "TUNE"), ("status", "TUNE", "--line"), ("schema",), ("skill",),
+                                  ("watch", "TUNE")], ids=" ".join)
+def test_a_verb_under_json_prints_one_object_with_ok(argv, ended_tune, capsys):
+    if argv[0] in STREAMS:
+        pytest.skip(f"{argv[0]}: {STREAMS[argv[0]]}")
+    code, got = json_of(capsys, *(str(ended_tune) if word == "TUNE" else word for word in argv))
+    assert code == 0 and got["ok"] is True
+
+
+def test_status_line_under_json_is_the_line_and_its_fields(ended_tune, capsys):
+    code, text, _ = run_cli(capsys, "status", str(ended_tune), "--line")
+    assert code == 0
+    code, got = json_of(capsys, "status", str(ended_tune), "--line")
+    assert got["line"] == text.rstrip("\n") and got["tune"] == ended_tune.name and got["progress"] == "delivered"
+    assert got["spent_usd"] == 0 and got["cap_usd"] == 10 and got["minutes"] == 23
+
+
+def test_each_line_of_watch_json_is_one_event_object(ended_tune, capsys):
+    code, out, err = run_cli(capsys, "watch", str(ended_tune), "--json", "--poll", "0.05", "--grace", "0")
+    events = [json.loads(line) for line in out.splitlines()]
+    assert code == 0 and all(isinstance(ev, dict) for ev in events) and [ev["seq"] for ev in events] == [1, 2, 3]
+    shown = " ".join(verb_parser(harness_parser(), "watch").format_help().split())
+    assert "one JSON object per event, one per line" in shown
 
 
 def test_a_detached_tune_from_start_to_apply(project, capsys):

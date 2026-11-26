@@ -53,7 +53,7 @@ DESCRIPTION = {
            "--detach the engine runs as its own session and the command returns at once.",
     "status": "A snapshot of a tune, folded from its event stream.",
     "watch": "Follow a tune's events.jsonl until tune.end (or a pause with no engine). The exit code is the tune's. "
-             "With --json, the raw events, one JSON object per line.",
+             "With --json, the raw events: one JSON object per event, one per line.",
     "stop": "Write the stop file. The engine finishes the running sessions, or with --now kills them by recorded pid, "
             "then ends stopped.",
     "resume": "Continue a tune from its state.json. A session with no end record runs again from a fresh worktree.",

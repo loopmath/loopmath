@@ -339,6 +339,15 @@ def _minutes(start: str | None, end: str | None) -> int | None:
 def band(evs: Iterable[dict]) -> str:
     """The one-line progress of a tune, as the mod's band and `status --line` show it:
     `harness tune-...-7f3a  probe 7/12  1.84 of 10.00 USD  23 min`."""
+    f = band_fields(evs)
+    cap = f" of {_usd(f['cap_usd'])}" if f["cap_usd"] is not None else ""
+    return f"harness {f['tune'] or '?'}  {f['progress']}  {_usd(f['spent_usd'])}{cap} USD" + (
+        f"  {f['minutes']} min" if f["minutes"] is not None else "")
+
+
+def band_fields(evs: Iterable[dict]) -> dict:
+    """The fields of the band line, as `status --line --json` prints them beside it: tune, progress, spent_usd,
+    cap_usd, minutes."""
     from .events import fold
 
     evs = list(evs)
@@ -352,10 +361,8 @@ def band(evs: Iterable[dict]) -> str:
         prog = f"{stage} {done}/{planned[stage]}"
     else:
         prog = stage or "starting"
-    cap = f" of {_usd(st['cap_usd'])}" if st["cap_usd"] is not None else ""
-    mins = _minutes(st["started"], st["ended"])
-    return f"harness {st['tune'] or '?'}  {prog}  {_usd(st['spent_usd'])}{cap} USD" + (
-        f"  {mins} min" if mins is not None else "")
+    return {"tune": st["tune"], "progress": prog, "spent_usd": st["spent_usd"], "cap_usd": st["cap_usd"],
+            "minutes": _minutes(st["started"], st["ended"])}
 
 
 def follow(path: Path, from_seq: int = 1, *, alive: Callable[[], bool], poll_s: float = 0.5, grace_s: float = 10.0,
@@ -808,6 +815,9 @@ def status_verb(args: Any) -> int:
     st = fold(evs)
     pid = engine_pid(tune)
     if args.line:
+        if args.json:
+            emit_json(_out("status-line"), {"line": band(evs), **band_fields(evs)})
+            return 0
         print(band(evs))
         return 0
     if args.json:
@@ -1493,7 +1503,7 @@ def schema_verb(args: Any) -> int:
     from .schema import json_schema
 
     if args.json:
-        doc = _with_models(json_schema(), _priced_models())
+        doc = {**_with_models(json_schema(), _priced_models()), "ok": True}
         sys.stdout.write(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
         return 0
     print(f"{CONFIG_SCHEMA}: {len(FIELDS)} fields")
@@ -1505,8 +1515,9 @@ def schema_verb(args: Any) -> int:
 def skill_verb(args: Any) -> int:
     from . import skilldoc
 
-    fmt = "json" if args.json else args.format
-    if fmt == "json":
+    if args.json:   # the result object: the doc's fields and ok; --format json stays the doc alone
+        sys.stdout.write(json.dumps({**skilldoc.data(), "ok": True}, indent=1, ensure_ascii=False) + "\n")
+    elif args.format == "json":
         sys.stdout.write(json.dumps(skilldoc.data(), indent=1, ensure_ascii=False) + "\n")
     else:
         sys.stdout.write(skilldoc.markdown())
