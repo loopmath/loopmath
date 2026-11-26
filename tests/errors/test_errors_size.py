@@ -58,7 +58,7 @@ def test_the_command_reads_an_experiment(capsys, monkeypatch, tmp_path):
     assert (out["experiment"], out["candidates"], out["budget_runs"], out["blocks"]) == ("tone", 2, 40, 30)
 
 
-def test_an_experiment_with_its_own_sure_gets_no_measured_promise(capsys, monkeypatch, tmp_path):
+def test_an_experiment_with_its_own_sure_gets_no_measured_rate(capsys, monkeypatch, tmp_path):
     """The contract honours a stated `sure`; the size table and the error rate were measured with the table's line."""
     monkeypatch.setattr(size, "SIZE", ROWS)
     truth = builders.Truth({"old": builders.Arm(0.5, base=True), "new": builders.Arm(0.5)},

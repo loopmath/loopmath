@@ -2,15 +2,17 @@
 
 For each goal and wanted error rate, the table has a row for each number of candidates it was measured with (the base
 counted) and a column for each number of looks. A cell holds how sure the belief must be for a verdict so that, with
-no candidate truly meeting the goal, a candidate is adopted in at most that share of experiments.
+no candidate truly meeting the goal, a candidate was adopted in at most 0.8 of that share of the experiments it was
+tuned on. The wanted rate is a target, not a bound: what it gave on other seeds, setting by setting, is in
+`docs/error-rates.md`.
 
 Reading it: the row of the fewest candidates at or above the experiment's, and the column of the fewest looks at or
 above the looks the policy plans. Past the last column the line grows as if each further look spent its own share of
 the error (`1 - (1 - line) * last / planned`), and past the last row the same with the candidates other than the base.
 Both only raise the line. A missing cell takes the cell above it (more looks, then more candidates), and the table is
 made to grow with the looks and the candidates. No line is below one less the wanted rate (0.95 for 0.05): with few
-looks the engine is cautious enough that a lower line would hold the rate, but a verdict that states less than the
-promise would read as a weaker one.
+looks the engine is cautious enough that a lower line would hold the rate, but a verdict that states less than one
+less the target would read as a weaker one.
 
 `LINES` is filled from the study (`tests/errors/errors_study.py table`); the integrator moves it, with `line`, into
 `contracts.goals.line_for`.
