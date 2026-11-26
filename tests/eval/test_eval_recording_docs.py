@@ -42,6 +42,7 @@ import pytest
 from loopmath.eval import contracts as C
 from loopmath.eval import engine_pymc as engine
 from loopmath.eval import model as M
+from loopmath.eval import scores as S
 
 REPO = Path(__file__).parents[2]
 DOC = REPO / "docs" / "eval-recording.md"
@@ -311,6 +312,26 @@ def score(n: int):
     return with_change
 
 
+def report(study: object) -> dict:
+    """What `eval scores check` reports of a study folder (`scores.check_study`), with the rubric and the judges
+    file of that folder. `ok` is the check's exit 0."""
+    study = Path(str(study))
+    return S.check_study(C.read_study(study), C.read_document(study / "rubric.json", C.SCHEMA_RUBRIC),
+                         C.read_document(study / "judges.json", C.SCHEMA_JUDGES))
+
+
+def _own_item_calls(tables):
+    for row in tables["scores"]:
+        if "item" in row:
+            row["call"] = row["id"]
+
+
+def _fix_under_a_new_call(tables):
+    for row in tables["scores"]:
+        if "replaces" in row:
+            row["call"] = row["id"]
+
+
 # ---------------------------------------------------------------------------------------------------
 # What the recording rules are for: the model the fit builds
 
@@ -321,10 +342,39 @@ def design(study: Path, **options) -> M.Design:
     return M.build(C.read_study(study), rubric, judges, allow_simulated=True, **options)
 
 
+def item_readings(built: M.Design) -> list[tuple[str, int, int]]:
+    """`(judge, passed, of)` of every `items` reading of a model."""
+    data, judges = built.data, [row["id"] for row in built.judges["judges"]]
+    return sorted((judges[j], int(k), int(n)) for kind, j, k, n in
+                  zip(data["g_kind"], data["g_j"], data["g_k"], data["g_n"]) if kind == M.ITEMS)
+
+
 def _drop(reading_id: str):
     def change(tables):
         tables["scores"] = [row for row in tables["scores"] if row["id"] != reading_id]
     return change
+
+
+def test_the_item_lines_of_one_call_are_one_reading_of_the_model(tmp_path):
+    """Call `c0008` of `scales` has three item lines, passed 1, 0, 1: the model reads one reading, 2 of 3. With
+    the correction of its `owner` line, which keeps the call, it reads 3 of 3. Under a call id per line, which
+    the check lets through, the same lines are three readings of one item each."""
+    lines = [json.loads(line) for line in (EX / "scales" / "scores.jsonl").read_text(encoding="utf-8").splitlines()]
+    first = [(row["item"], row["value"]) for row in lines if row["call"] == "c0008" and "replaces" not in row]
+    assert first == [("doc-01.deadline", 1), ("doc-01.owner", 0), ("doc-01.cost", 1)]
+    count = ("judge-cheap", 2, 3)                                   # the count line of the panel call
+    for name in ("as-written", "split"):
+        (tmp_path / name).mkdir()
+    before = broken(tmp_path / "as-written", _drop("c0008.covers.owner.fix1"))
+    assert item_readings(design(before)) == [count, ("judge-main", 2, 3)]
+    assert item_readings(design(EX / "scales")) == [count, ("judge-main", 3, 3)]
+
+    def split(tables):
+        _drop("c0008.covers.owner.fix1")(tables)
+        _own_item_calls(tables)
+    study = broken(tmp_path / "split", split)
+    assert report(study)["ok"] is True
+    assert item_readings(design(study)) == [count, ("judge-main", 0, 1), ("judge-main", 1, 1), ("judge-main", 1, 1)]
 
 
 def generator():
@@ -336,6 +386,29 @@ def generator():
     return module
 
 
+def test_a_correction_keeps_its_call_so_a_panel_request_stays_one_request(tmp_path):
+    """The model has one call variable per panel request. The generated study has 32 + 8 panel requests and
+    one corrected line; `scales` has one panel request of `judge-cheap` and one sitting of `reviewer-2` with a
+    corrected line. The corrections keep their calls, so the counts are 40 and 2. Under a new call id, which
+    the check lets through, each correction adds a request that was never made."""
+    for name in ("study", "scales"):
+        (tmp_path / name).mkdir()
+    assert design(EX / "study").data["n_pc"] == 32 + 8
+    assert design(broken(tmp_path / "study", _fix_under_a_new_call, "study")).data["n_pc"] == 32 + 8 + 1
+    assert design(EX / "scales").data["n_pc"] == 2
+    assert design(broken(tmp_path / "scales", _fix_under_a_new_call)).data["n_pc"] == 2 + 1
+    got = report(EX / "scales")
+    assert sorted((row["table"], row["id"], row["by"]) for row in got["not_read"]) == [
+        ("pairs", "h0003.overall", "h0003.overall.fix1"), ("readings", "c0008.covers.owner", "c0008.covers.owner.fix1"),
+        ("readings", "h0001", "h0001.fix1"), ("readings", "h0002.depth", "h0002.depth.fix1")]
+    for table in ("scores", "pairs"):
+        rows = {row["id"]: row for row in C.read_lines(EX / "scales" / f"{table}.jsonl",
+                                                       C.SCHEMA_SCORES if table == "scores" else C.SCHEMA_PAIRS)}
+        fixes = [row for row in rows.values() if "replaces" in row]
+        assert fixes and all(row["call"] == rows[row["replaces"]]["call"] and row["id"] != row["replaces"]
+                             for row in fixes), table
+
+
 def same(one: object, other: object) -> bool:
     """Whether two values of a model's engine input are equal: arrays by shape, type and content."""
     if isinstance(one, np.ndarray) or isinstance(other, np.ndarray):
@@ -345,6 +418,60 @@ def same(one: object, other: object) -> bool:
         return (type(one) is type(other) and len(one) == len(other)
                 and all(same(a, b) for a, b in zip(one, other)))
     return type(one) is type(other) and one == other
+
+
+def _split_pair_calls(tables):
+    """Give every verdict of a pair call with several verdicts a call of its own. A correction keeps the
+    call of the line it corrects."""
+    by_id = {row["id"]: row for row in tables["pairs"]}
+    for row in tables["pairs"]:
+        if "replaces" not in row and row["call"] == "h0003":
+            row["call"] = row["id"]
+    for row in tables["pairs"]:
+        if "replaces" in row:
+            row["call"] = by_id[row["replaces"]]["call"]
+
+
+def _split_score_panel(tables):
+    for row in tables["scores"]:
+        if row["call"] == "c0011":
+            row["call"] = row["id"]
+
+
+def test_the_fit_builds_the_same_model_for_shared_and_split_pair_calls_and_the_documents_say_so(tmp_path):
+    """A limit of the current fit, which the tutorial states. Call `h0003` of `scales` holds two verdicts of
+    one sitting. The pair part of the model has no term for a pair call: every value of the engine input is
+    the same when each verdict gets a call of its own. (The comparison can see a difference: a score panel
+    split the same way changes the input.) So the page, the guide and the pair helper must say that a shared
+    pair call id is kept for the record and not fitted, recommend one verdict per pair request, and say that
+    true call ids stay. (Those documents are the docs lane's: this test keeps the model part.)
+
+    When the engine learns to fit noise shared by the verdicts of one pair call, the first part of this test
+    fails. Change the documents then, and this test with them."""
+    for name in ("pairs", "scores"):
+        (tmp_path / name).mkdir()
+    pairs = C.read_lines(EX / "scales" / C.PAIRS_FILE, C.SCHEMA_PAIRS)
+    shared = [row for row in pairs if row["call"] == "h0003"]
+    assert sorted((row["id"], row["component"], row.get("replaces")) for row in shared) == [
+        ("h0003.depth", "depth", None), ("h0003.overall", "overall", None),
+        ("h0003.overall.fix1", "overall", "h0003.overall")]
+
+    split = broken(tmp_path / "pairs", _split_pair_calls)
+    rows = {row["id"]: row for row in C.read_lines(split / C.PAIRS_FILE, C.SCHEMA_PAIRS)}
+    assert (rows["h0003.depth"]["call"], rows["h0003.overall"]["call"], rows["h0003.overall.fix1"]["call"]) == (
+        "h0003.depth", "h0003.overall", "h0003.overall")
+    assert report(split)["ok"] is True and report(split)["counts"] == report(EX / "scales")["counts"]
+    as_recorded, as_split = design(EX / "scales"), design(split)
+    assert as_recorded.counts["pairs_used"] == as_split.counts["pairs_used"] == 4
+    assert set(as_recorded.data) == set(as_split.data) and len(as_recorded.data) > 40
+    differing = sorted(name for name in as_recorded.data if not same(as_recorded.data[name], as_split.data[name]))
+    assert differing == [], ("the model now tells a shared pair call from split ones: update the limit in "
+                             "docs/eval-recording.md, the guide and record_pair", differing)
+    assert not any("call" in name for name in as_recorded.data if name.startswith("p_"))
+
+    control = design(broken(tmp_path / "scores", _split_score_panel))
+    assert not same(as_recorded.data["n_pc"], control.data["n_pc"])           # the comparison is not blind
+    assert not same(as_recorded.data["g_pc"], control.data["g_pc"])
 
 
 def test_the_helpers_leave_out_what_has_no_value(tmp_path):
