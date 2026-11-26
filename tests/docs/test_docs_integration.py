@@ -7,8 +7,11 @@
   what differs from one machine to the next: an answer's id, a decision's id and the stamp of the log;
 - the example log `runs.jsonl` is what the guide's commands write, byte for byte, and the loop ends with the verdict
   the guide says;
-- a `json` block is a row of the example log, or a score line on one of its runs;
-- the loop started again after it stopped makes no run, and the adapter run again gives the same rows.
+- a `json` block is a row of the example log, or a score line on one of its runs. The correction the guide shows,
+  recorded, takes the place of the row's score, and the run and its dollars still count once;
+- the loop started again after it stopped makes no run, and the adapter run again gives the same rows. Started
+  again after a run ended but before it was recorded, the loop reads that run's saved result and does not make the
+  run again.
 """
 
 from __future__ import annotations
@@ -176,13 +179,53 @@ def test_the_loop_started_again_makes_no_run_and_the_adapter_gives_the_same_rows
 def test_a_json_block_is_a_row_of_the_example_or_a_score_on_one_of_its_runs():
     rows = {json.loads(line)["id"]: line for line in (EX / "runs.jsonl").read_text(encoding="utf-8").splitlines()}
     found = [body for language, _, body in blocks() if language == "json"]
-    assert len(found) == 2
+    assert len(found) == 3
     for body in found:
         line = json.loads(body)
         if line.get("kind") == "score":
             assert line["run"] in rows and check_line(line) == [], check_line(line)
         else:
             assert body.strip() == rows[line["id"]]
+
+
+def test_the_correction_the_guide_shows_replaces_the_score_and_counts_the_run_once(walk, tmp_path):
+    fixes = [json.loads(body) for language, _, body in blocks() if language == "json" and '"replaces"' in body]
+    assert len(fixes) == 1 and fixes[0]["kind"] == "score"
+    fix = fixes[0]
+    home = tmp_path / "home"
+    shutil.copytree(walk.home, home)
+    (tmp_path / "fix.jsonl").write_text(json.dumps(fix) + "\n", encoding="utf-8")
+    before = json.loads(run_line("loopmath next --experiment plan-first --json", walk.work, home)[1])
+    assert run_line(f"loopmath score add {tmp_path / 'fix.jsonl'}", walk.work, home)[0] == 0
+    after = json.loads(run_line("loopmath next --experiment plan-first --json", walk.work, home)[1])
+    assert after["spent"] == before["spent"]
+    shown = json.loads(run_line("loopmath score show --experiment plan-first --json", walk.work, home)[1])
+    run = next(r for r in shown["runs"] if r["id"] == fix["run"])
+    used = {reading["id"]: reading["used"] for reading in run["readings"]}
+    assert used == {fix["replaces"]: False, fix["id"]: True}
+    assert run["quality"] == pytest.approx(fix["value"])
+    assert f"from 0.625 to {fix['value']}" in " ".join(TEXT.split())
+
+
+def test_the_loop_started_again_reads_a_saved_result_and_does_not_make_the_run_again(tmp_path):
+    work, home = tmp_path / "example", tmp_path / "home"
+    work.mkdir()
+    home.mkdir()
+    (home / "config.toml").write_text('[log]\nwriter = "example"\n', encoding="utf-8")
+    for name in SOURCES:
+        shutil.copy(EX / name, work / name)
+    results = work / "out" / "results"
+    results.mkdir(parents=True)
+    assert run_line(f"loopmath experiment define --file {work / 'experiment.json'}", work, home)[0] == 0
+    first = json.loads(run_line("loopmath next --experiment plan-first --json", work, home)[1])["runs"][0]
+    saved = load("runner").launch(first, results)  # the run ended, and the loop stopped before it was recorded
+    marked = {**json.loads(saved.read_text(encoding="utf-8")), "made": "before the restart"}
+    saved.write_text(json.dumps(marked), encoding="utf-8")
+    done = subprocess.run([sys.executable, "loop.py", "plan-first", "out/results"], cwd=work, env=env(home),
+                          capture_output=True, text=True)
+    assert (done.returncode, done.stdout.splitlines()[-1]) == (0, "stop: adopt cand"), done.stderr
+    assert json.loads(saved.read_text(encoding="utf-8")) == marked
+    assert not list(results.glob("*.part"))
 
 
 def test_the_adapter_copies_the_ticket_and_writes_null_for_unknown_dollars(tmp_path):

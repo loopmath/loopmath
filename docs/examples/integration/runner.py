@@ -55,8 +55,9 @@ def launch(ticket: dict, results: Path) -> Path:
         "began": began.isoformat(), "ended": ended.isoformat(),
     }
     path = Path(results) / f"{job}.json"
-    path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
-    return path
+    part = path.with_suffix(".part")  # written whole, then renamed, so a saved result is never half a file
+    part.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+    return part.replace(path)
 
 
 if __name__ == "__main__":
