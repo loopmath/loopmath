@@ -227,7 +227,10 @@ class Customer:
         judge = judge or next(iter(truth.judges))
         if value is None:
             reader = truth.judges[judge]
-            noise = generator(self.frame.scenario.seed, "again", judge, call, row["id"]).normal(0.0, reader.noise)
+            # A run that was taken has a new id in every play, so there the draw is by the run's key and machine.
+            key = (row["arm"], row["task_id"], row.get("pair"), row.get("replaces") is not None, entry.get("machine"))
+            which = key if self.frame.scenario.machines in TAKEN else (row["id"],)
+            noise = generator(self.frame.scenario.seed, "again", judge, call, *which).normal(0.0, reader.noise)
             value = min(1.0, max(0.0, self._worth(entry) + reader.bias + noise))
         lo, hi = plan.range or (0.0, 1.0)
         line = {"schema": LOG_SCHEMA, "kind": "score", "id": ident or short("s_", [row["id"], judge, call, None]),

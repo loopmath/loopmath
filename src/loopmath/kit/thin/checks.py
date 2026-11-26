@@ -321,10 +321,7 @@ def at_end(c: Customer, final: Step) -> Named:
             out.append(f"no run of {name} has dollars and `describe` shows a cost of {shown}")
     check = c.seam.cmd("record", "check", keep=False)
     if c.frame.scenario.fault in CLEAN and check.code != 0 and not check.unbuilt:
-        # Two machines that took the same keys made two good runs on a pair, and the check of the log names each.
-        told = [w.get("code") for w in (check.data or {}).get("problems") or []]
-        if not (c.frame.scenario.machines == "two_logs" and told and set(told) == {"rows_disagree"}):
-            out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
+        out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
     return _named("end of scenario", out)
 
 
@@ -374,10 +371,8 @@ NEAR = 0.005  # how far `sure` may be apart in two plays whose runs were taken: 
 
 def _without_ids(answer: dict[str, Any]) -> Any:
     """An answer without what is new in every play whose runs are taken: the ids of the takes and of their runs, and
-    with them the last digits of `sure`. The warning that a quality was cut to the range is left out too: the real
-    scorer gives it for a quality that is one step of a float above 1, and the order of the runs moves that step."""
+    with them the last digits of `sure`."""
     held = json.loads(HANDED_OUT.sub("id", json.dumps(core(answer), sort_keys=True)))
-    held["warnings"] = [w for w in held.get("warnings") or [] if w.get("code") != "quality_cut"]
     if isinstance(held.get("stop"), dict):
         held["stop"] = {k: v for k, v in held["stop"].items() if k not in ("sure", "grounds")}
     return held
