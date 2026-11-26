@@ -1,26 +1,33 @@
 """What a line gives on a written path, and the counters of a set of paths.
 
-`outcome` walks the looks of one path (`record.py`) as `contracts.goals.verdict` would with a given line: the first
-look where a supported candidate is sure enough, with a supported base, adopts the best of those by `goals.order`;
-else the first look where the chance that none meets the goal is high enough, with every candidate supported, keeps
-the base; else the last look ends undecided. This is the rule of `goals.verdict` read back from what it saw, so it
-gives what the application would have given with that line. `tests/errors` holds the two side by side.
+`outcome` gives what the application would have given on a path with a given line. The verdict rule is not written
+here: at each look, `contracts.goals.verdict` itself is asked, with the numbers it read at that look (`record.py`)
+handed back to it in place of the engine's: each candidate's `sure`, whether it has its least number of runs, where
+`goals.order` puts it, and the chance that none meets the goal. The line only enters the rule as a bound on those
+numbers, so the verdict at a look changes only where the line passes one of them; it is asked once at each, and once
+above them all (`steps`). The first look where the line gives a verdict is the one the application stops at.
+`tests/errors` holds the two side by side.
 
 `count` adds up what the outcomes of many paths say against their truths.
 """
 
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from ..contracts import goals
 from .record import Path
 
 # A line rule: the line at one look, from the look's `nth` and `planned`, the number of candidates and the goal.
 Rule = Callable[[dict[str, Any], int, str], float]
 
 BINS = ((0.5, 0.8), (0.8, 0.9), (0.9, 0.95), (0.95, 0.99), (0.99, 1.0001))
+ABOVE = 2.0  # a line above every `sure`
+ENDED = "the experiment ended"
 
 
 def flat(line: float) -> Rule:
@@ -43,31 +50,64 @@ class Outcome:
 
 def outcome(path: Path, rule: Rule) -> Outcome:
     """The verdict a line gives on a path."""
-    n, goal, base = path.cell.n, path.cell.goal, path.facts.base
-    for i, look in enumerate(path.looks):
+    n, goal = path.cell.n, path.cell.goal
+    for i, (look, held) in enumerate(zip(path.looks, steps(path))):
         line = rule(look, n, goal)
-        if look["base_ok"]:
-            found = [(math.inf if r is None else r, name, s) for name, (s, ok, r) in look["c"].items()
-                     if ok and s is not None and s >= line]
-            if found:
-                _, name, s = min(found)
-                return Outcome("adopt", name, s, look["made"], look["usd"], i)
-        none = look["none"]
-        if none is not None and none >= line and look["all_ok"]:
-            return Outcome("keep", base, none, look["made"], look["usd"], i)
-        if look["end"]:
-            break
-    last = path.looks[-1] if path.looks else {"made": path.runs, "usd": path.usd}
-    lead = _leader(last)
-    return Outcome("undecided", lead[0], lead[1], last["made"], last["usd"], len(path.looks) - 1)
+        made = next(v for upper, v in held if line <= upper)
+        if made is not None:
+            return Outcome(*made, look["made"], look["usd"], i)
+    return Outcome("undecided", None, None, path.runs, path.usd, -1)  # a path with no look
 
 
-def _leader(look: dict[str, Any]) -> tuple[str | None, float | None]:
-    held = [(-(s if s is not None else -1.0), name, s) for name, (s, _, _) in look.get("c", {}).items()]
-    if not held:
-        return None, None
-    _, name, s = min(held)
-    return name, s
+def steps(path: Path) -> list[list[tuple[float, tuple[str, str | None, float | None] | None]]]:
+    """For each look of a path, what `goals.verdict` gives at every line: pairs of an upper bound and the verdict,
+    candidate and `sure` for the lines above the bound before it and up to this one (None: the experiment goes on).
+    The last look ends the experiment. Kept on the path once worked out."""
+    if path.steps is None:
+        last = len(path.looks) - 1
+        path.steps = [_steps_of(look, path.facts.base, look["end"] or i == last) for i, look in enumerate(path.looks)]
+    return path.steps
+
+
+def _steps_of(look: dict[str, Any], base: str, ended: bool) -> list[tuple[float, Any]]:
+    numbers = {s for s, _, _ in look["c"].values() if s is not None}
+    if look["none"] is not None:
+        numbers.add(look["none"])
+    out = []
+    with _reading(look, base) as line:
+        experiment = SimpleNamespace(base=base, names=(base, *look["c"]), goal=None, held_back=(),
+                                     held_back_use=None, tasks=())
+        for upper in [*sorted(numbers), math.inf]:
+            line[0] = ABOVE if upper == math.inf else upper
+            made = goals.verdict(None, experiment, None, ended=ENDED if ended else None)
+            out.append((upper, None if made is None else (made.verdict, made.candidate, made.sure)))
+    return out
+
+
+@contextlib.contextmanager
+def _reading(look: dict[str, Any], base: str) -> Iterator[list[float]]:
+    """While it lasts, `goals.verdict` reads the numbers of one written look, and the line held in the list it yields.
+    The text of the grounds and of what was checked is left empty: neither is counted here."""
+    each = look["c"]
+    line = [ABOVE]
+    swap: dict[str, Any] = {
+        "line_for": lambda experiment, looks=None: line[0],
+        "sure": lambda engine, experiment, name, tasks=None: None if name == base else each[name][0],
+        "supported": lambda engine, experiment, name: bool(look["base_ok"] if name == base else each[name][1]),
+        "sure_none": lambda engine, experiment: look["none"],
+        "fits": lambda engine, experiment, state, names: True,  # a look that ends the experiment passes `ended`
+        "order": lambda goal: lambda engine, name: (math.inf if each[name][2] is None else each[name][2], name),
+        "_grounds": lambda *args: "",
+        "_checked": lambda *args: ((), ()),
+    }
+    real = {name: getattr(goals, name) for name in swap}
+    try:
+        for name, value in swap.items():
+            setattr(goals, name, value)
+        yield line
+    finally:
+        for name, value in real.items():
+            setattr(goals, name, value)
 
 
 @dataclass

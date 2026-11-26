@@ -41,6 +41,7 @@ class Path:
     answers: int = 0
     secs: float = 0.0
     ended: str = ""
+    steps: list[Any] | None = field(default=None, repr=False, compare=False)  # `replay.steps`, never written
 
     def to_dict(self) -> dict[str, Any]:
         """The path as data, for a file of JSON lines."""

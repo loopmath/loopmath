@@ -36,6 +36,26 @@ def test_no_verdict_without_support_and_the_order_picks_among_several():
     assert replay.outcome(early, replay.flat(0.9)).verdict == "undecided"
     two = path([look(9, {"c1": 0.97, "c2": 0.96}, 0.0, rank={"c1": -0.55, "c2": -0.6}, end=True)], n=3)
     assert replay.outcome(two, replay.flat(0.95)).candidate == "c2"  # the better quality, not the surer one
+    tie = path([look(9, {"c1": 0.6, "c2": 0.6}, 0.0, rank={"c1": -0.5, "c2": -0.6}, end=True)], n=3)
+    got = replay.outcome(tie, replay.flat(0.95))
+    assert (got.verdict, got.candidate) == ("undecided", "c2")  # `goals.leader` breaks the tie by the order
+
+
+def test_the_replay_asks_the_contract_and_puts_it_back():
+    from loopmath.contracts import goals
+
+    names = ("verdict", "line_for", "sure", "supported", "sure_none", "fits", "order", "_grounds", "_checked")
+    before = {name: getattr(goals, name) for name in names}
+    one = path([look(8, {"c1": 0.7}, 0.3), look(16, {"c1": 0.96}, 0.04, end=True)])
+    asked = []
+    real = goals.verdict
+    goals.verdict = lambda *args, **kwargs: asked.append(1) or real(*args, **kwargs)
+    try:
+        assert replay.outcome(one, replay.flat(0.95)).verdict == "adopt"
+    finally:
+        goals.verdict = real
+    assert len(asked) == 6  # at each look: at its `sure`, at its chance of none, and above both
+    assert all(getattr(goals, name) is held for name, held in before.items())
 
 
 def test_the_counters():
