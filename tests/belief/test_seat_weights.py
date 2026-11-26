@@ -272,7 +272,7 @@ def test_a_fit_records_its_rule_and_older_loopmath_refuses_a_role_fit_by_name(tm
     assert "`belief.seat_weights` = \"role-v9\"" in D.other_design(other)
     monkeypatch.delitem(D.MODEL_OPTIONS, "belief.seat_weights")
     why = D.other_design(metas["default"])
-    assert "`belief.seat_weights`" in why and "run `loopmath self refit` for a new fit" in why
+    assert "`belief.seat_weights`" in why and "`loopmath.belief.fit.fit(home)` in Python makes a new fit" in why
     assert D.other_design(metas["average"]) is None
 
 

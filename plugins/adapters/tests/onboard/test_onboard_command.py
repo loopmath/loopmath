@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
+import shlex
 import subprocess
 import sys
 
 import pytest
 
 import adapters_cli as cli
+from loopmath.belief.fit import fit_lock, refit_command
 from loopmath_adapters.onboard import commands as C
 from onboard_fixture import FakeStore, fake_infer
 
@@ -331,7 +334,23 @@ def test_a_failed_fit_keeps_the_runs_and_says_how_to_retry(env, capsys):
     code, out, _ = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", "--json", capsys=capsys)
     obj = json.loads(out)
     assert code == 0 and obj["runs"]["written"] == 2 and len(e.store.runs) == 2
-    assert obj["fit"] == {"id": None, "error": "the fit lock is held; run `loopmath self refit` to retry"}
+    assert obj["fit"] == {"id": None, "error": f"the fit lock is held; to retry, run `{refit_command(e.home)}`"}
+
+
+def test_the_printed_retry_fits_the_saved_runs(env, capsys):
+    """With the real store and fit, and the fit lock held while onboarding, the retry it prints, run once the lock is
+    free, fits the runs it saved: `fits/latest` resolves."""
+    e = env(store=C._store, fit=C._fit)
+    with fit_lock(e.home):
+        code, out, _ = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", "--json", capsys=capsys)
+    obj = json.loads(out)
+    assert code == 0 and obj["runs"]["written"] == 2 and obj["fit"]["id"] is None
+    assert not (e.home / "fits" / "latest").exists()
+    retry = re.fullmatch(r"another fit is running; to retry, run `(.+)`", obj["fit"]["error"])
+    assert retry, obj["fit"]["error"]
+    done = subprocess.run(shlex.split(retry.group(1)), capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+    assert (e.home / "fits" / "latest" / "meta.json").is_file()
 
 
 def test_store_rejection_is_reported_per_group(env, capsys):

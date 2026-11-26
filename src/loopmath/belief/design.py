@@ -43,6 +43,9 @@ OPT_IN_DESIGN_VERSION = 5
 # refuse it, rather than predict without them. A fit with none has the nodes of 4 or 5, and is written as such.
 CANDIDATE_DESIGN_VERSION = 6
 CANDIDATE_LEVELS = ("candidate", "cpart")
+# What makes a fit of the store's own runs in `fits/`, as `loopmath fit` did in 0.4: no 0.5 command writes there
+# (`self refit` makes each experiment's belief from the log).
+NEW_FIT = "`loopmath.belief.fit.fit(home)` in Python makes a new fit"
 # The model options this loopmath's `fit` writes, each with the values it writes there (unset or `eb` writes
 # version 4, with no options). A version 5 fit with any other key or value was made by a loopmath with an option
 # this one has no nodes for: it is refused, as 0.3.1 refuses version 5, rather than read without them.
@@ -93,7 +96,7 @@ def other_design(meta: dict) -> str | None:
         return None
     by = "an older" if isinstance(version, int) and version < DESIGN_VERSION else "another"
     return (f"fit {meta.get('fit') or '?'} is from design version {version} (made by {by} loopmath) and this "
-            f"loopmath reads version {DESIGN_VERSION}; run `loopmath self refit` for a new fit")
+            f"loopmath reads version {DESIGN_VERSION}; {NEW_FIT}")
 
 
 def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VERSION) -> str | None:
@@ -102,16 +105,15 @@ def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VE
     listed there. None when it has options and every one is known."""
     head = f"fit {fit_id or '?'} is from design version {version} (made by another loopmath)"
     if not options:
-        return (f"{head} with no model options, which this loopmath does not write; run `loopmath self refit` for a "
-                "new fit")
+        return f"{head} with no model options, which this loopmath does not write; {NEW_FIT}"
     keys = sorted(str(k) for k in options if k not in MODEL_OPTIONS)
     if keys:
         return (f"{head} with the model option{'s' if len(keys) > 1 else ''} {', '.join(f'`{k}`' for k in keys)}, "
-                "which this loopmath does not know; run `loopmath self refit` for a new fit")
+                f"which this loopmath does not know; {NEW_FIT}")
     for key, value in options.items():
         if value not in MODEL_OPTIONS[key]:
             return (f"{head} with the model option `{key}` = {json.dumps(value, default=str)}, a value this "
-                    "loopmath does not know; run `loopmath self refit` for a new fit")
+                    f"loopmath does not know; {NEW_FIT}")
     return None
 
 

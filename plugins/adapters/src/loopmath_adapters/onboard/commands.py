@@ -280,7 +280,9 @@ def onboard(args: argparse.Namespace) -> int:
             fit_path = deps.fit(home)
             fit_info["id"] = Path(fit_path).name if fit_path else None
         except Exception as exc:
-            fit_info["error"] = f"{_short(exc)}; run `loopmath self refit` to retry"
+            from loopmath.belief.fit import refit_command
+
+            fit_info["error"] = f"{_short(exc)}; to retry, run `{refit_command(home)}`"
     else:
         fit_info["error"] = "no runs were written, so there was nothing new to fit"
     return _finish(payload, groups, labels, unclassified, written, fit_info, notes, as_json, labeler, picks)

@@ -52,7 +52,7 @@ def test_empty_machine_warns_and_creates_the_store(machine, monkeypatch):
     assert checks["agents"]["status"] == "warn" and "not found" in checks["agents"]["summary"]
     assert checks["store"]["status"] == "ok" and checks["store"]["detail"]["created"] is True
     assert machine["store"].is_dir() and list(machine["store"].iterdir()) == []
-    assert checks["fit"]["status"] == "warn" and "loopmath self refit" in checks["fit"]["summary"]
+    assert checks["fit"]["status"] == "warn" and "loopmath.belief.fit.fit(home)" in checks["fit"]["summary"]
     assert checks["prices"]["status"] == "ok"
     assert checks["skill"]["status"] == "warn" and "skill install" in checks["skill"]["summary"]
 
