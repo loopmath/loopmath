@@ -64,14 +64,14 @@ TUNE_IMPORTS = {
 }
 
 # Describe's second look shows a leader's gain as the winner model shrinks it, as a cross check and never a verdict
-# (D4). It imports the model's math and nothing else of the gate: `Data` and `fit` from `gate/winner_model.py`
-# (test_describe_imports_only_the_math_of_the_gate), inside a function
-# (test_the_function_imports_of_the_gate_are_inside_a_function). Exact line, from this file only: a decision of the
-# gate, a widened import or the same line in another file still fails
-# (test_the_describe_allowance_admits_that_one_line_only).
+# (D4). It imports the model's math and nothing else of the gate: `Data` and `fit` from `gate/winner_model.py`, once,
+# inside `_shrunk`, the one function that works out that gain, so no other path of describe loads the gate
+# (test_describe_imports_only_the_math_of_the_gate). Exact line, from this file only: a decision of the gate, a
+# widened import or the same line in another file still fails (test_the_describe_allowance_admits_that_one_line_only).
 DESCRIBE_IMPORTS = {
     ("describe/second_look.py", "from ..gate.winner_model import Data, fit"),
 }
+DESCRIBE_HOMES = {"describe/second_look.py": "_shrunk"}  # the one function each file may import the gate's math in
 GATE_MATH = (("Data", None), ("fit", None))
 
 IMPORTS_TUNE = re.compile(
@@ -156,15 +156,67 @@ def test_the_function_imports_of_the_gate_are_inside_a_function():
         assert all(id(n) in inside for n in found), (rel, [n.lineno for n in found if id(n) not in inside])
 
 
+def _in_functions(tree: ast.AST, picks) -> list[tuple[str | None, ast.AST]]:
+    """Each node of the tree that `picks` holds, with the name of the innermost function around it (None for none)."""
+    found = []
+
+    def visit(node: ast.AST, owner: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if picks(child):
+                found.append((owner, child))
+            visit(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner)
+
+    visit(tree, None)
+    return found
+
+
+def _describe_import_problems(source: str, home: str) -> list[str]:
+    """What is wrong with the imports of the gate in a describe file: there must be one, in `home`, of the math only.
+    Read from the syntax tree, so an import split over lines or put after a semicolon is seen as well."""
+    found = _in_functions(ast.parse(source), _imports_the_gate)
+    problems = [] if len(found) == 1 else [f"{len(found)} imports of the gate, where one is allowed"]
+    for owner, node in found:
+        if owner != home:
+            problems.append(f"line {node.lineno}: in {owner or 'no function'}, not in {home}")
+        if not (isinstance(node, ast.ImportFrom) and (node.level, node.module) == (2, "gate.winner_model")
+                and tuple((a.name, a.asname) for a in node.names) == GATE_MATH):
+            problems.append(f"line {node.lineno}: not `from ..gate.winner_model import Data, fit`")
+    return problems
+
+
+def _at_start(source: str, function: str, line: str) -> str:
+    """The source with `line` put first in the body of its top level function `function`."""
+    node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == function)
+    lines = source.splitlines(keepends=True)
+    first = node.body[0].lineno - 1
+    pad = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+    return "".join(lines[:first] + [f"{pad}{line}\n"] + lines[first:])
+
+
 def test_describe_imports_only_the_math_of_the_gate():
-    # Read from the syntax tree, so an import split over lines or put after a semicolon is seen as well.
-    for rel in {rel for rel, _ in DESCRIBE_IMPORTS}:
-        found = [n for n in ast.walk(ast.parse((SRC / rel).read_text(encoding="utf-8"))) if _imports_the_gate(n)]
-        assert found, rel
-        for node in found:
-            assert isinstance(node, ast.ImportFrom) and (node.level, node.module) == (2, "gate.winner_model"), (
-                rel, node.lineno)
-            assert tuple((a.name, a.asname) for a in node.names) == GATE_MATH, (rel, node.lineno)
+    assert set(DESCRIBE_HOMES) == {rel for rel, _ in DESCRIBE_IMPORTS}
+    for rel, home in DESCRIBE_HOMES.items():
+        assert _describe_import_problems((SRC / rel).read_text(encoding="utf-8"), home) == [], rel
+
+
+def test_the_describe_check_holds_the_one_import_to_its_function():
+    # Review 1: a copy at the start of `second_look` loads the gate on every second look, also with no base.
+    line = "from ..gate.winner_model import Data, fit"
+    source = (SRC / "describe" / "second_look.py").read_text(encoding="utf-8")
+    alone = "".join(x for x in source.splitlines(keepends=True) if x.strip() != line)
+    last = "from . import shown\n"  # the module's last import
+    assert source.count(last) == 1
+    wrong = {
+        "a copy at the start of second_look": _at_start(source, "second_look", line),
+        "a copy at the start of _noise": _at_start(source, "_noise", line),
+        "a second copy in _shrunk": _at_start(source, "_shrunk", line),
+        "a copy at module level": source.replace(last, f"{last}{line}\n"),
+        "moved to second_look": _at_start(alone, "second_look", line),
+        "a decision beside it in _shrunk": _at_start(source, "_shrunk", "from ..gate import decide"),
+    }
+    assert _describe_import_problems(source, "_shrunk") == []
+    for what, text in wrong.items():
+        assert _describe_import_problems(text, "_shrunk"), what
 
 
 def test_nothing_outside_the_tune_package_imports_it():
