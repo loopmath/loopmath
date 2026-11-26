@@ -1,9 +1,8 @@
 # ADE adapters
-<!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
 
 > **Needs the adapters plugin.** The commands on this page are `loopmath adapters adapt NAME`, from the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too), and its code is under `plugins/adapters/src/loopmath_adapters/`. Once it is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 >
-> The rest of the page was written for loopmath 0.4: `run import`, `fit`, `config set`, `recommend --role`, `posterior` and `check-change from-runs` on it are 0.4 commands. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+> In loopmath 0.5 the log takes runs as rows: a run importer writes them with `--rows FILE`, and `loopmath record add FILE` appends them to the log. Nobody asks for a fit: `next` and `describe` fit by themselves when the log changed. Where this page names a command of 0.4, it says so; `loopmath guide upgrade` gives the 0.5 command for each one that has one.
 
 Each adapter converts one agentic development environment (ADE) store to one
 OCP v0.2 document, as defined by `spec/ocp-v0.2.schema.json` and the rules in
@@ -22,12 +21,10 @@ ID`, and `--workspace WORKSPACE` (all repeatable), inclusive `--since RFC3339`
 and `--until RFC3339` bounds, and a positive `--limit N`. Empty filters mean all
 sessions. `--store` replaces that invocation's discovered defaults.
 
-After importing finished adapter runs, run `loopmath fit` to refresh an older
-fit. Existing migrated runs with a saved node-to-workflow mapping can now be
-used without rewriting their history. For a graph run export previously
-migrated without costs, migrate the original export again, re-import it, then
-run `loopmath fit` explicitly. Re-importing the same run ID may skip the
-automatic refit.
+An adapter's documents are OCP v0.2, and `loopmath adapters graph --ocp FILE`
+reads them. In loopmath 0.4 they were also stored with `run import` and fitted
+with `fit`; the 0.5 log takes runs as rows, which the run importers below
+write.
 
 Every adapter writes its extension under `dev.loopmath.adapter.<name>`, for
 example `dev.loopmath.adapter.pi`. Older documents keep their
@@ -452,16 +449,18 @@ its vendor namespace and provenance.
 
 `loopmath adapters adapt harness2`, `loopmath adapters adapt harness-runs` and `loopmath adapters adapt plugin-eval` are run importers, not ADE adapters: they write one OCP v0.3 run per rollout (a task, a configuration, a score signal and a cost), where an adapter writes one OCP v0.2 document per selection. So are `loopmath adapters adapt openevolve` and `loopmath adapters adapt shinkaevolve` ([OpenEvolve and ShinkaEvolve](#openevolve-and-shinkaevolve)). `adapters adapt` routes the five names before the adapter lookup, and `list_adapters()` does not list them. `--model` is taken by plugin-eval (the model the suite ran on) and openevolve (the model for children whose usage names none) only; any other importer refuses it (exit 2).
 
-```
-loopmath adapters adapt harness2 ~/harness2/runs --out ocp/       # one <run id>.ocp.json per rollout; --json for the summary
-loopmath adapters adapt harness-runs runs.jsonl --out ocp/        # any tool's loopmath.harness-runs/0.1 rows
-loopmath adapters adapt plugin-eval result.json --out ocp/         # a claude plugin eval result (docs/plugin-eval.md)
-loopmath run import ocp/ --finish                         # store them; the same documents again change nothing
+```sh
+loopmath adapters adapt harness2 ~/harness2/runs --out ocp/ --rows rows.jsonl    # one <run id>.ocp.json per rollout, and the same runs as rows
+loopmath adapters adapt plugin-eval result.json --out ocp/ --rows rows.jsonl     # a claude plugin eval result (docs/plugin-eval.md)
+loopmath adapters adapt harness-runs runs.jsonl --out ocp/                       # any tool's loopmath.harness-runs/0.1 rows, as OCP runs
+loopmath record add rows.jsonl                                                   # the runs into the log; the same rows again change nothing
 ```
 
-Each exits 0 when written, 1 when refused (nothing is written; an empty input is refused too) and 2 for a usage error or a missing input. An output that cannot be written (for example `--rows` under a file) also exits 1, with `"ok": false` under `--json`, but the run files counted in `written` are left in `--out`: read `written`. The summary names the experiments and each model whose runs stay unpriced (`loopmath self prices` checks the price table). Without `--json` and without `--out`, the documents go to stdout as JSON lines and the summary to stderr. With `--json`, stdout holds one JSON object, the summary, with the documents under `documents` when there is no `--out`. A refusal under `--json` is one JSON object on stdout with `"ok": false`, the error and the exit code. A row error names `<file>:<line>`; a harness2 row error names the rollout.
+A file of `loopmath.harness-runs/0.1` rows is what `loopmath record add` takes, so a tool that writes rows needs no importer to reach the log. The runs of the rows wait in the log until their experiment is defined (`loopmath experiment define --file FILE`; `loopmath guide check` gives the steps). For a plugin eval the importer writes that file beside the rows, as [Does my plugin pay?](plugin-eval.md) shows.
 
-**The generic format** is `loopmath.harness-runs/0.1`, specified in `spec/harness-runs.md` with a JSON Schema and three worked examples (an auto-research loop, plugin evals and a hand A/B). A row names the task, the harness tree (a `loopmath.harness` record or a tree path), the agent, model and effort, the outcome (a judge score or an accept/reject verdict) and the cost. Optional `stages` split a rollout into its role sessions (planner, developer, reviewer), each its own attempt with its own setting and cost, so `posterior --level role` and `check-change from-runs` see the roles (section 9). `loopmath.harness_runs` has the writer (`row`, `append`, and `locked` to read, check and append under the file's lock), the reader (`read`), `to_ocp`, and `rollout_cost` for OpenCode and Codex streams.
+Each exits 0 when written, 1 when refused (nothing is written; an empty input is refused too) and 2 for a usage error or a missing input. An output that cannot be written (for example `--rows` under a file) also exits 1, with `"ok": false` under `--json`, but the run files counted in `written` are left in `--out`: read `written`. The summary names the experiments and each model whose runs stay unpriced (`loopmath self prices` checks the price table). Without `--json` and without `--out`, the documents go to stdout as JSON lines and the summary to stderr; with `--out`, the summary goes to stdout. With `--json`, stdout holds one JSON object, the summary, with the documents under `documents` when there is no `--out`. A refusal under `--json` is one JSON object on stdout with `"ok": false`, the error and the exit code. A row error names `<file>:<line>`; a harness2 row error names the rollout.
+
+**The generic format** is `loopmath.harness-runs/0.1`, specified in `spec/harness-runs.md` with a JSON Schema and three worked examples (an auto-research loop, plugin evals and a hand A/B). A row names the task, the harness tree (a `loopmath.harness` record or a tree path), the agent, model and effort, the outcome (a judge score or an accept/reject verdict) and the cost. Optional `stages` split a rollout into its role sessions (planner, developer, reviewer), each its own attempt with its own setting and cost (section 9). `loopmath.harness_runs` has the writer (`row`, `append`, and `locked` to read, check and append under the file's lock), the reader (`read`), `to_ocp`, and `rollout_cost` for OpenCode and Codex streams.
 
 **harness2.** `loopmath adapters adapt harness2 PATH` reads a harness2 runs root, a bench folder (`jb`, `lab`, `wb/<subset>`), an `adapt` folder or a `harness2-demo` output folder. It reads the JB, LAB and WorkBuddy (`wb/code`, `wb/web`, `wb/office`) benches of a root together. It reads files only and never imports or runs harness2.
 
@@ -492,7 +491,7 @@ The ext members the run importers write:
 | Importer | Ext namespace | Member path | OCP entity | JSON type | Semantics |
 |---|---|---|---|---|---|
 | `harness-runs` | `dev.loopmath.adapter.harness-runs` | `schema` | run | string | The row format the run came from, `loopmath.harness-runs/0.1`. |
-| `harness-runs` | `dev.loopmath.adapter.harness-runs` | `row_id` | run | string | The row's stable id (`id`, else `<tool.name>:<experiment>:<tool.run_id>`); the run id is a hash of it, so importing the same row again changes nothing, and a changed one is refused unless `run import --replace`. |
+| `harness-runs` | `dev.loopmath.adapter.harness-runs` | `row_id` | run | string | The row's stable id (`id`, else `<tool.name>:<experiment>:<tool.run_id>`); the run id is a hash of it, so importing the same row again changes nothing, and `loopmath record add` refuses a changed one by name. |
 | `harness-runs` | `dev.loopmath.adapter.harness-runs` | `arm` | run | string | The row's `arm`, also written to `run.labels.arm`. |
 | `harness-runs` | `dev.loopmath.adapter.harness-runs` | `experiment` | run | string | The row's `experiment`, also in `dev.loopmath.pair`. |
 | `harness-runs` | `dev.loopmath.adapter.harness-runs` | `status` | run | string | The row's `status` (`done` or `failed`) as given. |
@@ -628,19 +627,19 @@ The ext members the run importers write:
 
 ## OpenEvolve and ShinkaEvolve
 
-`loopmath adapters adapt openevolve` and `loopmath adapters adapt shinkaevolve` (experimental) turn an evolution run's program database into `loopmath.harness-runs/0.1` rows, one `mutator` stage per step, so the fit can say which model to give the mutator. Both were written from reading the tools' code at a pinned commit ([OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) at `34427bae`, [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve) at `8adc053a`); they read files only and never import or run either tool. No code, diff, prompt, reply or feedback reaches a row: ext holds ids, numbers and loopmath's own labels.
+`loopmath adapters adapt openevolve` and `loopmath adapters adapt shinkaevolve` (experimental) turn an evolution run's program database into `loopmath.harness-runs/0.1` rows, one `mutator` stage per step, so a fit can say which model to give the mutator. Both were written from reading the tools' code at a pinned commit ([OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) at `34427bae`, [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve) at `8adc053a`); they read files only and never import or run either tool. No code, diff, prompt, reply or feedback reaches a row: ext holds ids, numbers and loopmath's own labels.
 
+```sh
+loopmath adapters adapt openevolve path/to/openevolve_output --rows rows.jsonl   # or a checkpoint folder, or evolution_trace.jsonl
+loopmath adapters adapt shinkaevolve path/to/results_TIME --rows rows.jsonl      # or its programs.sqlite
+loopmath record add rows.jsonl
 ```
-loopmath adapters adapt openevolve path/to/openevolve_output --out ocp/      # or a checkpoint folder, or evolution_trace.jsonl
-loopmath adapters adapt shinkaevolve path/to/results_<time> --out ocp/      # or its programs.sqlite
-loopmath run import ocp/ --finish
-loopmath fit
-loopmath recommend --role mutator                                   # each model per improvement, and the pick
-```
+
+In loopmath 0.4, `fit` and then `recommend --role mutator` gave each model's dollars per improvement, and the pick. loopmath 0.5 has no command for that yet; `recommend --role` below says what it read.
 
 Each row is one step of the mutator role with the model that took it, its dollars, and whether it improved: the child it wrote is correct (ShinkaEvolve) and scores above its parent by more than `--min-delta` (default 0). `delta`, `parent_score` and `child_score` ride along. The workflow is one piece, `mutate`, with role `mutator` (workflow id `stages-mutate`). The experiment is `oe-<16 hex>` or `shinka-<16 hex>`, a hash of the run's root program id, so moving the folder keeps it; `--experiment LABEL` sets it instead and is required when the input has no root or more than one. The root is the one program with no parent that is not a copy: ShinkaEvolve's island copies of the initial program and a spawned island's root also have no parent, and are skipped, so a copy added later never changes a row's id. The task is `--task NAME`, else the name of the folder holding the output (`<task>/openevolve_output`, `<task>/results_<time>`). Exit codes are as for the other run importers; a flag the input needs (`--experiment`, `--metric`, `--model`, `--children-only`) or a flag the importer does not take (`--accept-at`; `--model` for ShinkaEvolve) is exit 2.
 
-**What one step is.** The two tools record different things, and the chance of improving is per that step. `recommend --role` never puts two units under one label.
+**What one step is.** The two tools record different things, and the chance of improving is per that step. In loopmath 0.4, `recommend --role` never put two units under one label.
 
 | Importer | Unit | One row per | Outside the rows |
 |---|---|---|---|
@@ -652,7 +651,7 @@ Each row is one step of the mutator role with the model that took it, its dollar
 
 **OpenEvolve.** The model and tokens are the child's `metadata.token_usage` (set by OpenAI-compatible providers); a run whose children name no model needs `--model`. OpenEvolve records tokens, not dollars: loopmath's price table prices them at import, or `--prices FILE.toml` (the packaged price file's format) prices them at export. In Python, `loopmath_adapters.adapters.openevolve.read(path, price=...)` takes the table already loaded, as a `loopmath_adapters.adapters.evolve.TablePrice` (`usd(model, tokens)` gives the dollars for one model's tokens, keyed `in`, `cache_read`, `cache_write` and `out`, or None for a model the table lacks; `path` and `as_of` name it in the notes); `loopmath_adapters.runs.evolve_price(path)` loads a TOML table into one, as `--prices` does. `read` takes no `prices=` path: pass `price=evolve_price(path)`. The adapter modules import none of loopmath's pricing. The score is `combined_score`, else the mean of the numeric metrics that are not feature dimensions (read from `metadata.json` `feature_stats`); when neither settles it, `--metric NAME` names the score. A checkpoint keeps survivors: past `population_size` the worst programs are evicted, so the stored children of a long run are selected toward improvers, and the trace (when it was on) keeps every admitted child whose parent was still present.
 
-**`recommend --role ROLE`** (experimental) prices each model for one role on the runs recorded with a piece of that role, for the task most of them were on (or `--task-file`, `--type` and `--repo`). Per model, from the fit's joint draws: `p_improve` (the chance one step improves), `usd_per_call` (dollars per step), `usd_per_improvement` (their ratio per draw, with its median), each with an 80% range, and `p_best` (the share of draws where it is cheapest per improvement). The pick is the lowest posterior mean `usd_per_improvement`, whatever the chance, with a tie going to the higher `p_best`: a model that improves less often but costs less per improvement is picked. Each configuration keeps its own piece of the role, named in each model's `piece`: two exports that name the piece differently (`mutate-a`, `mutate-b`) are both priced, and a model under two pieces is listed once per piece. Only runs whose workflow is the one piece of the role are priced, as both exporters write them; when a run of the chosen unit has more pieces, the command is refused (exit 1), since the fit's chance and dollars are the whole run's, not one step's. `--models` names the models to price, recorded or not; an unrecorded one is priced from the fit's shared terms alone, on the most-run configuration's piece. The JSON (`loopmath.recommend.role/1`) names the unit and says what the chances leave out: for queries, `accounting` sums the generations the rows came from (queries with no reply, proposal dollars in no query's row, generations up to the last with no row). When the role's runs come in more than one unit, `--unit query`, `--unit "evaluated child"` or `--unit "stored child"` chooses one; a configuration whose runs mix units (both ShinkaEvolve exports of one folder in one store) is refused, since the fit has pooled them, and each export then goes in a store of its own. `label_q` is the quality the fit read each improvement at: both exporters write it as a reported verdict, which the fit reads at 0.95 by default (`outcome.q.reported`), as if 5% of the labels were flipped, so a chance near or below 5% reads low and its dollars per improvement high. The exporters compute the label from recorded scores, so `loopmath config set outcome.q.reported 1` and a new `loopmath fit` read it as exact; the setting covers every reported verdict in the store, so a store that also holds judged runs keeps the default. Plain `recommend` is unchanged.
+**`recommend --role ROLE`** (loopmath 0.4, experimental) prices each model for one role on the runs recorded with a piece of that role, for the task most of them were on (or `--task-file`, `--type` and `--repo`). Per model, from the fit's joint draws: `p_improve` (the chance one step improves), `usd_per_call` (dollars per step), `usd_per_improvement` (their ratio per draw, with its median), each with an 80% range, and `p_best` (the share of draws where it is cheapest per improvement). The pick is the lowest posterior mean `usd_per_improvement`, whatever the chance, with a tie going to the higher `p_best`: a model that improves less often but costs less per improvement is picked. Each configuration keeps its own piece of the role, named in each model's `piece`: two exports that name the piece differently (`mutate-a`, `mutate-b`) are both priced, and a model under two pieces is listed once per piece. Only runs whose workflow is the one piece of the role are priced, as both exporters write them; when a run of the chosen unit has more pieces, the command is refused (exit 1), since the fit's chance and dollars are the whole run's, not one step's. `--models` names the models to price, recorded or not; an unrecorded one is priced from the fit's shared terms alone, on the most-run configuration's piece. The JSON (`loopmath.recommend.role/1`) names the unit and says what the chances leave out: for queries, `accounting` sums the generations the rows came from (queries with no reply, proposal dollars in no query's row, generations up to the last with no row). When the role's runs come in more than one unit, `--unit query`, `--unit "evaluated child"` or `--unit "stored child"` chooses one; a configuration whose runs mix units (both ShinkaEvolve exports of one folder in one store) is refused, since the fit has pooled them, and each export then goes in a store of its own. `label_q` is the quality the fit read each improvement at: both exporters write it as a reported verdict, which the fit reads at 0.95 by default (`outcome.q.reported`), as if 5% of the labels were flipped, so a chance near or below 5% reads low and its dollars per improvement high. The exporters compute the label from recorded scores, so in 0.4 `config set outcome.q.reported 1` and a new `fit` read it as exact; the setting covers every reported verdict in the store, so a store that also holds judged runs keeps the default. Plain `recommend` is `route pick` in 0.5.
 
 The ext members the two exporters write (inside `dev.loopmath.adapter.harness-runs` `row_ext` on the run):
 
@@ -676,5 +675,5 @@ The ext members the two exporters write (inside `dev.loopmath.adapter.harness-ru
 | `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `parent_id` | row ext | string | The parent of the child written. |
 | `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `correct` | row ext | boolean | Whether the child written was correct; an incorrect child did not improve. |
 | `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `failed_proposal` | row ext | boolean | True when the generation wrote no child (a failed proposal). |
-| `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `generation_usd` | row ext | number | The generation's proposal dollars (`api_costs`), the same on each of its rows; `recommend --role` sums it once per generation. |
+| `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `generation_usd` | row ext | number | The generation's proposal dollars (`api_costs`), the same on each of its rows; 0.4's `recommend --role` summed it once per generation. |
 | `shinkaevolve` | `dev.loopmath.adapter.shinkaevolve` | `generation_no_reply` | row ext | integer | Queries of the generation with no reply, which are not rows. |
