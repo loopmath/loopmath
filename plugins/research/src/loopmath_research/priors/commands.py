@@ -63,7 +63,7 @@ def build(args: argparse.Namespace) -> int:
     except BundleError as exc:
         return fail(f"bundle not written: {exc}")
     if args.json:
-        emit_json("loopmath.prior.build/1", {"out": str(out_dir), "manifest": manifest})
+        emit_json("loopmath.prior.build/1", {"ok": True, "out": str(out_dir), "manifest": manifest})
         return EXIT_OK
     print(f"wrote {out_dir} ({manifest['size_bytes'] / 1e6:.2f} MB of {manifest['size_cap_bytes'] / 1e6:.0f} MB)")
     for name, entry in manifest["sources"].items():

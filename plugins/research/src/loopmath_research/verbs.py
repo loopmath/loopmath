@@ -3,12 +3,18 @@
 Each was a command of loopmath's old command line: `research fit`, `research transfer-test`, `research analyze-e0`
 (also `analyze-e0` at the top), the hidden `prior build`, and `verify-receipts LEDGER`. The handlers are the ones it
 ran. Each add function runs in every loopmath process, so none imports more than the light defaults; a handler
-imports its module when it runs."""
+imports its module when it runs.
+
+The folders a command reads are resolved once, against the root folder of the command (`--home`, else
+`LOOPMATH_HOME`, else ~/.loopmath), whose config names them. Under `--json` a command that succeeds prints one object
+on standard output and nothing else."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import sys
 
 FOLDERS = ("They read research data folders that are not part of the package. Name a folder with --sweep-dir or "
@@ -19,6 +25,44 @@ E0_HINT = "analyze-e0 draws figures and needs the e0 extra: pip install 'loopmat
 def join(host) -> None:
     for name, add in COMMANDS.items():
         host.add_command("research", name, add)
+
+
+def _store(app):
+    """The root folder of the command, or None for loopmath's default (LOOPMATH_HOME, else ~/.loopmath)."""
+    return getattr(app, "home", None)
+
+
+def _one_object(args: argparse.Namespace, schema: str, handler, **fields) -> int:
+    """Run a handler that prints text. Under --json its lines go into one object on standard output, with `ok` and
+    `fields`; when it fails they go to standard error, and loopmath prints the error object."""
+    if not getattr(args, "json", False):
+        return handler()
+    buffer = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buffer):
+            code = handler()
+    except BaseException:
+        sys.stderr.write(buffer.getvalue())
+        raise
+    if code:
+        sys.stderr.write(buffer.getvalue())
+        return code
+    from loopmath.output import emit_json
+
+    emit_json(schema, {"ok": True, **fields, "lines": buffer.getvalue().splitlines()})
+    return 0
+
+
+def _sweep_root(args: argparse.Namespace, app):
+    """The sweep folder: --sweep-dir, LOOPMATH_SWEEP_DIR, or research.sweep_dir in the config of the command's root
+    folder; None after printing why there is none."""
+    from .research_paths import ResearchPathError, sweep_dir
+
+    try:
+        return sweep_dir(args.sweep_dir, _store(app))
+    except ResearchPathError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return None
 
 
 # research fit, research transfer-test --------------------------------------------------------------------------
@@ -90,15 +134,24 @@ def sweep_error(sweep_dir, args: argparse.Namespace | None = None) -> str | None
 
 def run_fit(args: argparse.Namespace, app=None) -> int:
     from . import fit as fit_mod
-    from .research_paths import ResearchPathError
 
     fit_mod.require_bayes()
-    why = sweep_error(args.sweep_dir, args)
+    root = _sweep_root(args, app)
+    if root is None:
+        return 1
+    why = sweep_error(root, args)
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 1
+    return _one_object(args, "loopmath.research.fit/1", lambda: _fit(args, root), out=args.out)
+
+
+def _fit(args: argparse.Namespace, root) -> int:
+    from . import fit as fit_mod
+    from .research_paths import ResearchPathError
+
     try:
-        result = fit_mod.run_fit(sweep_dir=args.sweep_dir, observe=args.observe, holdout=args.holdout,
+        result = fit_mod.run_fit(sweep_dir=root, observe=args.observe, holdout=args.holdout,
                                  reveal=args.reveal, draws=args.draws, tune=args.tune, chains=args.chains,
                                  seed=args.seed, out=args.out)
     except (RuntimeError, ResearchPathError) as exc:
@@ -117,16 +170,25 @@ def run_fit(args: argparse.Namespace, app=None) -> int:
 
 def run_transfer_test(args: argparse.Namespace, app=None) -> int:
     from . import fit as fit_mod
-    from . import scoring
-    from .research_paths import ResearchPathError
 
     fit_mod.require_bayes()
-    why = sweep_error(args.sweep_dir, args)
+    root = _sweep_root(args, app)
+    if root is None:
+        return 1
+    why = sweep_error(root, args)
     if why:
         print(f"error: {why}", file=sys.stderr)
         return 1
+    return _one_object(args, "loopmath.research.transfer-test/1", lambda: _transfer_test(args, root))
+
+
+def _transfer_test(args: argparse.Namespace, root) -> int:
+    from . import fit as fit_mod
+    from . import scoring
+    from .research_paths import ResearchPathError
+
     try:
-        result = fit_mod.run_fit(sweep_dir=args.sweep_dir, observe=args.observe, holdout=args.holdout,
+        result = fit_mod.run_fit(sweep_dir=root, observe=args.observe, holdout=args.holdout,
                                  reveal=args.reveal, draws=args.draws, tune=args.tune, chains=args.chains,
                                  seed=args.seed, out=None)
     except ResearchPathError as exc:
@@ -163,8 +225,14 @@ def run_analyze_e0(args: argparse.Namespace, app=None) -> int:
         print(f"error: {E0_HINT}", file=sys.stderr)
         return 1
     from .e0.cli_e0 import analyze
+    from .research_paths import ResearchPathError, e0_corpus
 
-    return analyze(args)
+    try:
+        args.corpus = str(e0_corpus(args.corpus, _store(app)))
+    except ResearchPathError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return _one_object(args, "loopmath.research.analyze-e0/1", lambda: analyze(args), out=args.out)
 
 
 # research prior-build --------------------------------------------------------------------------------------------
