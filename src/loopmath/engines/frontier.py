@@ -38,6 +38,7 @@ CLOSE = 0.01  # ... and no more once it moves by less than that share
 FULL_ROUNDS, FULL_CLOSE, FULL_REFITS = 100, 1e-6, 20  # the same of a full fit, and how often it refits at the most
 STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
 RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
+ROUNDING = 1e-9  # a score this close to 0 or 1 is pass or fail: the scorer's, which this station may not import
 
 
 class FrontierEngine:
@@ -132,7 +133,7 @@ class FrontierEngine:
         """The belief of some runs. Scores are read with the spreads of a run that their own fit shows."""
         s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows], int).reshape(-1, 2).T
         y, sd = np.array([(r.quality, min(r.quality_sd, SD_SQUARED)) for r in rows]).reshape(-1, 2).T
-        says, ends = run_weight(sd), (y == 0) | (y == 1)
+        says, ends = run_weight(sd), np.minimum(y, 1 - y) <= ROUNDING
         of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
