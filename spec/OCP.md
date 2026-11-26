@@ -33,11 +33,11 @@ selects and breaks no error rule of section 6 for its version. Warnings do not
 affect conformance.
 
 The reference checker validates against the schemas and implements every rule
-in section 6. Run it as `loopmath ocp validate FILE...`, `python3 -m
-loopmath.ocp.conformance FILE...` or `python3 spec/ocp_conformance.py
-FILE...`. It exits 0 when no file has an error. A requirement stated only in a
-description string is normative too, but the checker does not test every one,
-so a clean result does not prove that a document meets every description.
+in section 6. Run it as `python3 -m loopmath.ocp.conformance FILE...` or
+`python3 spec/ocp_conformance.py FILE...`. It exits 0 when no file has an
+error. A requirement stated only in a description string is normative too,
+but the checker does not test every one, so a clean result does not prove
+that a document meets every description.
 
 ## 3. Versions and migration
 
@@ -58,14 +58,15 @@ later version defines is an unknown field and is ignored.
   which 0.3 defines as an object).
 - 0.2 is not a superset of 0.1. 0.2 requires `tier` on every edge, so a 0.1
   document with edges fails once only its `ocp` value is raised. Convert 0.1
-  documents with `loopmath ocp migrate`.
+  documents with `loopmath ocp-old migrate`.
 - A field or namespace is removed only after a deprecation that stays in the
   specification for at least two minor versions and names the replacement.
   See `VERSIONING.md`.
 
-`loopmath ocp migrate FILE... [--out DIR] [--to 0.4]` is the reference
-migration. It writes 0.3 by default, or 0.4 with `--to 0.4`, never changes its
-input, and returns its input unchanged when run on its own output. With
+`loopmath ocp-old migrate FILE... [--out DIR] [--to 0.4]`, from the ocp-old
+plugin (`plugins/ocp-old/`), is the reference migration. It writes 0.3 by
+default, or 0.4 with `--to 0.4`, never changes its input, and returns its
+input unchanged when run on its own output. With
 `--to 0.4` it also reads 0.3 and 0.4 documents; it never writes a 0.4 document
 down to 0.3. Each addition is made only when the field is absent:
 
@@ -219,7 +220,7 @@ document carries none of them; the producer rules (E180, W180) and the
 namespace rules apply as in a run document.
 
 E218's comparison with the flow, W219 and W220's judge range need the run and
-its flow in one check (`loopmath ocp validate FLOW RUN...`), as E194 needs
+its flow in one check (`python3 -m loopmath.ocp.conformance FLOW RUN...`), as E194 needs
 every member of a slate: a run of a flow checked alone gets none of them.
 W220's signal range applies to a run checked alone.
 
@@ -326,7 +327,7 @@ retired (E181).
 - `examples/minimal.ocp.json` (0.1) and `examples/swarm-v02.ocp.json` (0.2).
 - `examples/review-loop-v01.ocp.json`: a synthetic 0.1 run still in progress,
   with a failed attempt, a rejected follow-up and a send-back.
-  `examples/review-loop-v03.ocp.json` is what `loopmath ocp migrate` makes of
+  `examples/review-loop-v03.ocp.json` is what `loopmath ocp-old migrate` makes of
   it: no errors and one warning, W180, because a 0.1 producer declares no
   capabilities.
 
