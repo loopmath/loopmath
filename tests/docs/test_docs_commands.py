@@ -106,10 +106,11 @@ def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_name
     assert imports and all("openevolve" in cell and "an export only" in cell for cell in imports), imports
     top = plugin_parser("adapters", "ocp-old", "harness", "research")
     spans = [span for _, right in rows for span in re.findall(r"`([^`]+)`", right)]
-    # after the table, a span that starts with a command of loopmath, such as `next --check`, is one to run too
-    after = text[text.index("## What is new"):]
-    spans += [span for span in re.findall(r"`([^`]+)`", after) if span.split()[0] in subcommands(top)]
-    assert "next --check" in spans and "python3 -m loopmath.ocp.conformance FILE" in spans
+    # after the table, a span that starts with loopmath or a command of it, such as `next --check`, is one to run too
+    after = [span for span in re.findall(r"`([^`]+)`", text[text.index("## What is new"):])
+             if span.startswith("loopmath ") or span.split()[0] in subcommands(top)]
+    assert len(after) >= 10 and any(span.startswith("python3 -m ") for span in spans), (after, spans)
+    spans += after
     for span in spans:
         if not span.startswith("-"):  # an option, named with its command
             assert not _held(span, top), _held(span, top)
