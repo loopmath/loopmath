@@ -108,7 +108,7 @@ loopmath self import --from ~/.loopmath
 loopmath self skill install
 ```
 
-The import reads the root folder of 0.4 and writes what it holds to the log; it changes nothing there. `loopmath guide upgrade` maps each command of 0.4 to its place in 0.5. The commands of 0.4 that read other tools' logs, `adapt`, `graph`, `analyze` and `onboard`, are in the adapters plugin, under `adapters`, and `ocp migrate` is `ocp-old migrate` in the ocp-old plugin. `loopmath self plugins list` shows the plugins.
+The import reads the root folder of 0.4 and writes what it holds to the log; it changes nothing there. `loopmath guide upgrade` maps each command of 0.4 to its place in 0.5. The commands of 0.4 that read other tools' logs, `adapt`, `graph`, `analyze` and `onboard`, are in the [adapters plugin](plugins/adapters/README.md), under `adapters`, and `ocp migrate` is `ocp-old migrate` in the ocp-old plugin. `loopmath self plugins list` shows the plugins.
 
 ## More
 
