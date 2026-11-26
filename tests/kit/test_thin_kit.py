@@ -226,6 +226,30 @@ def test_a_run_is_fixed_by_its_scenario_and_every_line_of_it_is_a_good_line(scen
         assert entry["delivered"] == (not entry["later"])
 
 
+def test_wait_lists_only_unscored_fillers_when_two_logs_join(tmp_path):
+    c = customer(Scenario(machines="two_logs", scores="all_late"), tmp_path)
+    assert c.define().code == 0
+    mine = c.apart()
+    second = sorted(e["row"]["id"] for e in c.entries() if e.get("machine") == 2)
+    # Until the holder records its runs, the second machine's runs fill the keys.
+    before = c.ask().data
+    assert before["action"] == "wait" and sorted(before["wait"]["blocking"]) == second
+    assert checks.rests(c, before, injected=0) == []
+
+    c.hand_in(c.launch(mine))
+    answer = c.ask().data
+    assert answer["action"] == "wait"
+    first = sorted(e["row"]["id"] for e in c.entries() if e.get("machine", 1) == 1)
+    assert first and len(first) == len(second)
+    assert sorted(answer["wait"]["blocking"]) == first
+    assert checks.rests(c, answer, injected=0) == []
+
+    for wrong in (first[1:], first + second[:1]):
+        changed = {**answer, "wait": {**answer["wait"], "blocking": wrong}}
+        problems = checks.rests(c, changed, injected=0)
+        assert len(problems) == 1 and "`next` waits for" in problems[0]
+
+
 def test_a_score_on_a_scale_from_1_to_5_is_written_on_that_scale(tmp_path):
     c = customer(Scenario(goal="margin"), tmp_path)
     entry = c.make([a_run()])[0]

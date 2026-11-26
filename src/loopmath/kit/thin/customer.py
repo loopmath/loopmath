@@ -130,7 +130,7 @@ class Customer:
     def second_runs(self) -> int:
         """How many good runs a second machine made on a key that this machine has a good run on. Each of them
         counts as `extra` and as not asked for (plans/01-contracts.md section 3.3)."""
-        return sum(counts["second"] for counts in self.tally().values())
+        return len(extra_run_ids(self.entries()))
 
     def hand_in(self, made: Sequence[dict[str, Any]] | None = None) -> None:
         """Record some runs that were made, a few at a time. With none given: those that a life before made and did
@@ -329,9 +329,9 @@ class Customer:
         of the used ones state one. `second` are the good runs of a second machine with a log of its own on a key
         that the first machine, which took the key before it, has a good run on: they are no runs of the plan."""
         out: dict[str, dict[str, int]] = {}
-        first = {_key(e["row"]) for e in self.entries()
-                 if e["recorded"] and not failed(e) and e.get("machine", 1) == 1}
-        for entry in self.entries():
+        entries = self.entries()
+        extras = extra_run_ids(entries)
+        for entry in entries:
             row = entry["row"]
             if not entry["recorded"]:
                 continue
@@ -340,7 +340,7 @@ class Customer:
             counts["no_dollars"] += "cost" not in row
             if failed(entry):
                 counts["failed"] += 1
-            elif entry.get("machine", 1) != 1 and _key(row) in first:
+            elif row["id"] in extras:
                 counts["second"] += 1
             else:
                 counts["used" if has_reading(entry) else "no_score"] += 1
@@ -348,8 +348,14 @@ class Customer:
         return out
 
 
-def _key(row: dict[str, Any]) -> tuple[Any, ...]:
-    return row["arm"], row["task_id"], row.get("pair")
+def extra_run_ids(entries: Sequence[dict[str, Any]]) -> set[str]:
+    """In apart() the first machine takes its keys first. Its successful recorded runs fill those keys."""
+    def key(row: dict[str, Any]) -> tuple[Any, ...]:
+        return row["arm"], row["task_id"], row.get("pair") or f"{row['task_id']}@{row['id']}"
+
+    recorded = [e for e in entries if e["recorded"] and not failed(e)]
+    first = {key(e["row"]) for e in recorded if e.get("machine", 1) == 1}
+    return {e["row"]["id"] for e in recorded if e.get("machine", 1) != 1 and key(e["row"]) in first}
 
 
 def failed(entry: dict[str, Any]) -> bool:

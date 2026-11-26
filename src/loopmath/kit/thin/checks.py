@@ -11,7 +11,7 @@ import re
 from collections import Counter
 from typing import Any, Iterable
 
-from .customer import Customer, failed, has_reading
+from .customer import Customer, extra_run_ids, failed, has_reading
 from .frame import ADOPT_AT_LEAST, ADOPT_AT_MOST, COST_GOALS, Frame
 from .seam import (DECIDED, KNOWN_EXITS, WON, Seam, Step, Unwired, candidate, core, counted, decision_shown,
                    rests_on, shape_problems, shared_problems, spent_on_runs, verdict_in_text)
@@ -227,9 +227,13 @@ def rests(c: Customer, answer: dict[str, Any], injected: int) -> list[str]:
         out.append(f"`rests_on` priced runs are {priced}; of the scored runs the customer made, {paid} state a cost, "
                    f"and a fault added at most {injected}")
     if answer["action"] == "wait" and not injected:
-        unscored = sorted(e["row"]["id"] for e in c.entries() if e["recorded"] and not failed(e) and not has_reading(e))
+        entries = c.entries()
+        extras = extra_run_ids(entries)
+        unscored = sorted(e["row"]["id"] for e in entries if e["recorded"] and not failed(e)
+                          and not has_reading(e) and e["row"]["id"] not in extras)
         if sorted(answer["wait"]["blocking"]) != unscored:
-            out.append(f"`next` waits for {sorted(answer['wait']['blocking'])}; the runs with no score are {unscored}")
+            out.append(f"`next` waits for {sorted(answer['wait']['blocking'])}, but the unscored runs that fill "
+                       f"a key are {unscored}")
     return out
 
 
