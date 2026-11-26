@@ -172,13 +172,14 @@ def _play(played: Played, seam: Seam, kill_after: int | None, deep: int, runner:
 def _after_the_act(c: Customer, final: Step) -> checks.Named:
     """Act on the answer, then let one more score come in late. The decision line stays as it was, and `next`
     shows the decision (assertion 9 of the integration test)."""
+    had = len(c.seam.lines("decision"))  # a pick of live work is a decision line too
     act = c.act(final, against=c.frame.scenario.fault == "acts_against")
     if act is None:
         return []
     if act.code != 0:
         return [("next act", f"`next act` exited {act.code}: {act.said}")]
     before = c.seam.lines("decision")
-    out: checks.Named = [] if before else [("next act", "`next act` wrote no decision line")]
+    out: checks.Named = [] if len(before) > had else [("next act", "`next act` wrote no decision line")]
     scored = next((e for e in c.entries() if e["now"]), None)
     if scored is not None:
         c.seam.cmd("score", "add", c.seam.file("after-the-act.jsonl", [c.reading(scored, call=7, days=3)]))

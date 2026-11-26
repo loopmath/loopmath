@@ -31,7 +31,8 @@ from loopmath.kit.thin.seam import build
 BUGS = ("text_verdict", "id_names_arm", "zero_cost", "clock", "forgetful", "second_line", "decision_edit",
         "wrong_count", "always_written", "writes_outside", "phones_home", "bad_exit", "one_member_more",
         "changed_after_it_was_made", "describe_one_member_less", "borrowed_sure", "never_against",
-        "describe_never_against", "good_retry_replaces", "page_leaves_one_out", "page_prices_the_unknown")
+        "describe_never_against", "good_retry_replaces", "page_leaves_one_out", "page_prices_the_unknown",
+        "live_run_left_out", "live_dollars_charged", "live_run_moves_the_report")
 
 
 # A station with one thing wrong, given to `app.build` as a lane gives its own. The review of the kit planted
@@ -514,7 +515,7 @@ class Bugged:
 
     def __init__(self, bug: str) -> None:
         assert bug in BUGS or bug in STATIONS, bug
-        self.bug, self.calls, self.forgot = bug, 0, False
+        self.bug, self.calls, self.forgot, self.live = bug, 0, False, False  # `live`: a live run was finished
 
     def app(self, scratch: Path) -> Any:
         log = {"second_line": _TwiceLog, "decision_edit": _EditLog}.get(self.bug)
@@ -544,6 +545,7 @@ class Bugged:
         finally:
             text = out.getvalue()
             sys.stdout.write(self._spoil(argv, text) if code == 0 else text)
+        self.live = self.live or (argv[:2] == ["route", "finish"] and code == 0)
         return 9 if asks and self.bug == "bad_exit" else code
 
     def _spoil(self, argv: list[str], text: str) -> str:
@@ -575,6 +577,8 @@ class Bugged:
             elif self.bug == "good_retry_replaces":
                 counts = said["rests_on"]
                 counts["replaced"], counts["extra"] = counts["replaced"] + counts["extra"], 0
+            elif self.bug == "live_dollars_charged" and self.live:
+                said["spent"]["runs_usd"] += 0.4
             elif self.bug == "changed_after_it_was_made":
                 said["budget"] = {"runs": 1}
                 return json.dumps(said, indent=1) + "\n"  # with the id it had before the change
@@ -585,6 +589,10 @@ class Bugged:
             del said["tasks"]
         elif group == "describe" and self.bug == "describe_never_against":
             said["decisions"] = [{**line, "against": False} for line in said["decisions"]]
+        elif group == "describe" and self.bug == "live_run_left_out" and self.live and "--experiment" not in argv:
+            said["numbers"]["runs"] -= 1
+        elif group == "describe" and self.bug == "live_run_moves_the_report" and self.live and "--experiment" in argv:
+            said["candidates"][0]["quality"]["mean"] += 0.001
         elif group == "ui" and argv[1] == "belief" and self.bug == "page_leaves_one_out":
             said["data"]["candidates"] = said["data"]["candidates"][:1]
         elif group == "ui" and argv[1] == "runs" and self.bug == "page_prices_the_unknown":

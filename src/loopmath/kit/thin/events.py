@@ -1,6 +1,7 @@
 """What a customer does on purpose in a scenario, beside the plain loop (plans/03-widen.md section 6.4): it states a
 prior, lets a candidate join, starts a judge study on its own runs, takes a new version of its rubric, or gets a new
-price table. Or it used loopmath 0.4 before, and takes what that kept into the log.
+price table. Or it used loopmath 0.4 before, and takes what that kept into the log. Or it has live work in the same
+log: a run that loopmath picked for a task of the day, and that is of no experiment.
 
 An event of `before` is done when the experiment is defined, before the first lap. An event of `middle` is done after
 the first lap that recorded runs, before the scenario's fault. `do` goes through the doors a customer has. `expect`
@@ -353,6 +354,86 @@ def _prices_moved(c: Customer, did: Injected, final: Step) -> list[str]:
     return out
 
 
+# Live work beside the experiment
+
+LIVE_USD = 0.4  # what the live run cost
+LIVE_SCORE = {"judge": "bench", "by": "model", "name": "heldout_perf", "value": 2500, "scale": "linear",
+              "range": [0, 5000], "better": "higher"}  # a score of the live run, on a scale of its own
+SAME = 1e-9  # how far a number may move that has no reason to move
+
+
+def _live_work(c: Customer) -> Injected:
+    """The customer has other work in the same log. It asks what to run for a task of its day (`route pick`), starts
+    the run, finishes it with its dollars, and a score of it comes in late. The run is of no experiment."""
+    before, was, shown = c.ask(keep=False), _described(c), _everything(c)
+    steps, run = [c.seam.cmd("route", "pick", "--type", "feature", "--repo", "example/shop")], None
+    if steps[0].code == 0 and not steps[0].unbuilt:
+        steps.append(c.seam.cmd("route", "start", "--pick", steps[0].data["id"], "--choice", "goal",
+                                "--base-commit", "a" * 40))
+    if len(steps) == 2 and steps[1].code == 0 and not steps[1].unbuilt:
+        run = steps[1].data["runs"][0]["run"]
+        steps.append(c.seam.cmd("route", "finish", "--run", run, "--usd", str(LIVE_USD)))
+        late = {"schema": LOG_SCHEMA, "kind": "score", "id": f"s_live_{run}", "run": run, **LIVE_SCORE,
+                "at": at_minute(c.frame.plan.start, 3 * len(c.entries()) + 2)}
+        steps.append(c.seam.cmd("score", "add", c.seam.file("live-score.jsonl", [late])))
+    page = c.seam.cmd("ui", "runs", "--out", str(c.seam.scratch / "pages" / "all-runs.html"), keep=False)
+    return _wrap(c, steps, [run] if run else [], before, was=was, now=_described(c), shown=shown,
+                 everything=_everything(c), page=page)
+
+
+def _live_holds(c: Customer, did: Injected, final: Step) -> list[str]:
+    if any(step.unbuilt for step in did.steps):
+        return []
+    doors = ("route pick", "route start", "route finish", "score add")
+    out = [f"`{door}` exited {step.code}: {step.said}" for door, step in zip(doors, did.steps) if step.code != 0]
+    if out:
+        return out
+    pick, _, finish, _ = did.steps
+    run = did.ids[0]
+    picks = [line for line in map(json.loads, c.seam.lines("decision")) if line.get("did") == "pick"]
+    if [line.get("answer") for line in picks] != [pick.data]:
+        out.append(f"`route pick` answered once, and the log holds {len(picks)} decision lines of a pick, or one that "
+                   f"is not the answer")
+    rows = [line for line in map(json.loads, c.seam.lines("run")) if line.get("id") == run]
+    if len(rows) != 1 or "experiment" in rows[0] or not (rows[0].get("document") or {}).get("sha256"):
+        out.append(f"`route finish` must write one run line of no experiment with its document; the log holds "
+                   f"{len(rows)} lines of {run}")
+    if (finish.data.get("status"), finish.data.get("usd")) != ("done", LIVE_USD):
+        out.append(f"`route finish --usd {LIVE_USD}` says status {finish.data.get('status')!r} and usd "
+                   f"{finish.data.get('usd')!r}")
+    # It is a run of no experiment: the experiment's own answer counts it not, none of its dollars, and says the same.
+    if _own_runs(did.after, c) != _own_runs(did.before, c):
+        out.append(f"the live run is counted as the experiment's: {_own_runs(did.after, c)}")
+    if did.after.data.get("spent") != did.before.data.get("spent"):
+        out.append(f"the dollars of the live run are counted as the experiment's: {did.after.data.get('spent')}")
+    out += _same_answer(did.before, did.after, "live work beside the experiment")
+    was, now = did.seen["was"], did.seen["now"]  # the experiment's report, before the live work and after it
+    for name in c.frame.names if was.code == 0 and now.code == 0 else ():
+        old, new = candidate(was.data, name)["quality"], candidate(now.data, name)["quality"]
+        if old is not None and (new is None or abs(new - old) > SAME):
+            out.append(f"a live run of no experiment moved the quality of {name} in the experiment's report from "
+                       f"{old!r} to {new!r}")
+    was, now = did.seen["shown"], did.seen["everything"]  # the report on everything
+    if was.code == 0 and now.code == 0 and "runs" in (was.data.get("numbers") or {}):
+        more = now.data["numbers"]["runs"] - was.data["numbers"]["runs"]
+        usd = now.data["spent"]["runs_usd"] - was.data["spent"]["runs_usd"]
+        if more != 1 or abs(usd - LIVE_USD) > 1e-6:
+            out.append(f"`describe` with no experiment shows {more} more runs and {usd:.2f} more dollars after one "
+                       f"live run that cost {LIVE_USD:.2f} dollars")
+    page = did.seen["page"]  # the page of all runs
+    if not page.unbuilt:
+        held = (page.data.get("data") or {}).get("runs") if page.code == 0 and isinstance(page.data, dict) else None
+        shown = [row for row in held or [] if row.get("id") == run]
+        if len(shown) != 1 or shown[0].get("usd") != LIVE_USD or shown[0].get("experiment") is not None:
+            out.append(f"the page of all runs must show the live run once, with {LIVE_USD} dollars and no experiment; "
+                       f"it shows {shown}")
+        elif [(r.get("name"), r.get("value")) for r in shown[0].get("readings") or []] != [
+                (LIVE_SCORE["name"], LIVE_SCORE["value"])]:
+            out.append(f"the page of all runs must show the late score of the live run; it shows "
+                       f"{shown[0].get('readings')}")
+    return out
+
+
 EVENTS: dict[tuple[str, str], Event] = {
     ("before", "stated_prior"): Event("before", _state_prior, _prior_holds),
     ("before", "earlier_scores"): Event("before", _earlier_scores, _earlier_hold),
@@ -361,6 +442,7 @@ EVENTS: dict[tuple[str, str], Event] = {
     ("dollars", "model_priced"): Event("middle", _move_prices, _prices_moved),
     ("scores", "judge_study"): Event("middle", _study, _study_holds),
     ("scores", "rubric_change"): Event("middle", _new_rubric, _rubric_holds),
+    ("beside", "live_work"): Event("middle", _live_work, _live_holds),
 }
 
 

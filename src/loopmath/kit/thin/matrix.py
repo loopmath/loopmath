@@ -36,6 +36,7 @@ AXES: dict[str, tuple[str, ...]] = {
     "machines": THIN["machines"] + ("two_take", "two_logs"),
     "before": ("nothing", "stated_prior", "earlier_scores", "old_data"),
     "fault": THIN["fault"] + ("plugin_fails", "store_deleted"),
+    "beside": ("nothing", "live_work"),  # what else the customer does in the same log, beside the experiment
 }
 
 
@@ -52,6 +53,7 @@ class Scenario:
     machines: str = AXES["machines"][0]
     before: str = AXES["before"][0]
     fault: str = AXES["fault"][0]
+    beside: str = AXES["beside"][0]
     seed: int = 1
 
     def __post_init__(self) -> None:
