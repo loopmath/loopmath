@@ -9,7 +9,10 @@ import numpy as np
 from loopmath.app import build
 from loopmath.contracts import answers, builders, pipeline, testing
 
-PATHS, SEEDS = 100, 50
+# How many experiments a test of a rate plays. At full size the folder takes about two hours on the real modules, so
+# the default run plays a fifth of them, and its limits are those of that number. A stage is done on the full size.
+FULL = os.environ.get("LOOPMATH_SLOW") == "1"
+PATHS, SEEDS = (100, 50) if FULL else (20, 10)
 
 
 def application(home, **use):

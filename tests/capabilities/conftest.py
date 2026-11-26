@@ -4,6 +4,10 @@ Each test is marked with the stage and the station that must make it pass, and i
 done. Whoever merges a stage raises `DONE` in `tests/stage_done.py`. A station is tested before that by naming it:
 
     LOOPMATH_TEST_DONE=3 LOOPMATH_TEST_USE=policy=loopmath.decide:Policy,engine=fake pytest tests/capabilities
+
+A test of a rate plays 100 experiments, or 50, at its full size, and a fifth of that in the default run. The full
+size is `LOOPMATH_SLOW=1 pytest tests/capabilities`. It is run before a stage is called done, and its result is
+written down with the other slow tests.
 """
 
 import capability_ways
