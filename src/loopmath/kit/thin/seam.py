@@ -532,9 +532,27 @@ def shared_problems(seen: Any, answer: dict[str, Any]) -> list[str]:
               "not_checked": list(found.not_checked)}
     if found.verdict in DECIDED:  # the grounds of `undecided` start with the policy's own reason for ending
         theirs["grounds"] = found.grounds
+    if seen.experiment.base is None and found.verdict == "best" and stop["claim"] != found.claim:
+        out += [f"{said} with `claim` {stop['claim']!r}: {why}" for why in _named(seen, found, stop["claim"])]
+        del theirs["claim"]
     out += [f"{said} with `{member}` {stop[member]!r}; the shared verdict has {value!r}"
             for member, value in theirs.items() if stop[member] != value]
     return out
+
+
+def _named(seen: Any, found: Any, claim: str) -> list[str]:
+    """With no base, a policy lets `claim` name the candidates that ran on the held back tasks: alone the best one
+    cannot show that it is the best there (plans/03-widen.md section 3.1 point 6). What is wrong with such a claim.
+    It is the shared claim and then the one called best with at least one more, each with a score on such a task."""
+    experiment, state = seen.experiment, seen.state
+    there = {key[0] for key, run in state.filler.items() if key[1] in experiment.held_back and run in state.scored}
+    head, _, names = claim.partition(", where ")
+    named = names.removesuffix(" ran").split(" and ") if names.endswith(" ran") else []
+    if head != found.claim:
+        return [f"the shared verdict has {found.claim!r}"]
+    if len(named) < 2 or found.candidate not in named:
+        return [f"it does not name {found.candidate} and one more that ran on the held back tasks"]
+    return [f"{name} has no score on a held back task" for name in named if name not in there]
 
 
 def spent_on_runs(answer: dict[str, Any] | None) -> tuple[float | None, int]:

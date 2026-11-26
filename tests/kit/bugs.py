@@ -246,6 +246,17 @@ class _OtherGrounds(_Policy):
             answer["stop"]["grounds"] = "Keep the base. No candidate meets the goal."
 
 
+class _NamesOneThatDidNotRun(_Policy):
+    """With no base, it says that two candidates ran on the held back tasks, where the fake policy ran one."""
+
+    def change(self, answer: Any, experiment: Any, engine: Any, state: Any) -> None:
+        stop = answer["stop"] or {}
+        if stop.get("verdict") == "best" and "held back" in stop["claim"]:
+            other = next(n for n in experiment.names if n != stop["candidate"])
+            both = " and ".join(n for n in experiment.names if n in (stop["candidate"], other))
+            stop["claim"] = f"{stop['claim']}, where {both} ran"
+
+
 class _FreePrice(_Policy):
     def change(self, answer: Any, experiment: Any, engine: Any, state: Any) -> None:
         if answer["action"] == "run" and answer["price_usd"]["usd"] is None:
@@ -469,6 +480,7 @@ STATIONS: dict[str, dict[str, Any]] = {
     "free_when_unknown": {"engine": _FreeWhenUnknown}, "lists_what_it_sees": {"designer": _ListsWhatItSees},
     "drops_stated_sd": {"log": _DropsStatedSd}, "first_name_wins": {"policy": _FirstNameWins},
     "other_grounds": {"policy": _OtherGrounds}, "free_price": {"policy": _FreePrice},
+    "names_one_that_did_not_run": {"policy": _NamesOneThatDidNotRun},
     "one_priced_run": {"policy": _OnePricedRun}, "best_with_no_prices": {"policy": _BestWithNoPrices},
     "shy_of_small_gains": {"policy": _ShyOfSmallGains}, "shows_keep": {"describer": _ShowsKeep},
     "clock_in_describe": {"describer": _ClockInDescribe}, "helper_process": {"designer": _HelperProcess},

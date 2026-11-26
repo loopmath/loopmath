@@ -325,6 +325,7 @@ def test_the_quick_tier_passes(tmp_path):
     ("merges_in_silence", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
     ("silent_plugins", Scenario(fault="plugin_fails"), "fault plugin_fails"),
     ("real_but_quiet", Scenario(candidates="overlapping_parts"), "verdict and evidence"),
+    ("names_one_that_did_not_run", Scenario(candidates="2_no_base", tasks="held_back"), "verdict and evidence"),
     ("blind_to_takes", Scenario(machines="two_take"), "no key to two runners"),
     ("reads_one_folder", Scenario(machines="two_logs"), "two logs joined"),
 ], ids=lambda v: v if isinstance(v, str) else v.name)

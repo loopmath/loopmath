@@ -366,32 +366,24 @@ def held_back(c: Customer, final: Step, described: Step) -> list[str]:
 
 
 HANDED_OUT = re.compile(r"\b(?:run|d)_[0-9a-f]{12}\b")  # the id of a run that a take handed out, or of a take
-NEAR = 0.005  # how far `sure` may be apart in two plays whose runs were taken: a few of the engine's draws
 
 
 def _without_ids(answer: dict[str, Any]) -> Any:
-    """An answer without what is new in every play whose runs are taken: the ids of the takes and of their runs, and
-    with them the last digits of `sure`."""
-    held = json.loads(HANDED_OUT.sub("id", json.dumps(core(answer), sort_keys=True)))
-    if isinstance(held.get("stop"), dict):
-        held["stop"] = {k: v for k, v in held["stop"].items() if k not in ("sure", "grounds")}
-    return held
+    """An answer without what is new in every play whose runs are taken: the ids of the takes and of their runs."""
+    return json.loads(HANDED_OUT.sub("id", json.dumps(core(answer), sort_keys=True)))
 
 
 def same_end(straight: Step, killed: Step, taken: bool = False) -> Named:
     """Check 9. The customer killed between two steps and started again ends in the same answer.
 
     With `taken` the runs were handed out by `next --take`. A take has the time in its id, and its runs have their
-    ids from it, so the two plays are two logs with other ids. An engine takes its rows in the order of the ids
-    (`contracts.state.run_rows`), and its draws move in their last digits with that order. So there the two ends are
-    held together without the ids, and `sure` may be a few draws apart."""
+    ids from it, so the two plays are two logs with other ids. There the two ends are held together without the ids.
+    All else is the same to the last digit, `sure` too: what an engine believes does not hang on the name of a run."""
     if core(straight.data) == core(killed.data):
         return []
-    a, b = straight.data.get("stop") or {}, killed.data.get("stop") or {}
-    both = isinstance(a.get("sure"), (int, float)) and isinstance(b.get("sure"), (int, float))
-    near = a.get("sure") == b.get("sure") or (both and abs(a["sure"] - b["sure"]) <= NEAR)
-    if taken and near and _without_ids(straight.data) == _without_ids(killed.data):
+    if taken and _without_ids(straight.data) == _without_ids(killed.data):
         return []
+    a, b = straight.data.get("stop") or {}, killed.data.get("stop") or {}
     return [("kill and restart", f"straight: {a.get('verdict')} {a.get('candidate')} sure {a.get('sure')}; "
              f"killed and started again: {b.get('verdict')} {b.get('candidate')} sure {b.get('sure')}")]
 
