@@ -63,3 +63,15 @@ def test_the_measured_table_has_every_goal():
     assert {r["goal"] for r in size.SIZE} == {"best_under_cost", "cheapest_within_margin", "cost_per_accepted"}
     for goal in ("best_under_cost", "cost_per_accepted"):
         assert size.advice(goal, 2, 0.1)["rows"]
+
+
+def test_the_effect_is_said_in_the_goal_s_terms():
+    from loopmath.errors import truths
+
+    for goal, form, wanted in (("best_under_cost", "line", 0.1), ("cheapest_within_margin", "line", 0.3)):
+        cell = truths.Cell(goal, "one_best", 2, form)
+        assert size.effect(truths.facts(cell, truths.truth_of(cell, 0))) == pytest.approx(wanted, abs=1e-3)
+    cell = truths.Cell("cost_per_accepted", "one_best", 2, "accepted")
+    assert 0.1 < size.effect(truths.facts(cell, truths.truth_of(cell, 0))) < 0.5  # fewer dollars per accepted result
+    assert size.effect(truths.facts(truths.Cell("best_under_cost", "equal", 2),
+                                    truths.truth_of(truths.Cell("best_under_cost", "equal", 2), 0))) is None

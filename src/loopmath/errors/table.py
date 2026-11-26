@@ -8,7 +8,9 @@ Reading it: the row of the fewest candidates at or above the experiment's, and t
 above the looks the policy plans. Past the last column the line grows as if each further look spent its own share of
 the error (`1 - (1 - line) * last / planned`), and past the last row the same with the candidates other than the base.
 Both only raise the line. A missing cell takes the cell above it (more looks, then more candidates), and the table is
-made to grow with the looks and the candidates.
+made to grow with the looks and the candidates. No line is below one less the wanted rate (0.95 for 0.05): with few
+looks the engine is cautious enough that a lower line would hold the rate, but a verdict that states less than the
+promise would read as a weaker one.
 
 `LINES` is filled from the study (`tests/errors/errors_study.py table`); the integrator moves it, with `line`, into
 `contracts.goals.line_for`.
@@ -90,7 +92,7 @@ def from_measured(measured: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, 
             held = grid[r][c]
             grid[r][c] = row["lines"][key] if held is None else max(held, row["lines"][key])
         for goal, grid in by_goal.items():
-            out.setdefault(goal, {})[key] = fill(grid)
+            out.setdefault(goal, {})[key] = [[max(v, round(1 - alpha, 4)) for v in row] for row in fill(grid)]
     return out
 
 
