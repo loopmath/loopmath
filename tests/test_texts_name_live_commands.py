@@ -3,7 +3,9 @@
 Every string in the library and its plugins that is not a docstring is a text someone may read: an error, a hint, a
 help line, an install note, a printed next step. Each names the 0.5 command (`score fit`, `record add`), the plugin
 command (`adapters onboard`, `ocp-old migrate`) or the library call that does the job now. Docstrings may keep the 0.4
-names as history, and so may a displayed sentence that says it is about loopmath 0.4.
+names as history, and so may a displayed text whose wording marks the command itself as 0.4 history: "In loopmath
+0.4.6, `loopmath fit` wrote ...", "`loopmath run import` of loopmath 0.4 ...". A sentence that only mentions 0.4
+("To import a loopmath 0.4 file, run `loopmath run import FILE`") is a current instruction and is caught.
 """
 
 from __future__ import annotations
@@ -20,7 +22,15 @@ ROOT = Path(__file__).resolve().parent.parent
 REMOVED = re.compile(r"\bloopmath (?:(?:fit|eval|onboard|analyze|adapt|prices|update|doctor|check-change|run import|"
                      r"skill (?:install|show|remove)|config (?:set|get)|ocp (?:validate|migrate))(?![\w-]|\.\w)"
                      r"|(?:gate|graph)(?= +[\w-]))")
-HISTORY = re.compile(r"\bloopmath 0\.4\b(?!\.\d)")  # a sentence that says it is about 0.4
+# Wording that marks the matched command itself as 0.4 history, a patch version allowed: "In loopmath 0.4[.N], "
+# opening the sentence right before it, or right after it and its arguments " of loopmath 0.4[.N]", " in loopmath
+# 0.4[.N]" or " (loopmath 0.4[.N])". In backticks the arguments run to the closing backtick; bare, they are only
+# flags, PLACEHOLDERS and paths, so any other words between the command and the 0.4 make it a current instruction.
+V04 = r"loopmath 0\.4(?:\.\d+)?\b"
+HISTORY_BEFORE = re.compile(rf"(?:^|[.!?;:(]\s*|\n\s*)[Ii]n {V04},\s*`?$")
+MARK_AFTER = rf"(?:\s+(?:of|in) {V04}|\s*\({V04}\))"
+HISTORY_AFTER_TICKED = re.compile(rf"[^`\n]*`{MARK_AFTER}")
+HISTORY_AFTER_BARE = re.compile(rf"(?:\s+(?:--?[\w-]+|[A-Z][A-Z_]*|[\w~$-]*(?:[./][\w~$-]+)+))*{MARK_AFTER}")
 
 # (file, the old text, why it stays)
 KEPT = {
@@ -58,11 +68,10 @@ def _sources() -> list[Path]:
     return sorted(files)
 
 
-def _sentence(text: str, start: int, end: int) -> str:
-    """The sentence of `text` around a match: from the last full stop or line break before it to the next."""
-    begin = max(text.rfind(". ", 0, start), text.rfind("\n", 0, start)) + 1
-    stops = [i for i in (text.find(". ", end), text.find("\n", end)) if i >= 0]
-    return text[begin:min(stops, default=len(text))]
+def _history(text: str, m: re.Match) -> bool:
+    """Whether the wording around the match marks that command as 0.4 history."""
+    after = HISTORY_AFTER_TICKED if text[m.start() - 1:m.start()] == "`" else HISTORY_AFTER_BARE
+    return bool(HISTORY_BEFORE.search(text, 0, m.start()) or after.match(text, m.end()))
 
 
 def _scan(rel: str, source: str) -> dict[tuple[str, str], list[str]]:
@@ -73,7 +82,7 @@ def _scan(rel: str, source: str) -> dict[tuple[str, str], list[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
             for m in REMOVED.finditer(node.value):
-                if not HISTORY.search(_sentence(node.value, m.start(), m.end())):
+                if not _history(node.value, m):
                     found.setdefault((rel, m.group(0)), []).append(f"{rel}:{node.lineno}")
     return found
 
@@ -114,16 +123,31 @@ def test_a_removed_command_put_in_a_real_source_is_caught():
         assert list(_left(_scan(rel, f"{source}\n{line}\n"))) == [(rel, word)], line
 
 
-def test_a_sentence_about_0_4_and_a_label_pass():
+def test_history_of_the_command_and_a_label_pass():
     rel = "src/loopmath/update.py"
     source = (ROOT / rel).read_text(encoding="utf-8")
-    for line in ('print("in loopmath 0.4, `loopmath fit` made the fit; the log makes it now")',
+    for line in ('print("In loopmath 0.4.6, `loopmath fit` wrote the saved fit.")',
+                 'print("in loopmath 0.4, `loopmath fit` made the fit; the log makes it now")',
                  'print("`loopmath run import` of loopmath 0.4 is `loopmath record add`. The rows stay.")',
+                 'print("loopmath run import rows.jsonl --finish (loopmath 0.4.2) wrote them open")',
                  'print("loopmath gate: refused after 12 pairs")',
                  'print("<title>loopmath graph: demo</title>")'):
         assert not _left(_scan(rel, f"{source}\n{line}\n")), line
-    later = 'print("in loopmath 0.4 this was so. Now run `loopmath fit` again")'  # 0.4 in another sentence
-    assert list(_left(_scan(rel, f"{source}\n{later}\n"))) == [(rel, "loopmath fit")]
+
+
+def test_a_current_instruction_that_only_mentions_0_4_is_caught():
+    rel = "src/loopmath/update.py"
+    source = (ROOT / rel).read_text(encoding="utf-8")
+    for line, word in (('print("To import a loopmath 0.4 file, run `loopmath run import rows.jsonl`.")',
+                        "loopmath run import"),
+                       ('print("in loopmath 0.4 this was so. Now run `loopmath fit` again")', "loopmath fit"),
+                       ('print("run loopmath fit now. The fit in loopmath 0.4 was slower")', "loopmath fit"),
+                       ('print("Since loopmath 0.4, `loopmath fit` makes the fit")', "loopmath fit"),
+                       ('print("files made in loopmath 0.4, `loopmath run import` reads them")', "loopmath run import"),
+                       ('print("run loopmath fit now, and the docs in loopmath 0.4 say so")', "loopmath fit"),
+                       ('print("`loopmath fit` again, as you did in loopmath 0.4")', "loopmath fit"),
+                       ('print("run `loopmath fit` in loopmath 0.45")', "loopmath fit")):
+        assert list(_left(_scan(rel, f"{source}\n{line}\n"))) == [(rel, word)], line
 
 
 def test_the_pattern_spares_the_new_names():
