@@ -39,7 +39,7 @@ loopmath route finish --run RUN --usd X --verified tests=pass --json
 
 - `--usd X` is what the run cost, in dollars. Leave it out only when the cost is not known: the run is still recorded, with its cost unknown, never zero, and the pick learns nothing of its cost.
 - `--status failed` when the agent failed to finish. The default is `done`.
-- The outcome is read under the rule the pick was made for. The answer's `rule` lists in `requires` the verdicts it needs (`tests` by default), and in `score` a score target when it has one. Give each:
+- The outcome is read under the rule the pick was made for. The answer's `rule` lists in `requires` the verdicts it needs (`tests` by default), and in `score` a score target when it has one. Give each of them, with the one flag that fits:
   - `--verified NAME=VERDICT` when a program checked it, such as the tests: `--verified tests=pass` or `--verified tests=fail`.
   - `--reported NAME=VERDICT` when no program checked it and someone reports it, such as the user who ran the tests by hand: `--reported tests=pass`.
   - `--score NAME=VALUE` when the rule has a score target, such as `--score heldout_perf=2412`.
