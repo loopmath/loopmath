@@ -198,8 +198,8 @@ def test_a_correction_copies_the_call_rubric_and_criterion_of_the_reading_it_cor
     assert "reading's `call`, `rubric` and `criterion` when it has them. A score that came on the row has none of " \
         "them" in flat(INTEGRATION)
     home = tmp_path / "home"
-    runs = define(home, experiment(judges=[{"id": "j1", "by": "model", "score": "quality"}]))[:3]
-    assert record(home, [row(runs[0]), row(runs[1]), row(runs[2], {"score": 0.5})])[0] == 0
+    runs = define(home, experiment(judges=[{"id": "j1", "by": "model", "score": "quality"}]))[:2]
+    assert record(home, [row(run) for run in runs])[0] == 0
 
     def reading(ident: str, run: str, value: float, at: str, **more) -> dict:
         return {"schema": "loopmath.log/0.1", "kind": "score", "id": ident, "run": run, "judge": "j1",
@@ -219,10 +219,10 @@ def test_a_correction_copies_the_call_rubric_and_criterion_of_the_reading_it_cor
     assert runs_shown[runs[0]["id"]]["quality"] == pytest.approx(0.4)  # the 0.2 of the other call still counts
     assert (used["a1"], used["b1"], used["fix1"]) == (False, False, True)
     assert runs_shown[runs[1]["id"]]["quality"] == pytest.approx(0.6)  # left out, the call dropped the 0.2 too
-    on_row = js(home, "score", "show", "--experiment", "x1")["runs"]
-    on_row = next(r for r in on_row if r["id"] == runs[2]["id"])["readings"]
-    assert [r["id"] for r in on_row] == [f"{runs[2]['id']}#outcome/outcome/quality"]
-    assert all(r.get(key) is None for r in on_row for key in ("call", "rubric", "criterion"))
+    on_row = rd.from_outcome(testing.a_row("run_a", experiment="exp-1", outcome={"score": 0.5}),
+                             testing.an_experiment())
+    assert [r["id"] for r in on_row] == ["run_a#outcome/outcome/quality"]
+    assert not {"call", "rubric", "criterion"} & {key for r in on_row for key in r}  # a score on a row has none
 
 
 def test_three_kinds_of_row_the_experiment_does_not_list(tmp_path):
@@ -289,8 +289,8 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
 def test_taking_work_shares_it_only_among_runners_that_read_one_log(tmp_path):
     for words in (page("check"), page("files"), flat(INTEGRATION)):
         assert "`wait.blocking`" in words and "only among runners that write to one" in words
-        assert "Runners that write to different folders are handed the same runs, even when each reads the others' " \
-            "folders" in words
+        assert "Runners that write to different folders can be handed the same runs, even when each reads the " \
+            "others' folders" in words
         assert "the folders the others write" not in words and "do not meet" not in words
     assert "every runner puts the same writable folder first in `--log`" in page("check").lower()
     assert "every runner puts the same writable folder first in `--log`" in page("files")

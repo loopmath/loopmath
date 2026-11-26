@@ -113,7 +113,7 @@ Two runners that ask `next` at the same time get the same runs. To share the wor
 loopmath next --experiment prompt-v2 --take --by runner-1 --json
 ```
 
-Use the ids it prints. A run that was taken is not handed out to anyone else. When others hold every run there is to hand out, the answer is `wait`, with the runs they took in `wait.blocking`. Takes keep each other out only among runners that write to one log folder, so every runner puts the same writable folder first in `--log`; more `--log` folders only add history. Runners that write to different folders are handed the same runs, even when each reads the others' folders.
+Use the ids it prints. A run that was taken is not handed out to anyone else. When others hold every run there is to hand out, the answer is `wait`, with the runs they took in `wait.blocking`. Takes keep each other out only among runners that write to one log folder, so every runner puts the same writable folder first in `--log`; more `--log` folders only add history. Runners that write to different folders can be handed the same runs, even when each reads the others' folders.
 
 ## Rules that always hold
 

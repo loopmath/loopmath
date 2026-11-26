@@ -245,7 +245,7 @@ def test_a_restart_records_the_saved_results_before_it_asks_what_to_run(tmp_path
     runner, adapter = load("runner"), load("adapter")
     rows = [adapter.to_row(json.loads(runner.launch(run, results).read_text(encoding="utf-8"))) for run in (one, two)]
     (work / "one.jsonl").write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
-    assert run_line(f"loopmath record add {work / 'one.jsonl'}", work, home)[0] == 0  # the loop stopped before the second
+    assert run_line(f"loopmath record add {work / 'one.jsonl'}", work, home)[0] == 0  # stopped before the second
     late = {"schema": "loopmath.log/0.1", "kind": "score", "id": "late-1", "run": one["id"], "judge": "outcome",
             "name": "quality", "value": 0.5, "scale": "fraction", "at": "2026-11-03T09:00:00+00:00",
             "cost": {"usd": 10}}  # a late reading spends the budget

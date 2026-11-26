@@ -69,7 +69,7 @@ Each run in `runs`:
 | `judges` | the judges whose scores are wanted |
 | `person` | true when a person is among them |
 
-With `--take`, when it took runs, the schema is `loopmath.take/1`, and `runs` are the runs taken. When it took none, the answer is a plain one, schema `loopmath.next/1`: `wait` when others hold every run there is to hand out, with the runs they took in `wait.blocking`, or `stop`. A take is a decision line written to the first log folder, under that folder's lock, so takes keep each other out only among runners that write to one folder: every runner puts the same writable folder first in `--log`, and more folders only add history. Runners that write to different folders are handed the same runs, even when each reads the others' folders.
+With `--take`, when it took runs, the schema is `loopmath.take/1`, and `runs` are the runs taken. When it took none, the answer is a plain one, schema `loopmath.next/1`: `wait` when others hold every run there is to hand out, with the runs they took in `wait.blocking`, or `stop`. A take is a decision line written to the first log folder, under that folder's lock, so takes keep each other out only among runners that write to one folder: every runner puts the same writable folder first in `--log`, and more folders only add history. Runners that write to different folders can be handed the same runs, even when each reads the others' folders.
 
 ## The row: one run
 

@@ -218,7 +218,8 @@ A run that was taken is not handed out to another runner. When others hold every
 answer is a `wait` (schema `loopmath.next/1`), with the runs they took in `wait.blocking`. Takes keep each
 other out only among runners that write to one log folder, so every runner puts the same writable folder first,
 with `--log DIR`: each runner writes only to its first folder, and more `--log` folders only add history.
-Runners that write to different folders are handed the same runs, even when each reads the others' folders.
+Runners that write to different folders can be handed the same runs, even when each reads the others'
+folders.
 
 ## What your runner must provide
 
