@@ -205,8 +205,9 @@ adopted under the table, every one at a flat 0.95.
 
 Where the goal has cost in it and one candidate never states its dollars, no verdict may adopt it or keep the base;
 none was given in 40 of 40 experiments under the margin goal and in 40 of 40 under dollars per accepted result.
-Those experiments count for that check and nothing else: they are left out of the wrong adoptions, the misses and the
-regret, and their dollars are known dollars only, the candidate with none adding nothing.
+Those experiments count for that check and nothing else: they are left out of the verdict counts (adopted, kept, no
+verdict), the wrong adoptions, the misses and the regret, and their dollars are known dollars only, the candidate
+with none adding nothing.
 
 **A gap: shared parts.** With four candidates made of two parts, none of which changes anything, the table gave 6
 wrong adoptions in 60 (10%; 95% range 4.7% to 20%). The table was tuned on candidates that share nothing. Candidates
@@ -280,8 +281,11 @@ the same looks of the same experiments, in the mode of the goal: under the goal 
 mode for pass or fail), under dollars per accepted result its cpar mode, which reads the pass or fail and the dollars
 of both runs of each pair (floor 5% fewer dollars per accepted result, threshold 0.9943 at 30 pairs). The experiments
 under dollars per accepted result were played again with the pair test's numbers written down, and ran the same as
-the first time in 1110 of 1110 (looks, runs and dollars). The pair test has no cost cap, so the check of the cap has
-no row (it would adopt the candidate over the cap in 76 of 100 experiments of two candidates).
+the first time in 1110 of 1110 (looks, runs and dollars). For each seed the pair test is read from its own
+experiment when that carries the pair test's numbers, else from its copy played again, and both adoption counts of a
+row are on that one set; an experiment with no reading of P(better), or with no dollars under a goal with cost, is
+left out (none of the experiments below was). The pair test has no cost cap, so the check of the cap has no row (it
+would adopt the candidate over the cap in 76 of 100 experiments of two candidates).
 
 | goal (pair test mode) | truth | budget | experiments | adopted, table | adopted, pair test | both |
 |---|---|---|---|---|---|---|
