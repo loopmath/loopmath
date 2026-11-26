@@ -52,6 +52,23 @@ def parse_set(items: list[str]) -> dict[str, Any]:
     return out
 
 
+def task_of(args: Any) -> Any:
+    """The task from the flags or from --task-file: a task, or a saved pick, whose task is read without the view."""
+    import json
+    from pathlib import Path
+
+    from ...recommend import commands as rc
+
+    if args.task_file:
+        try:
+            data = json.loads(Path(args.task_file).expanduser().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None  # task_from_args says what is wrong with the file
+        if isinstance(data, dict) and isinstance(data.get("task"), dict):
+            return rc.task_from_dict({k: v for k, v in data["task"].items() if k not in TASK_VIEW}, overrides=args)
+    return rc.task_from_args(args)[0]
+
+
 def from_workflow(value: str, sets: list[str], home: Any) -> Any:
     """The workflow's own settings, with `--set` over them piece by piece. ValueError, LookupError."""
     from pathlib import Path
@@ -206,7 +223,7 @@ def run(args: Any, app: Any) -> int:
             if not args.source:
                 raise ValueError("give --source (usual, alternative, exploration, user_edit, habit or designed), or "
                                  "--pick ANS --choice KEY")
-            task = rc.task_from_args(args)[0]
+            task = task_of(args)
             if args.config:
                 cfg = find_config(args.config, answer, history)
             elif args.workflow:
