@@ -24,17 +24,30 @@ loopmath route task-types --json
 ## 2. Start
 
 ```sh
-loopmath route start --rec REC --choice KEY --json
+loopmath route start --pick PICK --choice KEY --json
 ```
 
-`REC` is the id of the pick, and `KEY` the key of the choice the user made. The open run is kept under the root folder, outside the log, until it finishes. Tell the user its id. Then do the work with the settings it prints.
+`PICK` is the `id` of the pick's answer, and `KEY` the `key` of the choice the user made. The choice `pair` opens two runs; finish each. The open run is kept under the root folder, outside the log, until it finishes. Tell the user its id. Then do the work with the settings it prints.
 
 ## 3. Finish
 
-When the work is done:
+When the work is done, say what it cost and how it ended:
 
 ```sh
-loopmath route finish --run RUN --json
+loopmath route finish --run RUN --usd X --verified tests=pass --json
+```
+
+- `--usd X` is what the run cost, in dollars. Leave it out only when the cost is not known: the run is still recorded, with its cost unknown, never zero, and the pick learns nothing of its cost.
+- `--status failed` when the agent failed to finish. The default is `done`.
+- The outcome is read under the rule the pick was made for. The answer's `rule` lists in `requires` the verdicts it needs (`tests` by default), and in `score` a score target when it has one. Give each of them, with the one flag that fits:
+  - `--verified NAME=VERDICT` when a program checked it, such as the tests: `--verified tests=pass` or `--verified tests=fail`.
+  - `--reported NAME=VERDICT` when no program checked it and someone reports it, such as the user who ran the tests by hand: `--reported tests=pass`.
+  - `--score NAME=VALUE` when the rule has a score target, such as `--score heldout_perf=2412`.
+
+The verdicts that count are `pass` and `accept`, `fail` and `reject`. Without one the run's outcome is unknown, and the pick learns nothing of its success. That holds for a failed run too, so give the verdict of the check when it ran:
+
+```sh
+loopmath route finish --run RUN --usd X --status failed --verified tests=fail --json
 ```
 
 It writes one run line to the log, with the run's document. A result that is known only later, such as a review that accepts the change, is a score line on that run, written when it comes (`loopmath guide late-scores`).
@@ -50,5 +63,5 @@ It says what live work spent, and what is left of a budget the user set.
 ## Rules
 
 - Never start a config the user did not choose.
-- Record every finished run, the failed ones too. A pick learns only from what is recorded.
+- Record every finished run, the failed ones too, with its dollars and its outcome. A pick learns only from what is recorded.
 - A pick is advice for one task, not a verdict. To learn whether one config is better than another, define an experiment (`loopmath guide check`).
