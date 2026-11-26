@@ -99,8 +99,7 @@ class FolderLog:
                 read.append((path, path.read_bytes()))
             except OSError as exc:  # one that was listed and is gone was not read either
                 problems.append(_unreadable(path, exc))
-        found = lines.read([(_shown(name), data) for name, (_, data) in zip(_names([p for p, _ in read]), read)],
-                           attached)
+        found = lines.read([(_shown(name), data) for name, (_, data) in zip(_names(read), read)], attached)
         found.problems = warnings.unique(found.problems + problems)
         return found, read
 
@@ -254,18 +253,20 @@ def file_name(name: str) -> str:
     return safe if safe == name and name else f"{safe or 'writer'}~{sha256(name.encode('utf-8', 'surrogatepass'))[:16]}"
 
 
-def _names(paths: Sequence[Path]) -> list[str]:
+def _names(files: Sequence[tuple[Path, bytes]]) -> list[str]:
     """What each file of lines is called in the log: its name. When several folders hold a file of that name, each is
-    the name after the number of its folder among those, counted in the order of their real paths: `2/runner.jsonl`.
-    No path is in it, since it goes into answers and into the stamp, and the same files have the same names in whatever
-    order the folders are given."""
-    holders: dict[str, list[str]] = {}
-    for path in paths:
-        holders.setdefault(path.name, []).append(os.path.realpath(path.parent))
-    out = []
-    for path in paths:
-        held = sorted(holders[path.name])
-        out.append(path.name if len(held) == 1 else f"{held.index(os.path.realpath(path.parent)) + 1}/{path.name}")
+    the name after its number among those, counted in the order of what they hold, byte by byte: `2/runner.jsonl`.
+    No path is in it, since it goes into answers and into the stamp, and the same files have the same names wherever
+    the folders are and in whatever order they are given. A file only grows, and the first byte where two files differ
+    stays put, so each keeps its number as they grow; copies that are the same have numbers next to each other."""
+    held: dict[str, list[int]] = {}
+    for n, (path, _) in enumerate(files):
+        held.setdefault(path.name, []).append(n)
+    out = [path.name for path, _ in files]
+    for name, each in held.items():
+        if len(each) > 1:
+            for number, n in enumerate(sorted(each, key=lambda n: files[n][1]), 1):
+                out[n] = f"{number}/{name}"
     return out
 
 
