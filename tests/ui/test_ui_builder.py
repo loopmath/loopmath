@@ -45,7 +45,7 @@ def test_the_session_is_of_the_live_belief_and_loads_no_fit(full):
     assert given.fit["id"].startswith("live, log ") and given.fit["as_of"] == dict(app.store.as_of)
     assert not (app.home / "fits").exists()
     session, code = build_session(options(), given)
-    assert code == 0 and session.belief is given.belief and session.rec_id is None
+    assert code == 0 and session.belief.live is given.belief and session.rec_id is None
     payload = context_payload(session)
     assert payload["schema"] == "loopmath.builder.context/1" and payload["fit"] == given.fit
     assert payload["own_runs"] == given.own_runs

@@ -69,6 +69,51 @@ class Live:
     own_runs: int | None = None
 
 
+class WithDraws:
+    """A live belief as the carried calculation reads a fit. It gives the reads of the contract's `LiveBelief`, and
+    the joint draws under the two names `recommend.engine` takes them by, `_predict_many` and `success_draws`, both
+    from `predict_with_draws`, so the bands, medians and rescue cost come from the belief's own draws. Nothing else
+    of the belief is reached: the search, which reads a fitted state's rows, does not run."""
+
+    def __init__(self, live: Any) -> None:
+        self.live = live
+
+    def predict(self, task: Any, config: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                factors: Any = ()) -> Any:
+        return self.live.predict(task, config, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def predict_many(self, task: Any, configs: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                     factors: Any = ()) -> list[Any]:
+        return self.live.predict_many(task, configs, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def predict_with_draws(self, task: Any, configs: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                           factors: Any = ()) -> list[tuple[Any, dict]]:
+        return self.live.predict_with_draws(task, configs, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def _predict_many(self, task: Any, configs: Any, rule: Any, rescue_usd: float | None,
+                      factors: Any = ()) -> list[tuple[Any, dict]]:
+        return self.predict_with_draws(task, list(configs), rule, rescue_usd=rescue_usd, factors=factors)
+
+    def success_draws(self, task: Any, configs: Any, rule: Any = None, *, factors: Any = ()) -> list[Any]:
+        return [d["g"] for _, d in self.predict_with_draws(task, list(configs), rule, factors=factors)]
+
+    def lookahead(self, task: Any, explore: Any, goal: Any, candidates: Any, rule: Any = None, *,
+                  rescue_usd: float | None = None) -> Any:
+        return self.live.lookahead(task, explore, goal, candidates, rule, rescue_usd=rescue_usd)
+
+    def conditioned(self, task: Any, config: Any, rule: Any = None, rescue_usd: float | None = None) -> "WithDraws":
+        return WithDraws(self.live.conditioned(task, config, rule, rescue_usd))
+
+    def support(self, task: Any) -> dict[str, int]:
+        return self.live.support(task)
+
+    def resolve_task(self, task: Any) -> tuple[Any, dict]:
+        return self.live.resolve_task(task)
+
+    def task_notes(self, task: Any) -> list[str]:
+        return self.live.task_notes(task)
+
+
 # ---------------------------------------------------------------- start
 def rec_task(stored: dict[str, Any], args: argparse.Namespace) -> tuple[Task, bool]:
     """A stored recommendation's task, with the task flags given on top. Its id counts as the user's only
@@ -138,7 +183,7 @@ def build_session(args: argparse.Namespace, live: Live | None = None) -> tuple[S
     except ValueError as exc:
         return None, fail(str(exc))
     if live is not None:
-        belief, key = live.belief, live.key
+        belief, key = WithDraws(live.belief), live.key
     else:
         fit_id, key = getattr(args, "fit", None), None
         if stored is not None and not fit_id:  # the recommendation's own fit while it is kept, else the latest
