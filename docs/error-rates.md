@@ -24,30 +24,36 @@ place and no `sure` stated by the experiment.
 
 What the table gave on the check experiments is in [the rates on the check experiments](#the-rates-on-the-check-experiments),
 setting by setting (goal, candidates, budget, form of score). Where the table is above its floor (budgets of 30 and
-64 blocks) the share of wrong adoptions was 0% to 10% by setting, and above 5% in five settings: two candidates under
+64 blocks) the share of wrong adoptions was 0% to 10% by setting, and above 5% in four settings: two candidates under
 the margin goal at 30 blocks (7 in 100), two candidates under the goal of quality at 64 blocks (4 in 60), four
-candidates under the goal of quality (4 in 60), two candidates scored pass or fail under the goal of quality (6 in
-100), and four candidates made of shared parts (6 in 60). A flat line of 0.95 gave more wrong adoptions than the
-table in each of the five, and as many or more in every setting. Where the floor of 0.95 holds (8 and 16 blocks),
-the table and the flat line gave the same, 0 to 4 in 100.
+candidates under the goal of quality (4 in 60), and four candidates made of shared parts (6 in 60). A flat line of
+0.95 gave more wrong adoptions than the table in each of the four, and as many or more in every setting. Where the floor
+of 0.95 holds (8 and 16 blocks), the table and the flat line gave the same, 0 to 4 in 100.
 
 Two things make the checks weaker than they look:
 
 - **The check experiments informed the tuning margin.** The table was first tuned to the wanted rate itself. On the
   check experiments where the table is above its floor that gave 54 wrong adoptions in 1003, so the lines were tuned
-  again to 0.8 of the rate and read on the same experiments: 44. The margin was chosen after seeing the check, so the
-  check is not a fresh test of it.
+  again to 0.8 of the rate and read on the same experiments: 44 (37 when they were played again on the code of this
+  release, see below). The margin was chosen after seeing the check, so the check is not a fresh test of it.
 - **The check cells share seeds.** Every check cell plays the same seeds (10,000 to 10,099, fewer in the smaller
   cells), so those 1003 experiments come from 100 seeds, and cells of one goal and number of candidates at two
   budgets begin with the same runs: two equal candidates under the goal of quality at 30 and 64 blocks have the same
   evidence at their first looks. They are not independent experiments, so no range is given for them together. Each
   row's range below is for that row alone, whose experiments have seeds of their own.
 
-The rates are measured on the policies and engine of this release with the study reading the table itself; the
-checking part of the study is run again once the table is read by `contracts.goals.line_for`, and the rates here
-are replaced by that run's. A change to the policy or the engine calls for the whole study to be run again (see
-"Running it again"). An experiment that states its own `sure` gets that line, and no measured rate:
-`loopmath experiment size --experiment ID` shows its line and says that its error rate and power were not measured.
+The rates on the check experiments are from the checking part of the study played again on the code of this
+release, with the table read by `contracts.goals.line_for`: the cells and seeds of the first run, 1963 experiments.
+They replace the first run's, which read the table in the study itself. The runs were the same as the first time in
+1919 of the 1963 experiments, but the beliefs differ at some looks, most under scores of pass or fail (88 of 100
+experiments); on the one experiment traced, that comes from the scorer, which now puts a quality within 1e-9 of 0 or
+1 on the end. Two settings moved: two candidates scored pass or fail under the goal of quality, from 6 wrong
+adoptions in 100 to 0, and eight candidates under the margin goal, from 1 in 60 to 0. No other count of wrong
+adoptions moved. The table was not tuned again, and the experiments it was tuned on were not played again with that
+scorer, so how far its lines would move is not measured. A change to the policy, the engine or the scorer calls for
+the whole study to be run again (see "Running it again"). An experiment that states its own `sure` gets that line, and
+no measured rate: `loopmath experiment size --experiment ID` shows its line and says that its error rate and power were
+not measured.
 
 ## How it was measured
 
@@ -150,7 +156,8 @@ How the table was made and is read:
 - **Tuned with a margin.** Each cell's line is the lowest at and above which at most 0.8 of the wanted rate of its
   tuning experiments adopt a candidate. The margin was chosen after seeing the check: tuned to the rate itself, the
   lines sat on the noise of the tuning seeds and gave 54 wrong adoptions in the 1003 check experiments where the table
-  binds; at 0.8, 44. The margin costs about one found gain in 80.
+  binds; at 0.8, 44 (37 when the checks were played again on the code of this release). The margin costs about one
+  found gain in 80.
 - **Never below one less the wanted rate** (0.95 for 0.05). With few looks the engine is cautious: two equal
   candidates with 2 looks are wrongly adopted at a line of 0.95 in 1 to 4 of 400 experiments. A verdict still never
   states less than one less the target.
@@ -183,7 +190,7 @@ observed rate of that setting; the 95% range is for that row alone (rows share s
 | cheapest within the margin | exactly the margin worse, 30% cheaper | 2 | 30 blocks (8) | real | 100 | 7 | 7.0% | 3.4% to 13.8% | 10 |
 | cheapest within the margin | exactly the margin worse, 30% cheaper | 2 | 64 blocks (16) | real | 60 | 3 | 5.0% | 1.7% to 13.7% | 17 |
 | cheapest within the margin | exactly the margin worse, 30% cheaper | 4 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 14 |
-| cheapest within the margin | exactly the margin worse, 30% cheaper | 8 | 30 blocks (8) | real | 60 | 1 | 1.7% | 0.3% to 8.9% | 19 |
+| cheapest within the margin | exactly the margin worse, 30% cheaper | 8 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 19 |
 | cheapest within the margin | exactly the margin worse, 30% cheaper | 8 | 30 blocks (8) | exact | 40 | 0 | 0.0% | 0.0% to 8.8% | 13 |
 | cheapest within the margin | exactly the margin worse, 30% cheaper | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.3% | 1 |
 | dollars per accepted result | all equal | 2 | 8 blocks (2) | real | 100 | 1 | 1.0% | 0.2% to 5.5% | 1 |
@@ -195,11 +202,11 @@ observed rate of that setting; the 95% range is for that row alone (rows share s
 | dollars per accepted result | all equal | 8 | 30 blocks (8) | exact | 40 | 0 | 0.0% | 0.0% to 8.8% | 3 |
 | dollars per accepted result | all equal | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.3% | 1 |
 | quality | shared parts, none matters | 4 | 30 blocks (8) | real | 60 | 6 | 10.0% | 4.7% to 20.2% | 12 |
-| quality | all equal (pass or fail) | 2 | 30 blocks (8) | real | 100 | 6 | 6.0% | 2.8% to 12.5% | 7 |
+| quality | all equal (pass or fail) | 2 | 30 blocks (8) | real | 100 | 0 | 0.0% | 0.0% to 3.7% | 2 |
 | quality, cap 0.8 dollars | better by 0.1, over the cap | 2 | 30 blocks (8) | real | 100 | 0 | 0.0% | 0.0% to 3.7% | 0 |
 | quality, cap 0.8 dollars | better by 0.1, over the cap | 4 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 0 |
 
-Eight candidates, whose lines were tuned on the exact engine, were wrongly adopted on the real engine in 3 of 180
+Eight candidates, whose lines were tuned on the exact engine, were wrongly adopted on the real engine in 2 of 180
 experiments. Thirty candidates were run on the real engine once a goal (several minutes each): none was wrongly
 adopted under the table, every one at a flat 0.95.
 
@@ -284,8 +291,9 @@ under dollars per accepted result were played again with the pair test's numbers
 the first time in 1110 of 1110 (looks, runs and dollars). For each seed the pair test is read from its own
 experiment when that carries the pair test's numbers, else from its copy played again, and both adoption counts of a
 row are on that one set; an experiment with no reading of P(better), or with no dollars under a goal with cost, is
-left out (none of the experiments below was). The pair test has no cost cap, so the check of the cap has no row (it
-would adopt the candidate over the cap in 76 of 100 experiments of two candidates).
+left out (none of the experiments below was). The rows where all are equal are from the run on the code of this
+release; of them only the row of pass or fail moved (the table's 6 to 0, both 1 to 0). The pair test has no cost cap, so
+the check of the cap has no row (it would adopt the candidate over the cap in 76 of 100 experiments of two candidates).
 
 | goal (pair test mode) | truth | budget | experiments | adopted, table | adopted, pair test | both |
 |---|---|---|---|---|---|---|
@@ -297,7 +305,7 @@ would adopt the candidate over the cap in 76 of 100 experiments of two candidate
 | dollars per accepted result (cpar) | all equal | 16 blocks | 100 | 2 | 1 | 1 |
 | dollars per accepted result (cpar) | all equal | 30 blocks | 100 | 2 | 1 | 1 |
 | dollars per accepted result (cpar) | all equal | 64 blocks | 60 | 1 | 0 | 0 |
-| quality (gain) | all equal, pass or fail | 30 blocks | 100 | 6 | 1 | 1 |
+| quality (gain) | all equal, pass or fail | 30 blocks | 100 | 0 | 1 | 0 |
 | quality (score) | one better by 0.05 | 8 blocks | 100 | 6 | 6 | 3 |
 | quality (score) | one better by 0.1 | 8 blocks | 100 | 19 | 15 | 13 |
 | quality (score) | one better by 0.05 | 16 blocks | 100 | 26 | 14 | 14 |
@@ -314,7 +322,7 @@ would adopt the candidate over the cap in 76 of 100 experiments of two candidate
 | dollars per accepted result (cpar) | gains drawn | 30 blocks | 150 | 8 | 4 | 4 |
 
 The pair test is the more cautious when nothing is better (under the goal of quality 4 wrong adoptions in 460
-experiments against 17 for the table; under dollars per accepted result 2 in 360 against 6) and finds less when
+experiments against 11 for the table; under dollars per accepted result 2 in 360 against 6) and finds less when
 something is: under the goal of quality a gain of 0.1 at 30 blocks was found in 77 of 100 experiments against 89, and
 a gain of 0.05 in 28 against 53; under dollars per accepted result the planted 0.1 at 30 blocks in 30 against 36, and
 the planted 0.05 in 8 against 14. It reads only the differences within each block, and its threshold is set for a
