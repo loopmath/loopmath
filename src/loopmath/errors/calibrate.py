@@ -22,7 +22,7 @@ from .record import Path
 from .truths import Cell
 
 ALPHAS = table.ALPHAS
-GRID = tuple(sorted({round(1 - 10 ** x, 5) for x in np.linspace(-0.6, -4.0, 341)}))  # 0.749 to 0.9999
+GRID = tuple(sorted({round(float(1 - 10 ** x), 5) for x in np.linspace(-0.6, -4.0, 341)}))  # 0.749 to 0.9999
 
 
 def rate(paths: Sequence[Path], line: float) -> tuple[int, int]:
@@ -53,10 +53,19 @@ def looks_of(paths: Sequence[Path]) -> int:
     return max((look["planned"] or 1 for p in paths for look in p.looks), default=1)
 
 
-def cell_lines(paths: Sequence[Path]) -> dict[str, float]:
-    """The lowest line of each wanted rate on a cell's paths."""
+def can_decide(paths: Sequence[Path]) -> bool:
+    """Whether any look of a cell's paths could give a verdict at some line: a supported base and a supported
+    candidate with a `sure`. With too few runs for `min_runs` none can, and the cell says nothing of the line."""
+    return any(look["base_ok"] and any(ok and s is not None for s, ok, _ in look["c"].values())
+               for p in paths for look in p.looks)
+
+
+def cell_lines(paths: Sequence[Path]) -> dict[str, float] | None:
+    """The lowest line of each wanted rate on a cell's paths; None when no look could give a verdict."""
+    if not can_decide(paths):
+        return None
     found = rates(paths)
-    return {f"{a:g}": lowest_line(paths, a, found=found) for a in ALPHAS}
+    return {f"{a:g}": float(lowest_line(paths, a, found=found)) for a in ALPHAS}
 
 
 def pair_outcome(path: Path) -> str:

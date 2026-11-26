@@ -81,6 +81,8 @@ def from_measured(measured: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, 
         by_goal: dict[str, list[list[float | None]]] = {}
         for row in measured:
             cell = row["cell"]
+            if row.get("lines") is None:
+                continue  # no look of the cell could give a verdict
             grid = by_goal.setdefault(cell["goal"], [[None] * len(LOOKS) for _ in CANDIDATES])
             r, c = _column(CANDIDATES, cell["n"]), _column(LOOKS, row["looks"])
             if r is None or c is None:

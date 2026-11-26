@@ -15,9 +15,9 @@ def add(group: Any) -> None:
     parser.add_argument("--goal", choices=GOALS, help="the goal (default: best_under_cost)")
     parser.add_argument("--candidates", type=int, metavar="N", help="how many candidates, the base counted "
                         "(default: 2)")
-    parser.add_argument("--gain", type=float, metavar="G", default=0.1, help="the gain to find, in quality on 0 to "
-                        "1 or in the share of runs accepted (default: 0.1); the margin goal reads a 30%% cheaper "
-                        "candidate")
+    parser.add_argument("--gain", type=float, metavar="G", default=0.1, help="the gain in quality to find, on 0 "
+                        "to 1 (default: 0.1); under cost_per_accepted it raises the share of runs accepted; the "
+                        "margin goal reads a candidate as good and 30%% cheaper")
     parser.add_argument("--power", type=float, metavar="P", default=0.8, help="the share of experiments that must "
                         "find it (default: 0.8)")
 
@@ -49,7 +49,10 @@ def run(args: Any, app: Any) -> int:
 def text(held: dict[str, Any]) -> str:
     """The answer in words, with the measured rows."""
     what = "a candidate 30% cheaper and as good" if held["goal"] == "cheapest_within_margin" else \
-        f"a gain of {held.get('gain_read', held['gain']):g}"
+        f"a gain of {held.get('gain_read', held['gain']):g} in quality"
+    cut = next((r.get("effect") for r in held["rows"] if r.get("effect") is not None), None)
+    if held["goal"] == "cost_per_accepted" and cut is not None:
+        what += f" ({cut:.0%} fewer dollars for each accepted result)"
     out = [f"{held['goal']}, {held['candidates']} candidates, {what}:"]
     if held["blocks"] is not None:
         out.append(f"  {held['blocks']} blocks ({held['runs']} runs) found it in at least {held['power']:.0%} of "

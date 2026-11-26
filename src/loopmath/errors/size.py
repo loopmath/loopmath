@@ -2,7 +2,9 @@
 gain and budget, and what that took in runs and dollars. `experiment size` reads it.
 
 A row is measured on the study's truths (`truths.py`, family `one_best`): one candidate better than the base by the
-gain, the others the same as the base; with `cheapest_within_margin`, one candidate as good and 30% cheaper. The
+gain in quality, the others the same as the base; with `cheapest_within_margin`, one candidate as good and 30%
+cheaper. `effect` says what that is worth under the goal: quality points, or the share of dollars saved (under
+`cost_per_accepted`, the higher quality raises the share of runs accepted, and so cuts the dollars for each). The
 budget is in blocks: one run of each candidate on one task. `found` is the share of experiments that adopted the
 better one.
 """
@@ -33,13 +35,24 @@ def size_table(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) ->
         if not paths:
             continue
         counted = replay.count(paths, rule).to_dict()
-        out.append({"goal": cell.goal, "candidates": cell.n, "form": cell.form,
+        out.append({"goal": cell.goal, "candidates": cell.n, "form": cell.form, "effect": effect(paths[0].facts),
                     "gain": None if cell.goal == "cheapest_within_margin" else cell.gain,
                     "blocks": cell.blocks or DEFAULT_BLOCKS, "runs": (cell.blocks or DEFAULT_BLOCKS) * cell.n,
                     "paths": counted["paths"], "found": counted["found_rate"],
                     "false_adopt": counted["false_adopt"], "runs_mean": counted["runs_mean"],
                     "usd_mean": counted["usd_mean"]})
     return sorted(out, key=lambda r: (r["goal"], r["candidates"], r["gain"] or 0, r["blocks"]))
+
+
+def effect(facts: Any) -> float | None:
+    """What the better candidate is worth against the base, in the goal's own terms: quality points under the goal of
+    quality, else the share of dollars it saves (a run, or an accepted result)."""
+    if facts.best is None:
+        return None
+    best, base = facts.value[facts.best], facts.value[facts.base]
+    if all(v >= 0 for v in (best, base)):  # quality
+        return round(best - base, 4)
+    return round(1 - best / base, 4)  # values are minus dollars: 1 - (dollars of the best) / (dollars of the base)
 
 
 def advice(goal: str, candidates: int, gain: float | None, power: float = POWER,

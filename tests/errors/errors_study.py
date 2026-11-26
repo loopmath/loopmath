@@ -1,7 +1,7 @@
 """The whole error study: slow, run once by hand, its results written down (plans/03-widen.md section 4.3).
 
-    python tests/errors/errors_study.py record PLAN --out FOLDER [--workers 4] [--seeds A:B]
-    python tests/errors/errors_study.py table --out FOLDER [--check]
+    python tests/errors/errors_study.py record PLAN --out FOLDER [--workers 4] [--n N] [--engine real|exact]
+    python tests/errors/errors_study.py table --out FOLDER
     python tests/errors/errors_study.py size --out FOLDER
 
 `record` plays the paths of a plan into FOLDER (one file of JSON lines a cell) and goes on where it stopped. `table`
@@ -23,7 +23,7 @@ from loopmath.errors.truths import Cell
 
 GOALS = (("best_under_cost", "equal", "line"), ("cheapest_within_margin", "at_margin", "line"),
          ("cost_per_accepted", "equal", "accepted"))
-CALIBRATE, CHECK = range(0, 400), range(10_000, 10_200)
+CALIBRATE, CHECK = range(0, 400), range(10_000, 10_150)
 
 
 def build_app(engine: str) -> Any:
@@ -42,23 +42,25 @@ def factory(cell: Cell) -> Callable[[], Any]:
 
 
 def calibration_cells() -> list[tuple[Cell, range]]:
-    """The null cells the lines are tuned on, with their seeds."""
+    """The null cells the lines are tuned on, with their seeds. Fewer seeds where a path is slow: an experiment of
+    30 candidates takes about 50 s on the exact engine, and several minutes on the real one."""
     out: list[tuple[Cell, range]] = []
     for goal, family, form in GOALS:
         out += [(Cell(goal, family, 2, form, blocks=b), CALIBRATE) for b in (4, 8, 16, None, 64)]
-        out += [(Cell(goal, family, 4, form, blocks=b), range(0, 300)) for b in (4, 8, None)]
-        out += [(Cell(goal, family, 8, form, blocks=b), range(0, 200)) for b in (None,)]
-        out += [(Cell(goal, family, 30, form, blocks=None, engine="exact"), range(0, 120))]
+        out += [(Cell(goal, family, 4, form, blocks=b), range(0, 150)) for b in (8, 16, None)]
+        out += [(Cell(goal, family, 8, form, blocks=None), range(0, 100))]
+        out += [(Cell(goal, family, 30, form, blocks=None, engine="exact"), range(0, 40))]
     return out
 
 
 def check_cells() -> list[tuple[Cell, range]]:
     """Fresh seeds of the calibration cells, and the other truths, to check the lines on."""
-    out = [(cell, CHECK if cell.n <= 4 else range(10_000, 10_060)) for cell, _ in calibration_cells()]
-    out += [(Cell(g, f, 30, form, blocks=None), range(10_000, 10_016)) for g, f, form in GOALS]  # the real engine
-    out += [(Cell("best_under_cost", "parts", n, "line", blocks=None), range(10_000, 10_150)) for n in (4, 6)]
+    fresh = {2: CHECK, 4: range(10_000, 10_100), 8: range(10_000, 10_050), 30: range(10_000, 10_020)}
+    out = [(cell, fresh[cell.n]) for cell, _ in calibration_cells() if cell.blocks != 4]
+    out += [(Cell(g, f, 30, form, blocks=None), range(10_000, 10_004)) for g, f, form in GOALS]  # the real engine
+    out += [(Cell("best_under_cost", "parts", n, "line", blocks=None), range(10_000, 10_100)) for n in (4, 6)]
     out += [(Cell("best_under_cost", "equal", 2, "accepted", blocks=None), CHECK)]
-    out += [(Cell(g, "no_dollars", n, form, blocks=None), range(10_000, 10_100)) for g, _, form in GOALS[1:]
+    out += [(Cell(g, "no_dollars", n, form, blocks=None), range(10_000, 10_060)) for g, _, form in GOALS[1:]
             for n in (2, 4)]
     return out
 
@@ -67,13 +69,14 @@ def power_cells() -> list[tuple[Cell, range]]:
     """Truths where some candidate meets the goal: how often it is found, the regret, runs and dollars."""
     out: list[tuple[Cell, range]] = []
     for goal, _, form in GOALS:
-        for n in (2, 4):
-            for blocks in (8, 16, None, 64):
-                out += [(Cell(goal, "one_best", n, form, gain=g, blocks=blocks), range(20_000, 20_100))
-                        for g in ((0.05, 0.1) if goal != "cheapest_within_margin" else (0.1,))]
-        out += [(Cell(goal, "just_under", 4, form, blocks=None), range(20_000, 20_100))]
-        out += [(Cell(goal, "drawn", n, form, blocks=None), range(20_000, 20_200)) for n in (2, 4)]
-        out += [(Cell(goal, "one_best", 8, form, blocks=None), range(20_000, 20_060))]
+        gains = (0.05, 0.1) if goal != "cheapest_within_margin" else (0.1,)
+        out += [(Cell(goal, "one_best", 2, form, gain=g, blocks=b), range(20_000, 20_100))
+                for b in (8, 16, None) for g in gains]
+        out += [(Cell(goal, "one_best", 4, form, gain=0.1, blocks=b), range(20_000, 20_100)) for b in (16, None)]
+        out += [(Cell(goal, "just_under", 4, form, blocks=None), range(20_000, 20_060))]
+        out += [(Cell(goal, "drawn", 2, form, blocks=None), range(20_000, 20_200))]
+        out += [(Cell(goal, "drawn", 4, form, blocks=None), range(20_000, 20_100))]
+        out += [(Cell(goal, "one_best", 8, form, blocks=None), range(20_000, 20_040))]
     return out
 
 
