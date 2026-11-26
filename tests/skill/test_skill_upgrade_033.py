@@ -219,7 +219,7 @@ def test_doctor_names_the_retired_skills_and_the_command_that_removes_them(env, 
     (env["home"] / ".codex" / "skills").mkdir(parents=True)
     OLD.install(target, "user")
     check = doctor.check_skill(None, None)
-    cmd = f"loopmath skill install --target {target} --scope user"
+    cmd = f"loopmath self skill install --target {target} --scope user"
     assert check["status"] == "warn" and check["summary"] == (
         f"{target} user has a loopmath skill that differs from the one loopmath {__version__} writes: run `{cmd}`; "
         f"{target} user still has the job skills 0.3.3 and "
