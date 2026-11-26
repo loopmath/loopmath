@@ -377,7 +377,8 @@ def _load_records(args) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from loopmath.cli import DEFAULT_SINCE_DAYS, _resolve_out
+    from ..clihelp import _resolve_out
+    from ..handlers import DEFAULT_SINCE_DAYS
     from loopmath.graph.extract import extract
 
     p = argparse.ArgumentParser(prog="python -m loopmath_adapters.graph.dataset", description="write the labeling eval dataset (node and edge items) for one or more workspaces")
