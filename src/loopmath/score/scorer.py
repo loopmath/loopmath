@@ -55,7 +55,8 @@ class JudgeScorer:
             if not told_apart(given.readings):
                 stated = {r["run"]: r["sd"] for r in readings if r["sd"] is not None}
                 found = {run: (value, stated.get(run, sd)) for run, (value, sd) in found.items()}
-        kept = {run: min(1.0, max(0.0, value)) for run, (value, _) in found.items()}
+        kept = {run: value if ROUNDING < value < 1.0 - ROUNDING else float(value > 0.5)
+                for run, (value, _) in found.items()}
         cut = tuple(run for run, (value, _) in sorted(found.items()) if not -ROUNDING <= value <= 1.0 + ROUNDING)
         if cut:
             said.append(warnings.make("quality_cut", count=len(cut)))

@@ -164,6 +164,18 @@ def test_a_quality_one_float_step_past_the_range_is_not_called_cut(monkeypatch):
     assert codes(result) == ["quality_cut"] and result.warnings[0]["count"] == 1
 
 
+def test_a_quality_within_rounding_of_an_end_is_put_on_it(monkeypatch):
+    """Found by the kit: the fit gave 1.0 in one play and a float step less in another, from the same readings, and the
+    engine read the two as different evidence. A quality twice `ROUNDING` from an end is left as it is."""
+    near = {"r0": float(np.nextafter(1.0, 0.0)), "r1": 1.0 - 2 ** -52, "r2": float(np.nextafter(1.0, 2.0)),
+            "r3": 5e-324, "r4": 2 ** -52, "r5": -5e-324, "r6": 1.0 - 2 * ROUNDING, "r7": 2 * ROUNDING}
+    moved_to(monkeypatch, **near)
+    result = score([run(r) for r in near], [reading(r, "j1", 0.5) for r in near])
+    got = {r: result.quality[r][0] for r in near}
+    assert got == {"r0": 1.0, "r1": 1.0, "r2": 1.0, "r3": 0.0, "r4": 0.0, "r5": 0.0, "r6": near["r6"], "r7": near["r7"]}
+    assert all(type(value) is float for value in got.values()) and result.cut == () and codes(result) == []
+
+
 def test_a_quality_a_hair_below_the_range_is_put_on_it_and_not_called_cut():
     runs = [run(f"r{i}") for i in range(7)]
     readings = [reading(f"r{i}", judge, value) for i in range(6) for judge, value in (("j1", 1e-9), ("j2", 0.0))]
@@ -219,7 +231,7 @@ def test_one_run_alone_is_fitted_and_not_refused():
     for value in (0.0, 0.7, 1.0):
         result = score([run("r0")], [reading("r0", "j1", value)])
         fitted, sd = carried([run("r0")], [reading("r0", "j1", value)])["r0"]
-        assert result.quality["r0"] == (min(1.0, max(0.0, fitted)), sd)
+        assert result.quality["r0"] == (fitted if 0 < value < 1 else value, sd)
         assert fitted == pytest.approx(value) and sd > 0.05
         assert "judge_fit_refused" not in codes(result) and result.cut == (() if 0 <= fitted <= 1 else ("r0",))
         assert result.judges["j1"]["readings"] == 1 and result.judges["j1"]["bias"] == 0.0
