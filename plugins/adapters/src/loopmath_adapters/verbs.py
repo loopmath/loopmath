@@ -112,7 +112,8 @@ def adapt(parser: argparse.ArgumentParser):
         "whose model was recorded. Experimental: the ADE adapters and the harness2 importer, and the openevolve and "
         "shinkaevolve importers, which are tested on synthetic fixtures written from each tool's format, not yet on "
         "real data, and the plugin-eval importer, tested on results written from Claude Code's docs. With --json a "
-        "run importer prints its import summary as one JSON object (loopmath.adapt.runs/1).")
+        "run importer prints its import summary as one JSON object (loopmath.adapt.runs/1); without --out the "
+        "documents go inside it, under documents.")
     parser.add_argument("name", metavar="NAME", help="registered adapter name (experimental), or a run importer: "
                         "harness2 (experimental), harness-runs, plugin-eval (experimental), openevolve "
                         "(experimental), shinkaevolve (experimental)")

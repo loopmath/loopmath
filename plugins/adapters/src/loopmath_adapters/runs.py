@@ -375,13 +375,15 @@ def adapt_runs(args: argparse.Namespace) -> int:
     except OSError as exc:
         return _fail(args, name, f"adapt {name}: cannot write: {exc} ({written} of {len(docs)} run files written)", 1,
                      written=written)
-    if out is None:
+    if out is None and not args.json:
         for doc in docs:
             sys.stdout.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
     if "plugin_eval" in extra:
         nxt, cap = _plugin_next(extra["plugin_eval"], out, Path(args.rows).expanduser() if args.rows else None)
         extra["plugin_eval"] = {**extra["plugin_eval"], "cap": cap, "next": nxt}
     summary = _summary(name, fmt, rows, docs, out, extra)
-    stream = sys.stdout if out is not None else sys.stderr
+    if out is None and args.json:   # one object on stdout: the documents go inside it
+        summary["documents"] = docs
+    stream = sys.stdout if out is not None or args.json else sys.stderr
     print(json.dumps(summary, indent=1, ensure_ascii=False) if args.json else _text(summary), file=stream)
     return 0

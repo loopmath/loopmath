@@ -192,15 +192,19 @@ def test_adapt_json_errors_are_one_object_on_stdout_and_a_line_on_stderr(tmp_pat
         assert got["schema"] == "loopmath.adapt.runs/1" and err.startswith(f"error: {got['error']}"), (argv, err)
 
 
-def test_adapt_json_success_is_one_object_and_documents_without_out_go_to_stdout(tmp_path, capsys):
+def test_adapt_json_success_is_one_object_and_documents_without_out_go_in_it(tmp_path, capsys):
     path = EXAMPLES / "hand-ab.jsonl"
     code, out, err = _run(capsys, "adapt", "harness-runs", str(path), "--out", str(tmp_path / "o"), "--json")
     got = _one_json(out)
-    assert code == 0 and got["ok"] is True and got["written"] == 6 and err == ""
+    assert code == 0 and got["ok"] is True and got["written"] == 6 and err == "" and "documents" not in got
+    # Without --out, the documents go inside the one object (review round 2); without --json they are JSON lines.
     code, out, err = _run(capsys, "adapt", "harness-runs", str(path), "--json")
+    got = _one_json(out)
+    assert code == 0 and got["ok"] is True and got["out"] is None and err == ""
+    assert len(got["documents"]) == 6 and all("run" in d for d in got["documents"])
+    code, out, err = _run(capsys, "adapt", "harness-runs", str(path))
     docs = [json.loads(line) for line in out.splitlines()]
-    assert code == 0 and len(docs) == 6 and all("run" in d for d in docs)
-    assert json.loads(err)["ok"] is True       # the summary moves to stderr: stdout is the documents
+    assert code == 0 and len(docs) == 6 and all("run" in d for d in docs) and err.strip()
 
 
 def test_an_output_write_error_exits_1_with_one_json_error_and_no_traceback(tmp_path, capsys):

@@ -25,6 +25,7 @@ CASES = {  # argv, the file it writes under the scratch folder, the key the docu
     "adapt an ADE store": (["adapt", "bb", "--store", "BB"], None, "document"),
     "adapt an ADE store to a file": (["adapt", "bb", "--store", "BB", "--out", "OUT/bb.ocp.json"], "bb.ocp.json", None),
     "adapt a run importer": (["adapt", "harness-runs", "ROWS", "--out", "OUT/runs"], "runs", None),
+    "adapt a run importer to stdout": (["adapt", "harness-runs", "ROWS"], None, "documents"),  # review round 2
     "analyze": (["analyze", "--ocp", "SWARM", "--quiet", "--home", "OUT/home"], None, None),
 }
 
@@ -49,3 +50,5 @@ def test_one_object_under_json(case, tmp_path, capsys):
         assert got["out"] is None and got[key]
         if key == "document":
             assert got[key]["ocp"]
+        if key == "documents":
+            assert all(doc["ocp"] and doc["run"]["id"] for doc in got[key])
