@@ -1,8 +1,9 @@
 """The texts the docs check reads, and the commands they show, for the tests of `tests/docs`.
 
 A text is checked when it is the skill, a guide topic of the new command line, the README, the 0.5 section of the
-changelog, or a page of `docs/`. A page of `docs/` that is about loopmath 0.4 says so on the line under its title, with
-what becomes of it (`HISTORICAL`), and only such a page is skipped.
+changelog, a page of `docs/`, or the README of one of loopmath's own plugins. A page of `docs/` that is about loopmath
+0.4 says so on the line under its title, with what becomes of it (`HISTORICAL`), and only such a page is skipped. A
+page of a plugin (`PLUGIN_PAGES`) and a plugin's README are checked with that plugin attached (`parser_for`).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import io
 import re
 import shlex
 from pathlib import Path
+from typing import Any
 
 from loopmath.cmd.entry import GROUPS, parser
 from loopmath.skill import guide
@@ -30,6 +32,12 @@ VERSION = "0.5.0"
 HISTORICAL = re.compile(r"# [^\n]*\n<!-- historical: this page is about loopmath 0\.4, and (?P<fate>[^<>]+?)\. "
                         r"The docs check of 0\.5 skips it\. -->\n")
 NOT_OURS = {"error-rates.md"}  # written and checked with the study of error rates
+
+# The pages of docs/ that belong to a plugin of loopmath's own, by the plugin. Their commands are the plugin's, beside
+# the core's, so they are held to the parser with that plugin attached. A plugin's packages are put on the path from
+# plugins/ in the repository, as a clone installs them: the adapters plugin needs the research plugin.
+PLUGIN_PAGES = {"adapters.md": "adapters", "graph.md": "adapters", "plugin-eval.md": "adapters", "harness.md": "harness"}
+NEEDS = {"adapters": ("adapters", "research")}
 
 
 def changelog_section(version: str = VERSION) -> str:
@@ -56,7 +64,72 @@ def texts() -> dict[str, str]:
     for page in sorted(DOCS.glob("*.md")):
         if page.name not in NOT_OURS and historical(page) is None:
             out[f"docs/{page.name}"] = page.read_text(encoding="utf-8")
+    for readme in sorted((ROOT / "plugins").glob("*/README.md")):
+        out[f"plugins/{readme.parent.name}/README.md"] = readme.read_text(encoding="utf-8")
     return out
+
+
+def _plugins(names: tuple[str, ...]) -> Any:
+    """The `plugins` factory of an application that loads plugins of loopmath's own from plugins/ in the repository."""
+    import sys
+    from importlib.metadata import EntryPoint
+
+    from loopmath.plugin import load_plugins
+
+    for need in (need for name in names for need in NEEDS.get(name, (name,))):
+        src = str(ROOT / "plugins" / need / "src")
+        if src not in sys.path:
+            sys.path.append(src)
+    points = [EntryPoint(name, f"loopmath_{name.replace('-', '_')}:join", "loopmath.plugins") for name in names]
+    return lambda: load_plugins(points)
+
+
+def plugin_parser(*names: str) -> argparse.ArgumentParser:
+    """The whole parser with plugins of loopmath's own attached, loaded from plugins/ in the repository."""
+    from loopmath.app import build
+    from loopmath.cmd.self.plugins import attach
+
+    made = parser()
+    warnings = attach(made, build({"plugins": _plugins(names)}))
+    assert not warnings, warnings
+    return made
+
+
+def run_page(lines: list[str], home: Path, *plugins: str) -> list[tuple[str, int, str]]:
+    """Run `loopmath` lines of a page in order, as a user runs them: in the current folder, each on its own
+    application with those plugins attached and the log under `home`. (line, exit code, what it printed) for each."""
+    from loopmath.app import build
+    from loopmath.cmd.entry import main
+
+    out = []
+    for line in lines:
+        words = shlex.split(line, comments=True)
+        assert words[0] == "loopmath", line
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            try:
+                code = main(words[1:], build({"plugins": _plugins(plugins)}, home=home))
+            except SystemExit as stop:
+                code = stop.code
+        out.append((line, code, printed.getvalue()))
+    return out
+
+
+def block_after(text: str, marker: str, language: str = "sh") -> str:
+    """The first fenced block in `language` after `marker` in `text`."""
+    found = re.compile(rf"^```{language}\n(.*?)^```", re.S | re.M).search(text, text.index(marker))
+    assert found, (marker, language)
+    return found.group(1)
+
+
+def parser_for(name: str) -> argparse.ArgumentParser:
+    """The parser a checked text is held to, by its name in `texts()`: for a page of a plugin or a plugin's README, the
+    whole parser with that plugin attached; for any other, the core's."""
+    if name.startswith("plugins/"):
+        return plugin_parser(name.split("/")[1])
+    if name.startswith("docs/") and name[len("docs/"):] in PLUGIN_PAGES:
+        return plugin_parser(PLUGIN_PAGES[name[len("docs/"):]])
+    return parser()
 
 
 def commands(text: str) -> list[tuple[str, str]]:
@@ -114,6 +187,14 @@ def problems(kind: str, command: str, top: argparse.ArgumentParser | None = None
     `loopmath next act`, names a command: it must be one. `kind` is "sh" or "inline"."""
     top = top or parser()
     words = shlex.split(command)[1:]
+    if words and words[0].startswith("-"):  # an option of loopmath itself, such as `loopmath --version`
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                top.parse_args(words)
+        except SystemExit as stop:
+            return [] if stop.code == 0 else [f"{command}: {err.getvalue().strip().splitlines()[-1]}"]
+        return []
     chain, p, rest = walk(top, words)
     if not chain:
         return [f"{command}: no such command"]
@@ -135,5 +216,6 @@ def skipped(top: argparse.ArgumentParser | None = None) -> list[tuple[str, str]]
             if waiting(top, shlex.split(command)[1])]
 
 
-__all__ = ["GROUPS", "ROOT", "DOCS", "HISTORICAL", "NOT_OURS", "VERSION", "texts", "commands", "problems", "skipped",
-           "waiting", "historical", "changelog_section", "parser"]
+__all__ = ["GROUPS", "ROOT", "DOCS", "HISTORICAL", "NOT_OURS", "PLUGIN_PAGES", "VERSION", "texts", "commands",
+           "problems", "skipped", "subcommands", "waiting", "historical", "changelog_section", "parser", "parser_for",
+           "plugin_parser", "walk", "run_page", "block_after"]

@@ -6,7 +6,8 @@ must parse whole. A missing required option, two options that exclude each other
 option refuses fails. An inline span of a command's name alone, such as `loopmath next act`, must name a command. A
 placeholder in capitals stands for a value. The commands of a group that is not built yet (`route`, `ui`) are
 skipped while the group has no commands, and held to the parser as soon as it has one. Only a page of `docs/` whose
-line under the title marks it as about loopmath 0.4 is skipped. A file a command reads with `--answer` is written by
+line under the title marks it as about loopmath 0.4 is skipped. A plugin's page, and a plugin's README, are held to the
+parser with that plugin attached. A file a command reads with `--answer` is written by
 an earlier line. The texts carry no em dash, and every link of the README and the integration guide lands.
 """
 
@@ -17,8 +18,8 @@ import shlex
 
 import pytest
 
-from doc_texts import (DOCS, NOT_OURS, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical, parser,
-                       problems, skipped, texts, waiting)
+from doc_texts import (DOCS, NOT_OURS, PLUGIN_PAGES, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical,
+                       parser, parser_for, plugin_parser, problems, skipped, subcommands, texts, waiting, walk)
 from loopmath.skill import guide
 
 TEXTS = texts()
@@ -26,7 +27,7 @@ TEXTS = texts()
 
 @pytest.mark.parametrize("name", sorted(TEXTS))
 def test_every_command_shown_parses(name):
-    top = parser()
+    top = parser_for(name)
     shown = commands(TEXTS[name])
     assert shown, f"{name} shows no loopmath command"
     bad = [problem for kind, command in shown for problem in problems(kind, command, top)]
@@ -49,6 +50,92 @@ def test_the_check_finds_what_is_wrong():
     assert not problems("sh", "loopmath prior state --about ABOUT --candidate NAME --value NUMBER --sd NUMBER", top)
     assert not problems("inline", "loopmath next act", top)  # an inline span may name a command alone
     assert not problems("inline", "loopmath record add", top)
+    assert not problems("inline", "loopmath --version", top) and not problems("sh", "loopmath --help", top)
+    assert problems("inline", "loopmath --nope", top)
+
+
+def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():
+    from loopmath.plugin import KNOWN
+
+    assert set(PLUGIN_PAGES) <= {page.name for page in DOCS.glob("*.md")}
+    assert set(PLUGIN_PAGES.values()) <= set(KNOWN)
+    command = "loopmath adapters adapt plugin-eval result.json --rows rows.jsonl"
+    assert problems("sh", command, parser()) == [f"{command}: no such command"]  # not a command of the core
+    adapters = plugin_parser("adapters")
+    assert not problems("sh", command, adapters)
+    assert problems("sh", command + " --nope", adapters)  # and held to the plugin's own options
+    assert problems("sh", "loopmath prior state --candidate NAME", adapters)  # the core's commands are held as before
+    assert "adapters" in subcommands(parser_for("docs/plugin-eval.md"))
+    assert "adapters" in subcommands(parser_for("plugins/adapters/README.md"))
+    assert "adapters" not in subcommands(parser_for("docs/integration.md"))
+
+
+# Commands of 0.4 that moved, and a word of where each went.
+MOVED = {"analyze": "adapters analyze", "graph": "adapters graph", "adapt": "adapters adapt",
+         "onboard": "adapters onboard", "ocp migrate": "ocp-old migrate",
+         "ocp validate": "python3 -m loopmath.ocp.conformance", "run import": "record add", "eval fit": "score fit",
+         "fit": "self refit", "runs": "ui runs", "run record": "record add", "run finish": "route finish",
+         "analyze-e0": "research analyze-e0", "prior build": "research prior-build",
+         "verify-receipts": "research verify-receipts", "harness": "harness <verb>"}
+
+
+def _held(span: str, top) -> list[str]:
+    """What is wrong with a span the upgrade guide gives as a 0.5 command. `GROUP <verb>` names a group of verbs, and
+    a `python3 -m` line runs, on an OCP example where it names a file."""
+    import subprocess
+    import sys
+
+    if span.endswith(" <verb>"):
+        group = span[: -len(" <verb>")].split()
+        return [] if subcommands(walk(top, group)[1]) and walk(top, group)[0] == group else [f"{span}: not a group"]
+    if span.startswith("python3 -m "):
+        words = [str(ROOT / "spec/examples/v0.3/solo.ocp.json") if word == "FILE" else word for word in span.split()[3:]]
+        done = subprocess.run([sys.executable, "-m", span.split()[2], *words], capture_output=True, text=True, cwd=ROOT)
+        return [] if words and done.returncode == 0 else [f"{span}: exit {done.returncode} {done.stderr[-200:]}"]
+    return problems("inline", span if span.startswith("loopmath ") else f"loopmath {span}", top)
+
+
+def _closing_spans(text: str) -> list[str]:
+    """Every code span after the upgrade table, each one a command to run, such as `next --check`; only the standalone
+    option `--log DIR` is not."""
+    return [span for span in re.findall(r"`([^`]+)`", text[text.index("## What is new"):]) if span != "--log DIR"]
+
+
+def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_names_parses():
+    text = guide.guide_text("upgrade")
+    rows = [line.split("|")[1:3] for line in text.splitlines() if line.startswith("| `")]
+    assert rows
+    for old, new in MOVED.items():
+        cells = [right for left, right in rows if f"`{old}`" in left]
+        assert cells and all(new in cell for cell in cells), (old, cells)
+    imports = [right for left, right in rows if "`run import`" in left]
+    assert imports and all("openevolve" in cell and "an export only" in cell for cell in imports), imports
+    top = plugin_parser("adapters", "ocp-old", "harness", "research")
+    spans = [span for _, right in rows for span in re.findall(r"`([^`]+)`", right)]
+    after = _closing_spans(text)
+    assert len(after) >= 10 and any(span.startswith("python3 -m ") for span in spans), (after, spans)
+    for span in [span for span in spans if not span.startswith("-")] + after:  # a table option goes with its command
+        assert not _held(span, top), _held(span, top)
+
+
+def test_the_upgrade_check_finds_what_is_wrong():
+    top = plugin_parser("adapters", "ocp-old", "harness", "research")
+    assert _held("python3 -m loopmath.ocp.conformance", top)  # the file is required
+    assert _held("next --no-such-option", top) and _held("nope <verb>", top)
+    assert not _held("harness <verb>", top) and not _held("research prior-build", top)
+    retired = guide.guide_text("upgrade").replace("`next --check`", "`check-change status`")  # a 0.4 command
+    assert "check-change status" in _closing_spans(retired) and _held("check-change status", top)
+
+
+def test_the_release_page_shows_each_command_the_release_check_runs_as_it_runs_it():
+    script = (ROOT / "scripts" / "release-check.sh").read_text(encoding="utf-8").replace("\\\n", " ")
+    ran = re.findall(r'^check "[^"]*" (loopmath [^\n]*)$', script, re.M)
+    ran += re.findall(r"(loopmath score fit [^\n]*?) 2>&1", script)
+    assert len(ran) >= 20 and any("--engine pymc" in line for line in ran)
+    page = " ".join((DOCS / "release.md").read_text(encoding="utf-8").split())
+    for line in ran:
+        shown = re.sub(r'"\$work/[^"]*"', "FILE", re.sub(r'"\$root/([^"]*)"', r"CHECKOUT/\1", " ".join(line.split())))
+        assert f"`{shown}`" in page, shown
 
 
 def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
