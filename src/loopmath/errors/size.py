@@ -21,7 +21,31 @@ DEFAULT_BLOCKS = 30  # an experiment that states no budget gets 30 blocks' worth
 POWER = 0.8
 
 # Filled from the study (`tests/errors/errors_study.py size`): one row per goal, candidates, gain and budget.
-SIZE: list[dict[str, Any]] = []
+SIZE_FIELDS = ("goal", "candidates", "form", "gain", "effect", "blocks", "runs", "paths", "found", "false_adopt",
+               "runs_mean", "usd_mean")
+SIZE: list[dict[str, Any]] = [dict(zip(SIZE_FIELDS, row)) for row in (
+    ("best_under_cost", 2, "line", 0.05, 0.05, 8, 16, 100, 0.06, 0, 16.0, 16.02),
+    ("best_under_cost", 2, "line", 0.05, 0.05, 16, 32, 100, 0.26, 0, 30.16, 30.14),
+    ("best_under_cost", 2, "line", 0.05, 0.05, 30, 60, 100, 0.53, 0, 49.96, 50.13),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 8, 16, 100, 0.19, 0, 16.0, 16.02),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 16, 32, 100, 0.66, 0, 27.2, 27.3),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 30, 60, 100, 0.89, 0, 36.84, 37.09),
+    ("best_under_cost", 4, "line", 0.1, 0.1, 30, 120, 60, 0.8333, 0, 86.08, 86.28),
+    ("best_under_cost", 8, "line", 0.1, 0.1, 30, 240, 20, 0.85, 0, 173.15, 171.81),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 8, 16, 100, 0.09, 0, 16.0, 13.64),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 16, 32, 100, 0.6, 0, 28.24, 24.02),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 30, 60, 100, 0.91, 0, 41.08, 35.1),
+    ("cheapest_within_margin", 4, "line", None, 0.3, 30, 120, 60, 0.8333, 0, 88.67, 82.59),
+    ("cheapest_within_margin", 8, "line", None, 0.3, 30, 240, 20, 0.85, 0, 182.45, 174.33),
+    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 8, 16, 100, 0.02, 0, 16.0, 16.02),
+    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 16, 32, 100, 0.12, 0, 31.2, 31.17),
+    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 30, 60, 100, 0.14, 0, 57.12, 57.3),
+    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 8, 16, 100, 0.05, 0, 16.0, 16.02),
+    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 16, 32, 100, 0.22, 0, 30.32, 30.32),
+    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 30, 60, 100, 0.36, 0, 53.12, 53.4),
+    ("cost_per_accepted", 4, "accepted", 0.1, 0.2797, 30, 120, 60, 0.1833, 0, 115.0, 115.59),
+    ("cost_per_accepted", 8, "accepted", 0.1, 0.2797, 30, 240, 20, 0.4, 0, 221.95, 220.23),
+)]
 
 
 def size_table(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) -> list[dict[str, Any]]:
