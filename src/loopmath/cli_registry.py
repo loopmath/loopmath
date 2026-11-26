@@ -560,19 +560,6 @@ def _add_recording(sub) -> None:
     q.set_defaults(func=_lazy("loopmath.store.commands:config_unset"))
 
 
-LABELER_KINDS = ("claude", "codex", "command")
-
-
-def labeler_spec(value: str) -> str:
-    """`--labeler`: `claude:<model>`, `codex:<model>`, `command:<cmd>` or `none`."""
-    kind, sep, rest = value.partition(":")
-    if value == "none" or (sep and kind in LABELER_KINDS and rest.strip()):
-        return value
-    raise argparse.ArgumentTypeError(
-        f"expected claude:<model>, codex:<model>, command:<cmd> or none, not {value!r}"
-    )
-
-
 # ---------------------------------------------------------------- learning
 def _add_learning(sub) -> None:
     p = sub.add_parser("fit", help="refit the belief from the prior bundle and your runs",
@@ -587,19 +574,6 @@ def _add_learning(sub) -> None:
                    help="leave out one source: e0, sweep or rq1 (shipped prior; never your own runs, whatever their label), benchmark (benchmark prior factors), user (your runs), shared or shared:ORG (imported runs); repeatable")
     _common(p)
     p.set_defaults(func=_lazy("loopmath.belief.commands:fit"))
-
-    p = sub.add_parser("onboard", help="turn your Claude Code and Codex history into runs and a first fit",
-                       description="Reads your Claude Code and Codex history (read only), groups sessions, has the labeller you choose "
-                                   "name each task type, records one habit run per group, saves your usual workflow per task type "
-                                   "and repo, and runs a first fit. Reading the history uses up to 8 worker processes "
-                                   "(one per CPU); set LOOPMATH_WORKERS=1 to keep it in one process.")
-    p.add_argument("--since", default="90d", metavar="D", help="how far back to read: 90d, 12w, 36h or a date (default 90d)")
-    p.add_argument("--labeler", default=None, type=labeler_spec, metavar="claude:MODEL|codex:MODEL|command:CMD|none",
-                   help="what labels task types: a model through your own claude or codex CLI, your own command, or none; there is no default, and your choice is saved as config onboard.labeler")
-    p.add_argument("--yes", action="store_true", help="go ahead without asking, after showing the expected labelling cost")
-    p.add_argument("--dry-run", action="store_true", help="show what it would do: no labelling calls, no runs or fit written")
-    _common(p)
-    p.set_defaults(func=_lazy("loopmath.onboard.commands:onboard"))
 
     p = sub.add_parser("share", help="write the shareable part of your store to a file",
                        description="Keeps task types, features, workflows, settings, tokens, dollars and outcomes; "
