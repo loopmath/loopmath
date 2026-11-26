@@ -4,7 +4,7 @@ Each test reads a page's words and runs the command line of 0.5 in this process,
 show that the words hold: failed runs and the score's direction, the parts of a handed out run and of a candidate
 with none, readings of several calls and their correction, rows the experiment does not list, what a shared file
 holds, taking work, two takes at once, the forms of an outcome, a made up study's fit and the two kinds of label
-plan, what a rebuild makes, and the exit codes.
+plan, what a rebuild makes, the exit codes, and a finish of live work.
 """
 
 from __future__ import annotations
@@ -14,12 +14,14 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from doc_texts import PLACEHOLDER, commands
 from loopmath import cmd
 from loopmath.app import build
 from loopmath.contracts import project, testing
@@ -472,3 +474,44 @@ def test_exit_2_is_also_a_command_line_that_does_not_parse(tmp_path):
     (home / "bad.json").write_text(json.dumps({**experiment(id="x2"), "budgett": {"runs": 4}}), encoding="utf-8")
     code, _, err = lm(home, "experiment", "define", "--file", str(home / "bad.json"))
     assert code == 1 and "budgett" in err
+
+
+def test_a_finish_the_live_guide_shows_carries_dollars_and_an_outcome(tmp_path):
+    shown = [shlex.split(command) for kind, command in commands(guide.guide_text("live")) if kind == "sh"]
+    finishes = [words for words in shown if words[1:3] == ["route", "finish"]]
+    assert finishes
+    for words in finishes:
+        assert "--usd" in words and {"--verified", "--reported", "--score"} & set(words), words
+    text = page("live")
+    assert "Leave it out only when the cost is not known: the run is still recorded, with its cost unknown" in text
+    assert "The answer's `rule` lists in `requires` the verdicts it needs (`tests` by default)" in text
+    assert "Without one the run's outcome is unknown, and the pick learns nothing of its success" in text
+    assert "The choice `pair` opens two runs; finish each" in text
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def run(words: list[str], **values: str) -> dict:
+        """One command the guide shows, its placeholders filled; the shown command asks for --json itself."""
+        argv = [values.get(word, word) for word in words[1:]]
+        assert "--json" in argv and not any(PLACEHOLDER.fullmatch(word) for word in argv), argv
+        code, out, err = lm(home, *argv)
+        assert code == 0, f"{argv}: exit {code}: {err}"
+        return json.loads(out)
+
+    def shown_as(group: str, command: str) -> list[str]:
+        return next(words for words in shown if words[1:3] == [group, command])
+
+    answer = run(shown_as("route", "pick"), TYPE="feature", REPO="acme/api", TITLE="Add a rate limit")
+    assert answer["rule"]["requires"] == ["tests"] and answer["rule"]["score"] is None
+    key = next(choice["key"] for choice in answer["choices"] if choice.get("recommended"))
+
+    def started(choice: str) -> list[str]:
+        return [r["run"] for r in run(shown_as("route", "start"), PICK=answer["id"], KEY=choice)["runs"]]
+
+    assert len(started("pair")) == 2
+    for words in finishes:
+        done = run(words, RUN=started(key)[0], X="0.42")
+        assert done["usd"] == pytest.approx(0.42) and done["outcome"] in ("accepted", "rejected"), done
+        assert done["status"] == (words[words.index("--status") + 1] if "--status" in words else "done")
+    bare = lm(home, "route", "finish", "--run", started(key)[0], "--json")
+    assert bare[0] == 0 and (json.loads(bare[1])["usd"], json.loads(bare[1])["outcome"]) == (None, "unknown")
