@@ -10,14 +10,17 @@ Nothing outside `harness/tune/` imports the tune package except the CLI registry
 (tests/gate/test_gate_one_number.py), so only the `harness` command or a caller's own `import` reaches it.
 The flow plan (`flows/plan.py`) is allowed too, by one named line inside the function that lays out its screen
 with the fold-over design. So is the generator of a screen's candidates (`generate/fold.py`), by one named line inside
-a function.
+a function. So is the import of 0.4.6 data (`selfcmd/old_experiments.py`), by one named line inside the function that
+rebuilds an old screen, so an import that holds no screen never loads it.
 """
 
 from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -58,6 +61,13 @@ FLOW_IMPORTS = {
 GENERATE_IMPORTS = {
     ("generate/fold.py", "from ..screen import design"),
 }
+# `self import` rebuilds an old screen with the screen's design, from inside the one function that does it, so loading
+# the import of 0.4.6 data does not load the screen (test_loading_the_import_of_old_data_does_not_load_the_screen).
+# Exact line, as above.
+SELFCMD_IMPORTS = {
+    ("selfcmd/old_experiments.py", "from ..screen import design"),
+}
+NAMED = TUNE_IMPORTS | FLOW_IMPORTS | GENERATE_IMPORTS | SELFCMD_IMPORTS
 
 
 def test_only_the_registry_and_the_screen_flag_reach_the_screen():
@@ -71,7 +81,7 @@ def test_only_the_registry_and_the_screen_flag_reach_the_screen():
                 continue
             if rel in ALLOWED and ALLOWED[rel].search(line.strip()):
                 continue
-            if (rel, line.strip()) in TUNE_IMPORTS | FLOW_IMPORTS | GENERATE_IMPORTS:
+            if (rel, line.strip()) in NAMED:
                 continue
             offenders.append(f"{rel}: {line.strip()}")
     assert offenders == []
@@ -79,7 +89,7 @@ def test_only_the_registry_and_the_screen_flag_reach_the_screen():
 
 def test_the_named_tune_imports_of_the_screen_are_still_there():
     # Keeps the allowance honest: an entry goes when its line goes.
-    for rel, line in TUNE_IMPORTS | FLOW_IMPORTS | GENERATE_IMPORTS:
+    for rel, line in NAMED:
         assert line in [x.strip() for x in (SRC / rel).read_text(encoding="utf-8").splitlines()], (rel, line)
 
 
@@ -95,13 +105,23 @@ def _imports_the_screen(node: ast.AST) -> bool:
 
 
 def test_the_tune_imports_of_the_screen_are_inside_functions():
-    for rel in {rel for rel, _ in TUNE_IMPORTS | FLOW_IMPORTS | GENERATE_IMPORTS}:
+    for rel in {rel for rel, _ in NAMED}:
         tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
         inside = {id(n) for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
                   for n in ast.walk(fn)}
         found = [n for n in ast.walk(tree) if _imports_the_screen(n)]
         assert found, rel
         assert all(id(n) in inside for n in found), (rel, [n.lineno for n in found if id(n) not in inside])
+
+
+def test_loading_the_import_of_old_data_does_not_load_the_screen():
+    # In a process of its own, so that no module of this one is loaded twice.
+    probe = ("import sys; import loopmath.selfcmd.importer, loopmath.selfcmd.old_experiments; "
+             "print(sorted(m for m in sys.modules if m == 'loopmath.screen' or m.startswith('loopmath.screen.')))")
+    env = {**os.environ, "PYTHONPATH": str(SRC.parent), "PYTHONDONTWRITEBYTECODE": "1", "LOOPMATH_NO_UPDATE_CHECK": "1"}
+    done = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 def _drop_screen_modules(monkeypatch):
