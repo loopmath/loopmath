@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 
 from loopmath import ingest
-from loopmath.grade import assign_attempts
 from loopmath.ingest.codex import _classify_check_output, _extract_apply_patch_paths, parse_session
 
 
@@ -132,33 +131,6 @@ def _custom_tool_call_output(ts, call_id, output_text):
         "type": "response_item",
         "payload": {"type": "custom_tool_call_output", "call_id": call_id, "output": output_text},
     }
-
-
-def test_resumed_files_are_one_v1_attempt_with_summed_tokens():
-    records, diag = ingest.parse_all(
-        logs=FIXTURES,
-        harnesses=("codex",),
-        use_cache=False,
-    )
-    records = assign_attempts(records)
-
-    # attempt_rule v1 numbers logical runs, not rollout files. The two fixture
-    # files continue the same persisted session id, so together they are the
-    # documented first attempt rather than attempts 1 and 2.
-    assert diag["files_seen"] == {"codex": 2, "total": 2}
-    assert diag["records"] == {"codex": 1, "total": 1}
-    assert len(records) == 1
-    record = records[0]
-    assert record["run_id"] == "cx_019fc9b3-3b31-79b1-b712-9c6010ba0a28"
-    assert record["tokens"] == {
-        "in": 2300,
-        "cache_read": 300,
-        "cache_write": 0,
-        "out": 120,
-    }
-    assert record["attempt"] == 1
-    assert record["attempt_rule"] == "v1"
-    assert record["attempt_clause"] == "wall"
 
 
 def test_cumulative_token_usage_only_last_line_counts(tmp_path):

@@ -49,7 +49,6 @@ def test_every_handler_target_imports():
     ["outcome", "--run", "run_x", "--signal", "quality=", "--kind", "score", "--scale", "fraction"],
     ["outcome", "--slate", "slt_x", "--prefer", "tie", "--judge", "referee", "--blinded"],
     ["fit", "--background"],
-    ["onboard", "--dry-run"],
     ["share", "--preview"],
     ["runs", "--html"],
     ["posterior", "--level", "model", "--head", "score:heldout_perf"],

@@ -27,7 +27,6 @@ from pathlib import Path
 
 from loopmath import ingest
 from loopmath.cli_support import _scan_snapshot_id
-from loopmath.report.terminal_read import beat1_what_i_read
 
 
 def _write_jsonl(path, lines):
@@ -196,9 +195,7 @@ def test_resumed_codex_files_are_fully_accounted_for(tmp_path, monkeypatch):
                 + source["grouped_continuation_files"][label]
             )
 
-    text = "\n".join(beat1_what_i_read(diag, {}, ""))
-    assert "2 session files, 1 parsed, 0 skipped, 1 continuation file" in text
-    assert text.count("1 continuation file combined with an earlier file") == 2
+    # what the terminal report says of them left with the adapters plugin (its tests/test_terminal.py)
 
 
 def test_parse_all_classification_cap_names_itself_honestly(tmp_path, monkeypatch):

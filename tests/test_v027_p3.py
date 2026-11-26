@@ -3,8 +3,9 @@
 - Money on every page follows one rule (`output.fmt_usd`): log-axis tick labels, the builder page (which loads no
   other script and keeps its own copy of the rule) and the graph legend. An ASCII minus, never U+2212.
 - Two times in one recording note print seconds when they differ but print the same minute.
-- A count is followed by a plural noun unless it is 1: the graph page's footer and the posterior page's dropped rows
-  (the fit's meta.json keeps its singular reason keys).
+- A count is followed by a plural noun unless it is 1: the posterior page's dropped rows (the fit's meta.json keeps
+  its singular reason keys). The graph page's footer left with the adapters plugin, and its test with it
+  (plugins/adapters/tests/graph/test_graph_page_v027.py).
 """
 
 from __future__ import annotations
@@ -18,14 +19,11 @@ from pathlib import Path
 import pytest
 
 from loopmath.belief.fit import REASON_NOTES
-from loopmath.graph.html_render import to_html
-from loopmath.graph.schema import Graph
 from loopmath.output import fmt_time, fmt_usd
 from loopmath.store.record import _times
 from loopmath.views import posterior
-from tests.graph.test_graph_page_h3 import CHROME, _node, _probe
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]  # the repository
 ASSETS = ROOT / "src" / "loopmath" / "views" / "assets"
 SAMPLES = [0, 0.002, 0.00096, 0.0096, 0.0001, 0.1, 0.125, 1, 10, 10.1, 10.4, 100, 1234.4, 1e6, -2.5, -0.003]
 
@@ -86,21 +84,3 @@ def test_dropped_reasons_after_a_count_other_than_one_are_plural():
     assert block["dropped_text"] == "1,234 attempts without usable cost"
     assert set(posterior._REASON_PLURALS) <= set(REASON_NOTES)  # only reasons the fit writes
     assert "data.dropped_text" in (ASSETS / "results.js").read_text()
-
-
-@pytest.mark.skipif(shutil.which("node") is None or not CHROME.exists(), reason="needs node and Google Chrome")
-def test_the_graph_footer_counts_agree_with_their_nouns(tmp_path):
-    one = Graph(nodes=[_node("lead", 0, 600.0, role="lead", role_tier="heuristic", usd=None)], meta={})
-    three = Graph(nodes=[_node(n, at, 300.0, usd=0.01) for n, at in (("a", 0), ("b", 60), ("c", 120))], meta={})
-    feet = {}
-    for name, graph in (("one", one), ("three", three)):
-        page = tmp_path / f"{name}.html"
-        page.write_text(to_html(graph), encoding="utf-8")
-        got = _probe(page, 1440)
-        assert (got["exceptions"], got["console_errors"], got["network"]) == ([], [], [])
-        feet[name] = got["result"]["times"]["foot"]
-    assert "1 attempt, " in feet["one"] and "with 1 unpriced attempt." in feet["one"]
-    assert "3 attempts, " in feet["three"] and "with 0 unpriced attempts." in feet["three"]
-    for foot in feet.values():
-        for n, noun in re.findall(r"\b(\d+) (attempts?|artifacts?)\b", foot):
-            assert noun.endswith("s") == (n != "1"), (n, noun, foot)

@@ -3,9 +3,7 @@
 The skills give an agent the exact commands and the JSON fields to read, so an agent never probes
 `--help`. These tests type those commands in the skills' order and check the fields the skills read:
 
-- start here: `status --json` sends an empty store to onboarding and an open run to recording;
-- onboard: the dry run offers each labeller this machine can run with its cost, then onboarding with
-  the chosen labeller writes the runs, the usual rows and the first fit, and the results page follows;
+- start here: `status --json` sends an open run to recording;
 - bring existing runs: validate all, import all without a refit, fit once, the results page;
 - update the fit: a refit with an option the user named, then the results page;
 - plan a task, then record it: `recommend` with a score target as the brief object with its page,
@@ -16,6 +14,9 @@ The skills give an agent the exact commands and the JSON fields to read, so an a
 
 Nothing here comes from a real store or a real session: the history is the onboard tests' synthetic
 one, and the OCP files are the designed runs of `test_designed_import.py`.
+
+The onboard journey (start here on an empty store, the dry run, onboarding and the results page) left with the
+adapters plugin: plugins/adapters/tests/onboard/test_onboard_journey.py.
 """
 
 from __future__ import annotations
@@ -54,14 +55,11 @@ def skill_env(root: Path):
         import loopmath.belief.state as state
         import loopmath.ingest as ingest
         import loopmath.store.fitjob as fitjob
-        from loopmath.onboard import history
 
         mp.setattr(ingest, "CLAUDE_CODE_ROOT", fx.logs / "projects")
         mp.setattr(ingest, "CODEX_ROOT", fx.logs / "sessions")
         mp.setattr(fitjob, "spawn_fit", lambda home, **kw: {"started": False, "reason": "scenario"})
         mp.setattr(state, "_NOTED", set())  # the old-fit note prints once per process
-        for cache in (history._repo_cache, history._top_cache, history._origin_cache):
-            cache.clear()
         yield fx
 
 
@@ -75,56 +73,6 @@ def page_of(step: tuple[int, str, str]) -> Path:
     code, out, err = step
     assert code == 0, err
     return Path(out.strip().splitlines()[-1])
-
-
-# ---------------------------------------------------------------- onboard
-
-
-@pytest.fixture(scope="module")
-def onboard(tmp_path_factory):
-    root = tmp_path_factory.mktemp("onboard")
-    with skill_env(root):
-        steps = {"home": root / "home"}
-        steps["status_before"] = call("status", "--json")
-        steps["dry"] = call("onboard", "--dry-run", "--json")
-        steps["runs_after_dry"] = sorted((root / "home" / "runs").glob("*.ocp.json"))
-        steps["onboard"] = call("onboard", "--labeler", "none", "--yes", "--json")
-        steps["page"] = call("posterior", "--html")
-        steps["status_after"] = call("status", "--json")
-        yield steps
-
-
-def test_start_here_sends_an_empty_store_to_onboarding(onboard):
-    status = as_json(onboard["status_before"])
-    assert status["exists"] is False and status["counts"]["runs"] == 0
-    assert status["fit"]["latest"] is None and status["open_runs"] == []
-
-
-def test_onboard_dry_run_offers_each_labeller_with_its_cost(onboard):
-    dry = as_json(onboard["dry"])
-    options = dry["labeler"]["options"]
-    assert [o["spec"].split(":")[0] for o in options] == ["claude", "none"]  # no codex on PATH
-    assert options[0]["expected"]["usd"] > 0 and options[-1]["expected"]["usd"] == 0
-    assert dry["groups"]["to_label"] == 2
-    assert onboard["runs_after_dry"] == []
-
-
-def test_onboard_writes_the_runs_the_usual_and_the_first_fit(onboard):
-    obj = as_json(onboard["onboard"])
-    assert obj["runs"]["written"] == 2
-    assert obj["usual"] and obj["fit"]["error"] is None
-    assert (onboard["home"] / "fits" / obj["fit"]["id"]).is_dir()
-
-
-def test_onboard_ends_on_the_results_page(onboard):
-    page = page_of(onboard["page"])
-    assert page.suffix == ".html" and page.is_file()
-
-
-def test_after_onboarding_start_here_sees_the_runs_and_the_fit(onboard):
-    status = as_json(onboard["status_after"])
-    assert status["exists"] is True and status["counts"]["runs"] == 2 and status["open_runs"] == []
-    assert status["fit"]["latest"] == as_json(onboard["onboard"])["fit"]["id"]
 
 
 # ---------------------------------------------------------------- bring existing runs
