@@ -70,12 +70,16 @@ DESCRIBE_IMPORTS = {
 DESCRIBE_HOMES = {"describe/second_look.py": "_shrunk"}  # the one function each file may import the gate's math in
 GATE_MATH = (("Data", None), ("fit", None))
 
+# The plugins' packages: the tune is in `loopmath_harness` now, and the core imports no plugin (review round 1).
+PLUGINS = r"loopmath_(harness|adapters|research|ocp_old)\b"
 IMPORTS_TUNE = re.compile(
     r"^\s*(from\s+loopmath\.harness\.tune\b|import\s+loopmath\.harness\.tune\b"
     r"|from\s+loopmath\.harness\s+import\s+.*\btune\b|from\s+\.+(harness\.)?tune\b"
-    r"|from\s+\.+(harness)?\s+import\s+.*\btune\b)"
+    r"|from\s+\.+(harness)?\s+import\s+.*\btune\b"
+    rf"|from\s+{PLUGINS}|import\s+{PLUGINS})"
     r"|import_module\(\s*[\"']loopmath\.harness\.tune\b"
     r"|_lazy\(\s*[\"']loopmath\.harness\.tune\b"
+    rf"|import_module\(\s*[\"']{PLUGINS}|_lazy\(\s*[\"']{PLUGINS}"
 )
 
 
@@ -215,21 +219,40 @@ def test_the_describe_check_holds_the_one_import_to_its_function():
         assert _describe_import_problems(text, "_shrunk"), what
 
 
+def _tune_import_offenders(rel: str, text: str) -> list[str]:
+    """The lines of core module `rel` that import the tune or a plugin."""
+    offenders = []
+    for line in text.splitlines():
+        if not IMPORTS_TUNE.search(line):
+            continue
+        # The registry names the harness commands' handlers as lazy strings only.
+        if (rel == "cli_registry.py" and '_lazy("loopmath.harness.tune.' in line
+                and not re.match(r"\s*(from|import)\s", line)):
+            continue
+        offenders.append(f"{rel}: {line.strip()}")
+    return offenders
+
+
 def test_nothing_outside_the_tune_package_imports_it():
     offenders = []
     for p in SRC.rglob("*.py"):
         rel = p.relative_to(SRC).as_posix()
         if rel.startswith("harness/tune/"):
             continue
-        for line in p.read_text(encoding="utf-8").splitlines():
-            if not IMPORTS_TUNE.search(line):
-                continue
-            # The registry names the harness commands' handlers as lazy strings only.
-            if (rel == "cli_registry.py" and '_lazy("loopmath.harness.tune.' in line
-                    and not re.match(r"\s*(from|import)\s", line)):
-                continue
-            offenders.append(f"{rel}: {line.strip()}")
+        offenders += _tune_import_offenders(rel, p.read_text(encoding="utf-8"))
     assert offenders == []
+
+
+@pytest.mark.parametrize("line", [
+    "from loopmath_harness.tune import engine",  # the review's probe (round 1)
+    "import loopmath_adapters.graph",
+    "    from loopmath_research import fit",
+    'mod = import_module("loopmath_ocp_old.verbs")',
+])
+def test_a_core_module_that_imports_a_plugin_fails_the_guard(line):
+    """The tune and the other moved code live in plugins now; the core imports none of them."""
+    text = (SRC / "app.py").read_text(encoding="utf-8") + "\n" + line + "\n"
+    assert _tune_import_offenders("app.py", text) == [f"app.py: {line.strip()}"]
 
 
 def test_the_tune_pattern_sees_each_import_form():
@@ -237,9 +260,15 @@ def test_the_tune_pattern_sees_each_import_form():
                  "from loopmath.harness import digest, tune", "from .tune import engine",
                  "from ..harness.tune.engine import start", "from . import tune", "from ..harness import tune",
                  'mod = import_module("loopmath.harness.tune.commands")',
-                 '    "harness": _lazy("loopmath.harness.tune.commands:run"),'):
+                 '    "harness": _lazy("loopmath.harness.tune.commands:run"),',
+                 "from loopmath_harness.tune import engine", "import loopmath_harness.tune.engine",
+                 "from loopmath_harness import verbs", "import loopmath_adapters", "from loopmath_adapters.graph import x",
+                 "    from loopmath_research.e0 import io", "import loopmath_ocp_old.verbs as v",
+                 'import_module("loopmath_research.fit")', '_lazy("loopmath_adapters.handlers:graph_verb")'):
         assert IMPORTS_TUNE.search(line), line
-    for line in ("from .tuner import x", "from loopmath.harness_runs import rows", "tune=args.tune,"):
+    for line in ("from .tuner import x", "from loopmath.harness_runs import rows", "tune=args.tune,",
+                 "Onboarding itself left with the adapters plugin (`loopmath_adapters.onboard`)",
+                 "from loopmath_harnessed import x", "import loopmath_researcher"):
         assert not IMPORTS_TUNE.search(line), line
 
 
