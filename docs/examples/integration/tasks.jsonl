@@ -1,4 +1,8 @@
-{"id": "ledger-reconcile"}
-{"id": "invoice-match"}
-{"id": "refund-policy"}
-{"id": "payroll-audit"}
+{"id": "parse-dates", "tests": 12}
+{"id": "dedupe-rows", "tests": 8}
+{"id": "retry-on-timeout", "tests": 10}
+{"id": "merge-configs", "tests": 16}
+{"id": "rename-endpoint", "tests": 6}
+{"id": "cache-lookups", "tests": 10}
+{"id": "split-module", "tests": 14}
+{"id": "stream-upload", "tests": 12}

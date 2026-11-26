@@ -1,0 +1,8 @@
+{"id": "plan-first",
+ "tasks": {"ids": ["parse-dates", "dedupe-rows", "retry-on-timeout", "merge-configs",
+                   "rename-endpoint", "cache-lookups", "split-module", "stream-upload"]},
+ "candidates": [{"name": "base", "base": true, "parts": {"prompt": "plain"}},
+                {"name": "cand", "parts": {"prompt": "plan-first"}}],
+ "goal": {"kind": "best_under_cost", "score": "quality"},
+ "scoring": [{"name": "quality", "scale": "fraction"}],
+ "budget": {"runs": 40}}
