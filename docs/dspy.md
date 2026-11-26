@@ -1,4 +1,5 @@
 # DSPy: the gate at GEPA's and MIPROv2's accept step (experimental)
+<!-- historical: this page is about loopmath 0.4, and it leaves with the adapters plugin. The docs check of 0.5 skips it. -->
 
 `loopmath.integrations.dspy` is experimental in 0.4.0: it works and has tests, written from DSPy's and GEPA's
 source, but it has not yet run with either installed, and its output may change.

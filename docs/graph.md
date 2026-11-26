@@ -1,4 +1,5 @@
 # The workflow graph
+<!-- historical: this page is about loopmath 0.4, and it leaves with the adapters plugin. The docs check of 0.5 skips it. -->
 
 `loopmath.graph` turns the session logs loopmath already ingests into a graph of who did what for
 whom: which session started which, which file one session wrote and another read, and what

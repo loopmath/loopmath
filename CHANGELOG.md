@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.5.0 (not released yet)
+
+loopmath 0.5 is one loop for every way of testing a change, on one log. The command line is new: `loopmath guide upgrade` maps each command of 0.4 to its place, and `loopmath self import` brings the data of 0.4 in.
+
+### One log
+
+What changes for you:
+
+- **Everything is a line in one log.** Runs, scores, decisions and experiments are JSON lines in a folder, one file for each machine that writes. A line is never changed: a correction is a new line. Every answer names the log it was made from, so the same log gives the same answer. The lines are in [spec/log.md](spec/log.md).
+- **Several machines.** Each machine writes a file of its own, named by `[log] writer` in `config.toml`, else the machine's name. `--log DIR`, given once for each folder, reads folders from other machines beside the local one.
+- **The store is made from the log.** `loopmath self rebuild` makes it again; nothing in it is the record.
+
+### The loop
+
+What changes for you:
+
+- **`loopmath experiment define --file FILE`** starts an experiment from one input file: tasks, candidates with their parts, a goal, the scores and judges, a budget. `--from OLD --id NEW` copies an experiment and replaces the members the file holds. `loopmath experiment add` lets a candidate join, and `experiment list` and `experiment show` read them.
+- **`loopmath next`** says what to do: the runs to make, with the ids to write on their rows, or wait for scores, or stop with a verdict (`adopt`, `keep`, `best` or `undecided`) and how sure it is. `--take` hands runs to one runner only, among runners that write to one log folder. `--check` says the answer in the exit status: 0 adopt or best, 10 keep, 11 undecided, 12 runs to make or wait for.
+- **`loopmath next act`** writes what was decided, with the answer it acted on: adopt, keep, or overrule an earlier decision. A decision stays; later scores never change it.
+- **`loopmath record add`** takes rows, one for each run; **`loopmath score add`** takes scores that come later, from several judges, with repeats and corrections. Each names every line it refuses and why, and writes the rest. `loopmath record check` says what is wrong in the log and what waits.
+- **`loopmath describe`** shows each candidate's quality and cost with ranges, each task, each part's effect, the frontier and the decisions. `--for proposer` gives a short form for an agent that proposes the next candidates.
+- **`loopmath generate edits`, `grid` and `screen`** propose candidates from the base and a list of edits.
+- **`loopmath prior from-scores`** starts an experiment from scores the candidates had before it, and `prior state` states what someone knows, with how far off it may be. Neither counts as a run: a verdict rests on the experiment's own runs.
+
+### Judges, live work and pages
+
+What changes for you:
+
+- **Judge tools are the `score` group.** What `eval` did is now `score study`, `score fit`, `score judges`, `score rubric`, `score trust`, `score steps`, `score labels` and `score sheet`. A judge study's readings are never evidence for an experiment.
+- **Live work is the `route` group.** `route pick` picks a config for the task at hand, and `route start` and `route finish` record the run, into the same log.
+- **Pages are the `ui` group**, and read what the commands read.
+
+### The program
+
+What changes for you:
+
+- **`loopmath self`** holds what is about the program: `status`, `config`, `doctor`, `drill`, `import`, `plugins`, `prices`, `rebuild`, `refit`, `skill` and `update`.
+- **`loopmath guide`** has one topic for each thing you want: `check`, `frontier`, `improve`, `late-scores`, `judges`, `live`, `pipeline`, `from-scores`, `upgrade`, and `files` for every file and line they name. The skill sends an agent to them; install it again with `loopmath self skill install`.
+- **[docs/integration.md](docs/integration.md)** connects your own agent runner on the new commands, with a made-up runner, its adapter and its loop under `docs/examples/integration/`.
+- **The harness and the adapters become plugins.** `loopmath self plugins list` says which there are.
+
+Known limits:
+
+- **The commands of 0.4 are gone.** Scripts that call them stop working. `loopmath guide upgrade` lists where each went.
+- **The data of 0.4 is imported once.** Settings are not copied, and a run that was still open is not imported: finish it with 0.4 and import again.
+
 ## Unreleased
 
 ### Connecting your own agent runner (experimental)

@@ -8,55 +8,55 @@ allowed-tools: Bash(loopmath:*), Bash(git rev-parse:*), Bash(git remote get-url:
 
 ## What loopmath is
 
-loopmath is a command line tool that helps choose how to run a coding agent task: which workflow, which models and how much effort. It does three things:
+loopmath decides, from as few runs as it can, whether one config of an agent or a pipeline is better than another, for the user's goal and budget. A config is anything that is run on tasks and scored: a prompt, a model and its effort, a workflow, a tool set.
 
-- **Predicts.** For a task, it estimates each workflow's chance of meeting the task's tests or stated target, and what it costs.
-- **Records.** When a task is done, it stores what ran, what it cost and whether the result was accepted.
-- **Refits.** From every recorded run it updates its estimates, so the next prediction is better.
+- **It says what to run next.** For an experiment, it lists the runs worth making: which config, on which task.
+- **It takes what happened.** The user's runner makes the runs and records them, with what each scored and cost. Scores may come late, from several judges.
+- **It says when to stop, with a verdict.** Adopt the new config, keep the old one, or the best of many, and how sure it is. The user decides; loopmath records the decision.
 
-Three words come up everywhere:
+loopmath never runs an agent, calls a model or calls a judge. The user's runner makes every run, and you start one only when the user asked for it.
 
-- A **workflow** is how a task is done: a shape such as `solo`, `plan_implement` or `implement_review`, plus the agent, model and effort for each piece.
-- A **run** is one task done with one workflow: the agent sessions that did the work, their cost and the outcome.
-- A **fit** is loopmath's current estimate of each workflow's chance and cost, with ranges. It is built from the user's recorded runs plus a starting estimate that ships inside loopmath.
+Four words come up everywhere:
 
-loopmath never starts agents itself, except `loopmath harness` (experimental), which runs Claude Code sessions to tune a repo's harness once the user agrees to its cost; `loopmath harness skill` prints its instructions. Otherwise it recommends; you start the agents, and only for the workflow the user chose.
-
-`loopmath eval` (experimental) is a separate group for outputs that are scored on a rubric by model judges and people instead of by tests. It reads the scores the user brings; it runs no pipeline and calls no judge.
+- A **candidate** is one config, with a name and its parts, such as `{"model": "M", "effort": "high"}`. The **base** is the one the user runs today.
+- An **experiment** is a set of tasks, candidates, a goal and a budget, defined from one input file.
+- A **run** is one candidate on one task. Its **row** is one JSON line: what ran, what it scored, what it cost.
+- The **log** is a folder of JSON lines files: every run, score, decision and experiment. Every answer is made from it.
 
 ## How to learn each job
 
-The step by step instructions for each job come from the CLI: `loopmath guide <topic>`. A guide call only prints instructions; it never runs the job or changes anything. The guides ship inside the installed loopmath, so they always match its commands and JSON output, even after an upgrade. Read a job's guide in full before running the commands it names, then follow it. `loopmath guide` alone lists every topic.
+The step by step instructions come from the command line: `loopmath guide <topic>`. A guide call only prints instructions; it never runs anything or changes anything. The guides ship inside the installed loopmath, so they always match its commands and JSON, even after an upgrade. Read a guide in full before running the commands it names, then follow it. `loopmath guide` alone lists the topics.
 
-Do not run loopmath commands with `--help`: the help text is written for people at a terminal and lists options the guides leave out on purpose. If a guide seems to miss something, run `loopmath doctor --json` and tell the user.
+Do not run loopmath commands with `--help`: the help is written for people at a terminal. Add `--json` to any command to read its answer as JSON. If a guide seems to miss something, run `loopmath self doctor --json` and tell the user.
 
 ## What to do first
 
-1. Run `loopmath status --json`. If `loopmath` is not found, tell the user to install it with `uv tool install --python 3.12 loopmath`, and stop. If status shows update.available, tell the user in one line and offer the update.command; run it only if they agree.
+1. Run `loopmath self status --json`. If `loopmath` is not found, tell the user to install it with `uv tool install --python 3.12 loopmath`, and stop. If status shows update.available, tell the user in one line and offer the update.command; run it only if they agree.
 2. Pick the guide from what the user asked for:
 
 | When | Run and follow |
 |---|---|
-| set up, start or try loopmath | `loopmath guide onboard` |
-| OCP files or a folder of finished runs to bring in | `loopmath guide import` |
-| a task to do, or which workflow, model or effort to use | `loopmath guide plan` |
-| a task is done: record its run, or judge two runs blind | `loopmath guide record` |
-| update the fit, or what loopmath learned | `loopmath guide fit` |
-| an experiment on a fixed multi-step workflow (a flow) | `loopmath guide flow` |
-| outputs scored on a rubric by model judges and people: judge noise, value, reviewer labels (experimental) | `loopmath guide eval` |
-| record a pipeline's runs and judge calls in the files `loopmath eval` reads (experimental) | `loopmath guide eval-record` |
-| a command, flag, JSON field or exit code you need | `loopmath guide reference` |
+| is a new config better than the current one, or as good and cheaper | `loopmath guide check` |
+| many configs, such as models by efforts: which is best | `loopmath guide frontier` |
+| let a loop propose and keep edits to a config | `loopmath guide improve` |
+| scores that come hours or days later, several judges, corrections | `loopmath guide late-scores` |
+| which judge to trust, judge studies, forms for a person to score | `loopmath guide judges` |
+| a real task to do now: which workflow, model or effort to use | `loopmath guide live` |
+| the verdict as a step in a build pipeline or CI job | `loopmath guide pipeline` |
+| the candidates have earlier scores, or someone knows how they compare | `loopmath guide from-scores` |
+| the user has used loopmath 0.4 | `loopmath guide upgrade` |
+| a file, line, member or exit code you need | `loopmath guide files` |
 
-   For example, if you need to onboard the user, run `loopmath guide onboard` and follow its output.
+   For example, to check a change, run `loopmath guide check` and follow its output.
 
-3. If the user named no job, decide from the status, in this order:
-   - no store (`exists` false) or no runs (`counts.runs` 0): onboard;
-   - `open_runs` not empty: record, but only runs whose work is done;
-   - `fit.usable` false: fit, and say `fit.problem` in one line;
-   - otherwise say in three lines what loopmath knows (how many runs, which fit) and offer to plan the next task, bring in existing runs, or open the results page (`loopmath posterior --html`).
+3. If the user named no job, decide from the status:
+   - `log.lines.run` is 0: ask whether they used loopmath 0.4 before. If so, upgrade; else say in one line what loopmath does and offer to check a change;
+   - an experiment has `waiting_for_a_score` above 0: say so, and offer to record its scores (late-scores);
+   - otherwise name each experiment with its runs and its decision, and offer to go on with one (`loopmath next --experiment ID --json`).
 
 ## Rules that always hold
 
-- Never start agents or a run without the user's choice. A recommendation is advice, not a choice.
-- Never edit the store (`~/.loopmath`, or `$LOOPMATH_HOME`) by hand. Only loopmath commands write there.
-- Never record another person's sessions.
+- Never make a run, call a model or start an agent the user did not ask for. A verdict is advice, not a decision.
+- Never edit or delete a line of the log by hand. A correction is a new line, written by a loopmath command.
+- Never write 0 for a cost or a score that is not known; write null.
+- Record every run that was made, the failed ones too. Do not leave out runs that went badly.

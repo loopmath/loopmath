@@ -1,0 +1,128 @@
+"""The docs check: every command shown in the skill, a guide topic, the README, the changelog's 0.5 section or a page
+of `docs/` parses with the command line of 0.5.
+
+A command in an `sh` block, or in an inline code span with anything after the command's name, is an invocation: it
+must parse whole. A missing required option, two options that exclude each other, an unknown command or a value its
+option refuses fails. An inline span of a command's name alone, such as `loopmath next act`, must name a command. A
+placeholder in capitals stands for a value. The commands of a group that is not built yet (`route`, `ui`) are
+skipped while the group has no commands, and held to the parser as soon as it has one. Only a page of `docs/` whose
+line under the title marks it as about loopmath 0.4 is skipped. A file a command reads with `--answer` is written by
+an earlier line. The texts carry no em dash, and every link of the README and the integration guide lands.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+
+import pytest
+
+from doc_texts import (DOCS, NOT_OURS, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical, parser,
+                       problems, skipped, texts, waiting)
+from loopmath.skill import guide
+
+TEXTS = texts()
+
+
+@pytest.mark.parametrize("name", sorted(TEXTS))
+def test_every_command_shown_parses(name):
+    top = parser()
+    shown = commands(TEXTS[name])
+    assert shown, f"{name} shows no loopmath command"
+    bad = [problem for kind, command in shown for problem in problems(kind, command, top)]
+    assert not bad, "\n".join(bad)
+
+
+def test_the_check_finds_what_is_wrong():
+    top = parser()
+    assert problems("sh", "loopmath prior export --out shared.json --preview", top)  # two that exclude each other
+    assert problems("sh", "loopmath prior state --candidate NAME", top)  # --about is required
+    assert problems("sh", "loopmath next --experiment ID --nope", top)
+    assert problems("sh", "loopmath prior state --about mood --candidate a", top)
+    assert problems("inline", "loopmath next --nope", top)
+    assert problems("inline", "loopmath next act --did adore", top)
+    assert problems("inline", "loopmath rows next out.jsonl", top) == ["loopmath rows next out.jsonl: no such command"]
+    assert problems("inline", "loopmath prior bogus", top)  # an inline invocation parses whole
+    assert problems("inline", "loopmath next --take --check", top)
+    assert problems("inline", "loopmath next --experiment ID --check --candidate", top)
+    assert problems("inline", "loopmath prior state --candidate NAME", top)
+    assert not problems("sh", "loopmath prior state --about ABOUT --candidate NAME --value NUMBER --sd NUMBER", top)
+    assert not problems("inline", "loopmath next act", top)  # an inline span may name a command alone
+    assert not problems("inline", "loopmath record add", top)
+
+
+def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
+    top = parser()
+    assert {shlex.split(command)[1] for _, command in skipped(top)} <= {"route", "ui"}
+    assert not any(waiting(top, group) for group in ("experiment", "next", "record", "score", "describe", "prior",
+                                                     "generate", "guide", "self"))
+    if waiting(top, "route"):  # once route has a command, its commands are held like the others
+        route = next(a for a in top._actions if a.dest == "group").choices["route"]
+        route.add_subparsers(dest="command").add_parser("pick")
+        assert not waiting(top, "route")
+        assert problems("sh", "loopmath route pick --type TYPE", top)
+
+
+def test_every_page_of_docs_is_checked_unless_it_is_marked_as_about_0_4():
+    pages = {page.name for page in DOCS.glob("*.md")}
+    checked = {name.split("/", 1)[1] for name in TEXTS if name.startswith("docs/")}
+    marked = {page.name: historical(page) for page in DOCS.glob("*.md") if historical(page) is not None}
+    assert "integration.md" in checked and "integration.md" not in marked
+    assert pages == checked | set(marked) | (NOT_OURS & pages)
+    assert all(fate.strip() for fate in marked.values())
+    for name in marked:  # the mark is the line under the title, word for word; the title stays the first line
+        lines = (DOCS / name).read_text(encoding="utf-8").splitlines()
+        assert lines[0].startswith("# ") and lines[1].startswith("<!-- historical: "), name
+
+
+def test_a_file_read_with_answer_is_written_by_an_earlier_line_of_the_same_text():
+    for name, text in TEXTS.items():
+        written = set()
+        for block in SH_BLOCK.finditer(text):
+            for line in block.group(1).splitlines():
+                read = re.search(r"--answer (\S+)", line.split(" #", 1)[0])
+                if read:
+                    assert read.group(1) in written, f"{name}: {line.strip()} reads a file no line before writes"
+                into = re.search(r" > (\S+)", line.split(" #", 1)[0])
+                if into:
+                    written.add(into.group(1))
+
+
+def test_the_changelog_starts_with_the_0_5_entry():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert text.startswith(f"# Changelog\n\n## {VERSION} (")
+    section = changelog_section()
+    for topic in guide.GUIDES:
+        assert f"`{topic}`" in section, topic
+
+
+def test_the_skill_sends_the_agent_to_every_topic_and_names_no_old_one():
+    skill = TEXTS["skill loopmath"]
+    for topic in guide.GUIDES:
+        assert f"`loopmath guide {topic}`" in skill, topic
+    for old in set(guide.TOPICS) - set(guide.GUIDES):
+        assert f"`loopmath guide {old}`" not in skill, old
+    assert "`loopmath self status --json`" in skill and "`--help`" in skill
+
+
+def test_no_text_or_example_file_has_an_em_dash():
+    examples = sorted((DOCS / "examples" / "integration").iterdir())
+    for name, text in [*TEXTS.items(), *((p.name, p.read_text(encoding="utf-8")) for p in examples)]:
+        assert chr(0x2014) not in text, name
+
+
+@pytest.mark.parametrize("page", ["README.md", "docs/integration.md"])
+def test_every_link_lands(page):
+    text = (ROOT / page).read_text(encoding="utf-8")
+    links = [link.split("#", 1)[0] for link in re.findall(r"\]\(([^)\s]+)\)", text)]
+    local = [link for link in links if link and not re.match(r"[a-z]+:", link)]
+    assert local, page
+    missing = [link for link in local if not ((ROOT / page).parent / link).exists()]
+    assert not missing, missing
+    anchors = [a for a in re.findall(r"\]\(#([^)]+)\)", text)]
+    heads = {re.sub(r"[^\w\- ]", "", h).strip().lower().replace(" ", "-") for h in re.findall(r"^#+ (.+)$", text, re.M)}
+    assert set(anchors) <= heads, set(anchors) - heads
+
+
+def test_the_readme_links_the_integration_guide():
+    assert "[Connecting your own agent runner](docs/integration.md)" in TEXTS["README.md"]

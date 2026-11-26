@@ -1,4 +1,5 @@
 # ADE adapters
+<!-- historical: this page is about loopmath 0.4, and it leaves with the adapters plugin. The docs check of 0.5 skips it. -->
 
 Each adapter converts one agentic development environment (ADE) store to one
 OCP v0.2 document, as defined by `spec/ocp-v0.2.schema.json` and the rules in

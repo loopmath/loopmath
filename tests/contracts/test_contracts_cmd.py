@@ -260,9 +260,8 @@ def test_overrule(defined):
 def test_groups(shell):
     assert cmd.GROUPS.keys() == {"experiment", "record", "score", "next", "describe", "prior", "generate", "route", "guide",
                                  "ui", "self"}
-    for group in ("guide",):  # a group leaves this list when its lane is merged
-        shell(group, code=3)
-        assert "not built yet" in shell.err
+    topics = shell("guide")  # every group is built now: the last lane that brought one is merged
+    assert all(topic in topics for topic in ("check", "frontier", "live", "upgrade"))
     shell("route", code=1)
     assert all(name in shell.err for name in ("budget", "finish", "pick", "plan", "start", "task-types", "workflows"))
     shell("ui", code=1)
@@ -406,7 +405,10 @@ def test_help_loads_no_station(tmp_path):
 def test_the_module_runs(tmp_path):
     got = subprocess.run([sys.executable, "-m", "loopmath.cmd", "guide", "--home", str(tmp_path)], capture_output=True,
                          text=True)
-    assert got.returncode == 3 and "not built yet" in got.stderr
+    assert got.returncode == 0 and "check" in got.stdout and got.stderr == ""
+    got = subprocess.run([sys.executable, "-m", "loopmath.cmd", "route", "--home", str(tmp_path)], capture_output=True,
+                         text=True)
+    assert got.returncode == 1 and "route needs a command" in got.stderr
 
 
 def test_a_file_with_a_member_given_twice_is_refused(tmp_path):
