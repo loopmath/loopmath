@@ -21,13 +21,14 @@ DATA = pathlib.Path(__file__).parent / "data" / "kg-random-0-4-5"
 # commit 7e75f22 (0.4.3), unchanged through v0.4.5. The fixture's frontier names it "shipped" with this digest.
 PRICES = DATA / "prices.toml"
 PRICES_SHA256 = "d2dd2f26b642ec94df55416a3b5155830d0ffd0054427ddeb95966edac7743f0"
-# The fixture's report floats were written on another runtime. Measured 2026-11-26 on Python 3.14.7, NumPy 2.5.2,
-# arm64, with the table above: v0.4.5 replayed and this code give the same values, every trial and every other
-# report value equals the fixture, and seven floats of the fitted belief differ from it by 1 to 25 ulps of the
-# fixture's value (the largest: settings[2].pass_interval[0]). The tolerance is four times the largest gap. It
-# applies to the belief's floats named below; shares of draws (p_frontier, p_match) and dollars stay exact.
+# The fixture's report was written on another runtime. Measured 2026-11-26 on Python 3.14.7, NumPy 2.5.2, arm64,
+# with the table above: v0.4.5 replayed and this code give the same values; every trial and every other report value
+# equals the fixture, and the seven floats in NEAR (setting, field, index) differ from it by 1 to 25 ulps of the
+# fixture's value, the most at settings[2].pass_interval[0]. Only those seven get a tolerance, REPORT_ULPS, four
+# times the largest gap; every other value stays exact.
 REPORT_ULPS = 100
-BELIEF_FIELDS = ("pass_rate", "pass_interval", "cost_usd", "cost_interval")
+NEAR = ((0, "pass_interval", 0), (0, "pass_rate", None), (2, "cost_interval", 0), (2, "cost_interval", 1),
+        (2, "pass_interval", 0), (2, "pass_interval", 1), (2, "pass_rate", None))
 SETTINGS = [dict(name="opus-high", model="claude-opus-4-7", effort="high"),
             dict(name="haiku-low", model="claude-haiku-5-5", effort="low"),
             dict(name="fake-high", model="fake-1", effort="high")]
@@ -201,15 +202,16 @@ def _use_fixture_prices(monkeypatch):
     monkeypatch.setattr(C, "_prices_digest", lambda prices: digest(PRICES if prices == "shipped" else prices))
 
 
-def _assert_within_ulps(got, want, where):
-    """`got` is `want` within REPORT_ULPS units in the last place of `want`; a list element by element."""
-    if isinstance(want, list):
-        assert isinstance(got, list) and len(got) == len(want), where
-        for j, (g, w) in enumerate(zip(got, want)):
-            _assert_within_ulps(g, w, f"{where}[{j}]")
-    else:
-        assert type(got) is float and type(want) is float, where
-        assert abs(got - want) <= REPORT_ULPS * math.ulp(want), (where, got, want)
+def _settle_near(view, report):
+    """Check each float in NEAR within REPORT_ULPS units in the last place of the fixture's value, then give it the
+    fixture's value, so that the exact comparison of the whole report that follows covers everything else."""
+    for s, field, j in NEAR:
+        got, want, key = view["settings"][s], report["settings"][s], field
+        if j is not None:
+            got, want, key = got[field], want[field], j
+        assert type(got[key]) is float and type(want[key]) is float, (s, field, j)
+        assert abs(got[key] - want[key]) <= REPORT_ULPS * math.ulp(want[key]), (s, field, j, got[key], want[key])
+        got[key] = want[key]
 
 
 def test_kg_random_frontier_from_0_4_5_resumes_with_exact_trials_and_report_floats_within_ulps(tmp_path, monkeypatch):
@@ -229,17 +231,9 @@ def test_kg_random_frontier_from_0_4_5_resumes_with_exact_trials_and_report_floa
             i += 1
     assert i == len(expected["after"])
     view = json.loads(json.dumps(C.report(store, frontier)))
+    _settle_near(view, expected["report"])
     for key, want in expected["report"].items():
-        if key != "settings":
-            assert view[key] == want, key
-    assert len(view["settings"]) == len(expected["report"]["settings"])
-    for s, (got, want) in enumerate(zip(view["settings"], expected["report"]["settings"])):
-        assert set(got) == set(want) and set(BELIEF_FIELDS) <= set(want), s
-        for field, value in want.items():
-            if field in BELIEF_FIELDS:
-                _assert_within_ulps(got[field], value, f"settings[{s}].{field}")
-            else:
-                assert got[field] == value, f"settings[{s}].{field}"
+        assert view[key] == want, key
     assert view["strategy"] == "kg+random" and view["note"] == C.NEWER_STRATEGY_NOTE
     lines = C.report_lines(view)
     assert lines[-1] == f"note: {C.NEWER_STRATEGY_NOTE}"
