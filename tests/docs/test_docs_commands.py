@@ -102,6 +102,8 @@ def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_name
     for old, new in MOVED.items():
         cells = [right for left, right in rows if f"`{old}`" in left]
         assert cells and all(new in cell for cell in cells), (old, cells)
+    imports = [right for left, right in rows if "`run import`" in left]
+    assert imports and all("openevolve" in cell and "an export only" in cell for cell in imports), imports
     top = plugin_parser("adapters", "ocp-old", "harness", "research")
     spans = [span for _, right in rows for span in re.findall(r"`([^`]+)`", right)]
     # after the table, a span that starts with a command of loopmath, such as `next --check`, is one to run too
