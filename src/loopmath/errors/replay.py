@@ -122,8 +122,8 @@ class Counts:
     the goal is worth no more than the base, whatever it saves. `no_verdict_ok`: where the goal reads cost and a
     candidate never states its dollars, the paths that neither adopted that candidate nor kept the base, against
     `undecidable`, the number of such paths. Those paths are counted for that and nothing else: not in `decided`, the
-    errors or the regret. Their dollars are the known dollars only, counted in `usd_partial`. `stated`: each
-    verdict's stated `sure` with whether it was right."""
+    verdicts (`adopts`, `keeps`, `undecided`), the errors or the regret. Their dollars are the known dollars only,
+    counted in `usd_partial`. `stated`: each verdict's stated `sure` with whether it was right."""
 
     paths: int = 0
     decided: int = 0
@@ -150,9 +150,6 @@ class Counts:
         self.paths += 1
         self.runs.append(got.runs)
         self.usd.append(got.usd)
-        self.adopts += got.verdict == "adopt"
-        self.keeps += got.verdict == "keep"
-        self.undecided += got.verdict == "undecided"
         if not facts.decidable:  # the goal reads cost and some candidate never states its dollars
             unknown = [n for n, c in facts.usd.items() if c is None]
             self.undecidable += 1
@@ -161,6 +158,9 @@ class Counts:
             self.no_verdict_ok += not given
             return  # checked for giving no verdict, and not counted as right or wrong
         self.decided += 1
+        self.adopts += got.verdict == "adopt"
+        self.keeps += got.verdict == "keep"
+        self.undecided += got.verdict == "undecided"
         good = set(facts.meets)
         self.with_good += bool(good)
         right = got.verdict == "adopt" and got.candidate in good

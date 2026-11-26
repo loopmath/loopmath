@@ -106,6 +106,21 @@ def test_paths_with_no_dollars_stay_out_of_the_error_and_the_regret():
     assert calibrate.false_adopt_range({"false_adopt": 1, "decided": 20}) == pytest.approx([0.0089, 0.2361], abs=1e-4)
 
 
+def test_paths_with_no_dollars_are_not_verdicts_of_the_decided_paths():
+    """95 of 100 priced paths end with no verdict; 40 paths with no dollars, also with none, count only in the
+    separate check, so the share with no verdict stays 95 of 100."""
+    cpa = "cost_per_accepted"
+    priced = [path([look(8, {"c1": 0.5}, 0.5, end=True)], goal=cpa, seed=s) for s in range(95)]
+    priced += [path([look(8, {"c1": 0.99}, 0.01, end=True)], goal=cpa, seed=95 + s) for s in range(3)]
+    priced += [path([look(8, {"c1": 0.01}, 0.99, end=True)], goal=cpa, seed=98 + s) for s in range(2)]
+    unpriced = [path([look(8, {"c1": 0.5}, 0.5, end=True)], goal=cpa, usd={"c0": 1.0, "c1": None}, seed=s)
+                for s in range(40)]
+    counted = replay.count(priced + unpriced, replay.flat(0.95))
+    assert (counted.paths, counted.decided, counted.adopts, counted.keeps, counted.undecided) == (140, 100, 3, 2, 95)
+    assert counted.rate("undecided") == 0.95 and counted.rate("adopts") == 0.03
+    assert (counted.no_verdict_ok, counted.undecidable) == (40, 40)
+
+
 def test_regret_is_against_the_best_choice_the_goal_allows():
     """Margin goal, seed 20050: the cheaper candidate is 0.16 worse, outside the margin. Keeping the base is right."""
     facts = planted("cheapest_within_margin", "drawn", 2, 20_050)
