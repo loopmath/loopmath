@@ -77,3 +77,18 @@ def test_analyze_e0_without_a_corpus_is_a_user_error(store, tmp_path, capsys):
 
     assert main(["research", "analyze-e0", "--out", str(tmp_path / "out")]) == 1
     assert "LOOPMATH_E0_CORPUS" in capsys.readouterr().err
+
+
+def test_the_config_line_of_the_module_sets_the_folder(store, tmp_path, capsys):
+    """The module docstring's `self config set` line, run as written, is what `sweep_dir` reads back."""
+    import re
+    import shlex
+
+    from loopmath.cmd import main
+
+    line = re.search(r"`(loopmath [^`]*config set[^`]*)`", research_paths.__doc__).group(1)
+    sweep = tmp_path / "sweep"
+    sweep.mkdir()
+    argv = shlex.split(line.replace("PATH", str(sweep)))[1:]
+    assert main([*argv, "--home", str(store)]) == 0, capsys.readouterr().err
+    assert research_paths.sweep_dir() == sweep

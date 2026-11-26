@@ -689,3 +689,27 @@ def test_the_module_imports_neither_dspy_nor_gepa():
     code = "import sys, loopmath.integrations.dspy; print('dspy' in sys.modules, 'gepa' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["False", "False"]
+
+
+def test_a_changed_row_is_refused_at_record_add_as_the_rows_docstring_says(tmp_path, capsys):
+    """`rows` says where a repeated id with other content is caught: `record add` refuses it and names it; the log
+    never holds it, so `record check` has nothing to say."""
+    import json
+
+    from loopmath.cmd import main
+
+    doc = " ".join(gate_dspy.rows.__doc__.split())
+    assert "`loopmath record add` refuses a row whose id is already there with other content, naming it" in doc
+    parent, child = gate_dspy.rows([True], [False])
+    first, second = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    first.write_text("".join(json.dumps(r) + "\n" for r in parent + child))
+    changed = [{**parent[0], "outcome": {"accepted": False, "by": "metric"}}]
+    second.write_text("".join(json.dumps(r) + "\n" for r in changed + child))
+    home = ["--home", str(tmp_path / "home")]
+    assert main(["record", "add", str(first), *home]) == 0
+    capsys.readouterr()
+    assert main(["record", "add", str(second), *home]) == 1
+    out, err = capsys.readouterr()
+    assert "run parent-0: run 'parent-0' is in the log with different content" in out + err
+    assert main(["record", "check", *home]) == 0
+    assert "problems  none" in capsys.readouterr().out
