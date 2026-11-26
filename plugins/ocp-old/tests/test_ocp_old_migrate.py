@@ -27,6 +27,15 @@ def errors(doc):
     return [f for f in conformance.validate_doc(doc) if f.level == "error"]
 
 
+def _validate(capsys, paths) -> tuple[int, str]:
+    """One `loopmath ocp validate` over all the files a migration wrote, which runs the rules across files too
+    (E194); the core's command line has that command."""
+    from loopmath.cli import main as core_main
+
+    code = core_main(["ocp", "validate", *map(str, paths)])
+    return code, capsys.readouterr().out
+
+
 def test_migrate_to_stdout(capsys):
     code, out, err = run(capsys, "ocp-old", "migrate", str(MIGRATE_GOLDEN / "labeled-v02.ocp.json"))
     assert code == 0 and err == ""
@@ -40,7 +49,22 @@ def test_migrate_out_dir_writes_one_file_per_input(capsys, tmp_path):
     assert code == 0 and out.count("PASS") == 2
     written = sorted(p.name for p in (tmp_path / "out").iterdir())
     assert written == ["contract-v3.run.ocp.json", "minimal-v01.ocp.json"]
-    assert all(errors(load(tmp_path / "out" / n)) == [] for n in written)
+    code, _ = _validate(capsys, [tmp_path / "out" / n for n in written])
+    assert code == 0
+
+
+def test_the_written_files_are_checked_together(capsys, tmp_path):
+    """The review's probe (round 1): two documents, each valid alone, whose slate members disagree on their task.
+    `ocp validate` over both files exits 1 with E194, so the check above refuses them."""
+    from ocp.test_rules_v03 import _pair
+
+    paths = []
+    for doc in _pair(task_b="tsk_other"):
+        paths.append(tmp_path / f"{doc['run']['id']}.ocp.json")
+        paths[-1].write_text(json.dumps(doc), encoding="utf-8")
+    assert all(errors(load(p)) == [] for p in paths)  # each alone passes
+    code, out = _validate(capsys, paths)
+    assert code == 1 and "E194" in out
 
 
 def test_migrate_never_overwrites_an_input(capsys, tmp_path):
@@ -58,7 +82,7 @@ def test_migrate_several_files_need_out_or_json(capsys):
     assert code == 1 and "--out" in err
     code, out, _ = run(capsys, "ocp-old", "migrate", "--json", *inputs)
     payload = json.loads(out)
-    assert code == 0 and payload["schema"] == "loopmath.ocp.migrate/1"
+    assert code == 0 and payload["schema"] == "loopmath.ocp.migrate/1" and payload["ok"] is True  # one object
     assert [f["from"] for f in payload["files"]] == ["0.1", "0.2"]
     assert all(f["doc"]["ocp"] == "0.3" for f in payload["files"])
 
