@@ -50,9 +50,10 @@ loopmath self skill install
 | `eval value` | `score trust` |
 | `prior show`, `prior import-shared`, `prior remove-shared`, `share` | `prior show`, `prior import`, `prior remove`, `prior export` |
 | `recommend`, `run start`, `run record`, `budget`, `workflows list`, `task-types` | `route pick`, `route start`, `route finish`, `route budget`, `route workflows`, `route task-types` |
+| `recommend --role` | none yet: 0.5 has no command that prices the models of one role |
 | `fit` | `self refit` |
 | `guide` | `guide`, with new topics |
-| `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them, with `--type` and `--repo` in each row; the rows have no field for `--accept-at`, so `--rows` refuses it: keep the OCP output (`--out DIR`) for that |
+| `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them, with `--type` and `--repo` in each row; the rows have no field for `--accept-at`, so `--rows` refuses it: keep the OCP output (`--out DIR`) for that. `adapters adapt plugin-eval` takes both, since it applies the threshold to each grade, and writes the experiment of its rows beside them |
 | `ocp validate` | `python3 -m loopmath.ocp.conformance FILE` |
 | `analyze`, `graph`, `adapt`, `onboard` | the adapters plugin: `adapters analyze`, `adapters graph`, `adapters adapt`, `adapters onboard` |
 | `ocp migrate` | the ocp-old plugin: `ocp-old migrate` |

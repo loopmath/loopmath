@@ -68,8 +68,8 @@ def texts() -> dict[str, str]:
     return out
 
 
-def plugin_parser(name: str) -> argparse.ArgumentParser:
-    """The whole parser with one plugin of loopmath's own attached, loaded from plugins/ in the repository."""
+def plugin_parser(*names: str) -> argparse.ArgumentParser:
+    """The whole parser with plugins of loopmath's own attached, loaded from plugins/ in the repository."""
     import sys
     from importlib.metadata import EntryPoint
 
@@ -77,13 +77,13 @@ def plugin_parser(name: str) -> argparse.ArgumentParser:
     from loopmath.cmd.self.plugins import attach
     from loopmath.plugin import load_plugins
 
-    for need in NEEDS.get(name, (name,)):
+    for need in (need for name in names for need in NEEDS.get(name, (name,))):
         src = str(ROOT / "plugins" / need / "src")
         if src not in sys.path:
             sys.path.append(src)
-    point = EntryPoint(name, f"loopmath_{name.replace('-', '_')}:join", "loopmath.plugins")
+    points = [EntryPoint(name, f"loopmath_{name.replace('-', '_')}:join", "loopmath.plugins") for name in names]
     made = parser()
-    warnings = attach(made, build({"plugins": lambda: load_plugins([point])}))
+    warnings = attach(made, build({"plugins": lambda: load_plugins(points)}))
     assert not warnings, warnings
     return made
 

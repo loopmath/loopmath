@@ -68,6 +68,33 @@ def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():
     assert "adapters" not in subcommands(parser_for("docs/integration.md"))
 
 
+# Commands of 0.4 that moved, and a word of where each went.
+MOVED = {"analyze": "adapters analyze", "graph": "adapters graph", "adapt": "adapters adapt",
+         "onboard": "adapters onboard", "ocp migrate": "ocp-old migrate",
+         "ocp validate": "python3 -m loopmath.ocp.conformance", "run import": "record add", "eval fit": "score fit",
+         "fit": "self refit"}
+
+
+def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_names_parses():
+    import importlib.util
+
+    rows = [line.split("|")[1:3] for line in guide.guide_text("upgrade").splitlines() if line.startswith("| `")]
+    assert rows
+    for old, new in MOVED.items():
+        cells = [right for left, right in rows if f"`{old}`" in left]
+        assert cells and all(new in cell for cell in cells), (old, cells)
+    top = plugin_parser("adapters", "ocp-old", "harness")
+    for left, right in rows:
+        for span in re.findall(r"`([^`]+)`", right):
+            if span.startswith("-"):
+                continue  # an option, named with its command
+            if span.startswith("python3 -m "):
+                assert importlib.util.find_spec(span.split()[2]) is not None, span
+                continue
+            command = span if span.startswith("loopmath ") else f"loopmath {span}"
+            assert not problems("inline", command, top), (left, span, problems("inline", command, top))
+
+
 def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
     top = parser()
     assert {shlex.split(command)[1] for _, command in skipped(top)} <= {"route", "ui"}
