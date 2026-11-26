@@ -231,7 +231,7 @@ def report_lines(p: dict[str, Any]) -> list[str]:
     if k:
         one = k == 1
         lines.append(f"{k} receipt{' scored before 0.2.7 is' if one else 's scored before 0.2.7 are'} not re-scored yet "
-                     f"to read {'its' if one else 'their'} run's rule as the fit does; `loopmath fit` re-scores "
+                     f"to read {'its' if one else 'their'} run's rule as the fit does; the next fit re-scores "
                      f"{'it' if one else 'them'}")
     if c["scored"]:
         lines.append(f"receipts: {c['scored']} scored, {c['waiting']} waiting; cost inside its {c['level']:.0%} interval "

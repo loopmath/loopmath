@@ -1672,7 +1672,7 @@ def _checked(doc, schema_path, resolve):
             if "ocp" not in doc:
                 message = f"no 'ocp' version field; {known}"
                 if is_contract_run(doc):
-                    message += " (this is a contract run file: 'loopmath ocp migrate' converts it to OCP)"
+                    message += " (this is a contract run file: 'loopmath ocp-old migrate' converts it to OCP)"
             else:
                 message = f"unknown OCP version {doc['ocp']!r}; {known}"
             findings.append(_err("E003", "$['ocp']", message))

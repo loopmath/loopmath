@@ -1,7 +1,7 @@
-"""Handler for `loopmath onboard`.
+"""Handler for `loopmath adapters onboard`.
 
-    loopmath onboard [--since 90d] [--labeler claude:MODEL|codex:MODEL|command:CMD|none]
-                     [--yes] [--dry-run] [--home PATH] [--json]
+    loopmath adapters onboard [--since 90d] [--labeler claude:MODEL|codex:MODEL|command:CMD|none]
+                              [--yes] [--dry-run] [--home PATH] [--json]
 
 Steps: read the history, cut it into session groups, infer each group's workflow,
 label the groups in one approved batch, write one habit run per labelled
@@ -280,7 +280,9 @@ def onboard(args: argparse.Namespace) -> int:
             fit_path = deps.fit(home)
             fit_info["id"] = Path(fit_path).name if fit_path else None
         except Exception as exc:
-            fit_info["error"] = f"{_short(exc)}; run `loopmath fit` to retry"
+            from loopmath.belief.fit import refit_command
+
+            fit_info["error"] = f"{_short(exc)}; to retry, run `{refit_command(home)}`"
     else:
         fit_info["error"] = "no runs were written, so there was nothing new to fit"
     return _finish(payload, groups, labels, unclassified, written, fit_info, notes, as_json, labeler, picks)
@@ -314,7 +316,7 @@ def _finish(payload: dict, groups: list, labels: dict, unclassified: dict, writt
 
 def _terminal(p: dict, labeler: L.Labeler | None) -> list[str]:
     w = p["window"]
-    head = f"loopmath onboard{' (dry run)' if p['dry_run'] else ''}: {_window_words(p['since'])}"
+    head = f"loopmath adapters onboard{' (dry run)' if p['dry_run'] else ''}: {_window_words(p['since'])}"
     if w["from"]:  # the window, then the span of the sessions found in it
         head += f": sessions from {w['from'][:10]} to {w['to'][:10]}"
     lines = [head]

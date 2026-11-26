@@ -178,7 +178,7 @@ THE CLI KEYS -- `cli.py`'s `fit_verb`/`transfer_test_verb` read
 and `loopmath_research.scoring.summarize` reads a `"within_factor"` key (the nested
 keys under `"shapes"` and the key `"within_2x"` are kept too).
 `run_fit`/`transfer_test` populate both the nested and the cli.py-expected
-flat keys, so `loopmath fit` and `loopmath transfer-test` run end to end. And:
+flat keys, so `loopmath research fit` and `loopmath research transfer-test` run end to end. And:
 `run_fit` and `transfer_test` print a small number of mandatory, loud,
 data-honesty lines directly (the cost/planner notes, the median run-total
 share, the unseen-level count) because `cli.py` does not yet forward the

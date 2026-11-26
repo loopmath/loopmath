@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 
 import pytest
 
 import adapters_cli as cli
+from loopmath.belief.fit import fit_lock, refit_command
 from loopmath_adapters.onboard import commands as C
 from onboard_fixture import FakeStore, fake_infer
 
@@ -107,7 +109,8 @@ def test_dry_run_terminal_summary(env, capsys):
     code, out, err = e.run("--dry-run", "--labeler", "claude:claude-haiku-4-5", capsys=capsys)
     assert code == 0
     lines = out.splitlines()
-    assert lines[0].startswith("loopmath onboard (dry run): last 7d: sessions from ")  # the window, then the span
+    # the window, then the span
+    assert lines[0].startswith("loopmath adapters onboard (dry run): last 7d: sessions from ")
     assert any(line.startswith("  labeller: claude (claude-haiku-4-5), 2 groups in 1 call, expected about $") for line in lines)
     assert "  not classified: 1 (no prompt in the session 1)" in lines
     assert lines[-1].startswith("  dry run: no labelling call, no runs or fit written; it kept the log parse cache (")
@@ -210,7 +213,7 @@ def test_terminal_summary_after_a_run(env, capsys):
     code, out, err = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", capsys=capsys)
     assert code == 0
     lines = out.splitlines()
-    assert lines[0].startswith("loopmath onboard: last 7d: sessions from ")
+    assert lines[0].startswith("loopmath adapters onboard: last 7d: sessions from ")
     assert "  classified: 2 runs written: bug_fix 1, docs 1" in lines
     assert any(line.startswith("  labeller: claude (claude-haiku-4-5), 2 groups in 1 call,") and "actual $0.00" in line
                for line in lines)
@@ -250,7 +253,8 @@ def test_the_header_names_the_window_then_the_sessions_found(env, capsys):
     e = env()
     start = (e.fx.t0 - dt.timedelta(days=2)).date().isoformat()
     code, out, _ = e.run("--dry-run", "--labeler", "none", "--since", start, capsys=capsys)
-    assert code == 0 and out.splitlines()[0].startswith(f"loopmath onboard (dry run): since {start}: sessions from ")
+    assert code == 0
+    assert out.splitlines()[0].startswith(f"loopmath adapters onboard (dry run): since {start}: sessions from ")
     assert [C._window_words(s) for s in ("90d", "12w", "36H", "2026-07-01")] == [
         "last 90d", "last 12w", "last 36H", "since 2026-07-01"]
 
@@ -267,9 +271,10 @@ def test_since_goes_through_the_one_store_reader(env, capsys):
         code, out, err = e.run("--dry-run", "--labeler", "none", "--since", bad, capsys=capsys)
         assert code == 1 and out == "" and err.startswith(f"error: --since {bad}")
     code, out, _ = env().run("--dry-run", "--labeler", "none", "--since", "12w", capsys=capsys)
-    assert code == 0 and out.startswith("loopmath onboard (dry run): last 12w: sessions from ")
+    assert code == 0 and out.startswith("loopmath adapters onboard (dry run): last 12w: sessions from ")
     code, out, _ = env().run("--dry-run", "--labeler", "none", "--since", " ", capsys=capsys)
-    assert code == 0 and out.startswith("loopmath onboard (dry run): last 90d: sessions from ")  # blank is the default
+    # blank is the default
+    assert code == 0 and out.startswith("loopmath adapters onboard (dry run): last 90d: sessions from ")
 
 
 def test_the_opening_line_warns_of_the_wait_even_when_captured(env, capsys):
@@ -328,7 +333,26 @@ def test_a_failed_fit_keeps_the_runs_and_says_how_to_retry(env, capsys):
     code, out, _ = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", "--json", capsys=capsys)
     obj = json.loads(out)
     assert code == 0 and obj["runs"]["written"] == 2 and len(e.store.runs) == 2
-    assert obj["fit"] == {"id": None, "error": "the fit lock is held; run `loopmath fit` to retry"}
+    assert obj["fit"] == {"id": None, "error": f"the fit lock is held; to retry, run `{refit_command(e.home)}`"}
+
+
+@pytest.mark.parametrize("name", ["home", "runs-\U0001f9ea", "it's a \"home\""])
+def test_the_printed_retry_fits_the_saved_runs(env, capsys, tmp_path, name):
+    """With the real store and fit, and the fit lock held while onboarding, the retry it prints, run in the shell once
+    the lock is free, fits the runs it saved: `fits/latest` resolves, whatever characters the home's name has."""
+    e = env(store=C._store, fit=C._fit)
+    e.home = tmp_path / name
+    with fit_lock(e.home):
+        code, out, _ = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", "--json", capsys=capsys)
+    obj = json.loads(out)
+    assert code == 0 and obj["runs"]["written"] == 2 and obj["fit"]["id"] is None
+    assert not (e.home / "fits" / "latest").exists()
+    retry = re.fullmatch(r"another fit is running; to retry, run `(.+)`", obj["fit"]["error"])
+    assert retry, obj["fit"]["error"]
+    done = subprocess.run(retry.group(1), shell=True, capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+    meta = json.loads((e.home / "fits" / "latest" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["n_runs"]["user"] == 2  # the two runs onboarding saved
 
 
 def test_store_rejection_is_reported_per_group(env, capsys):

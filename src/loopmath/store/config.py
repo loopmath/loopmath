@@ -486,7 +486,7 @@ class Config:
                 self.data.update(before)
                 hint = ""
                 if len(parts) > 2 and ("edges" in str(exc) or "labels" in str(exc)):
-                    hint = (f"; set the whole table at once, for example loopmath config set features.{parts[1]} "
+                    hint = (f"; set the whole table at once, for example loopmath self config set features.{parts[1]} "
                             "'{\"kind\": \"number\", \"edges\": [100, 1000], \"labels\": [\"low\", \"mid\", \"high\"]}'")
                 raise ConfigError(f"{exc}{hint}") from None
             return

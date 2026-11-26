@@ -311,8 +311,9 @@ def recommend_role(args: argparse.Namespace) -> int:
         notes.append(f"the fit reads each improvement as a reported verdict of quality {label_q:g} "
                      f"(outcome.q.reported), as if {100 * (1 - label_q):.0f}% of the labels were flipped, so a chance "
                      f"near or below {100 * (1 - label_q):.0f}% reads low; the exporters compute the label from "
-                     f"recorded scores, and `loopmath config set outcome.q.reported 1` then `loopmath fit` reads it as "
-                     f"exact (for every reported verdict in this store)")
+                     f"recorded scores, and `loopmath self config set outcome.q.reported 1` then a new fit "
+                     f"(`loopmath.belief.fit.fit(home)` in Python) reads it as exact (for every reported verdict in "
+                     f"this store)")
     if any(m["runs"] == 0 for m in scored):
         notes.append("a model with 0 runs is priced from the fit's shared terms only")
     if several:

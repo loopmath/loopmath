@@ -52,7 +52,7 @@ def test_empty_machine_warns_and_creates_the_store(machine, monkeypatch):
     assert checks["agents"]["status"] == "warn" and "not found" in checks["agents"]["summary"]
     assert checks["store"]["status"] == "ok" and checks["store"]["detail"]["created"] is True
     assert machine["store"].is_dir() and list(machine["store"].iterdir()) == []
-    assert checks["fit"]["status"] == "warn" and "loopmath fit" in checks["fit"]["summary"]
+    assert checks["fit"]["status"] == "warn" and "loopmath.belief.fit.fit(home)" in checks["fit"]["summary"]
     assert checks["prices"]["status"] == "ok"
     assert checks["skill"]["status"] == "warn" and "skill install" in checks["skill"]["summary"]
 
@@ -112,7 +112,8 @@ def test_skill_check_names_a_missing_skill_a_stale_copy_and_the_old_single_skill
     (root / "loopmath-onboard" / "SKILL.md").write_text("mine\n")  # not loopmath's, so seen and left alone
     check = doctor.check_skill(None, None)
     assert check["status"] == "warn" and check["summary"].startswith(
-        "claude-code user lacks the loopmath skill: run `loopmath skill install --target claude-code --scope user`; ")
+        "claude-code user lacks the loopmath skill: run "
+        "`loopmath self skill install --target claude-code --scope user`; ")
     (root / "loopmath-onboard" / "SKILL.md").unlink()
     install.install("claude-code", "user")
     assert doctor.check_skill(None, None)["status"] == "ok"
@@ -123,14 +124,14 @@ def test_skill_check_names_a_missing_skill_a_stale_copy_and_the_old_single_skill
     (root / install.MANIFEST).write_text(json.dumps(manifest))
     assert doctor.check_skill(None, None)["summary"] == (
         f"claude-code user has a loopmath skill that differs from the one loopmath {__version__} writes: "
-        "run `loopmath skill install --target claude-code --scope user`")
+        "run `loopmath self skill install --target claude-code --scope user`")
     install.install("claude-code", "user")
     old = machine["home"] / ".codex" / "loopmath" / "SKILL.md"  # 0.1 for Codex without skills
     old.parent.mkdir(parents=True)
     old.write_text((Path(__file__).parent / "fixtures" / "skill-0.1.0.md").read_text(encoding="utf-8"))
     check = doctor.check_skill(None, None)
     assert check["status"] == "warn" and check["summary"] == (
-        "codex user still has the 0.1 single skill: run `loopmath skill install --target codex --scope user`")
+        "codex user still has the 0.1 single skill: run `loopmath self skill install --target codex --scope user`")
     install.install("codex", "user")
     assert doctor.check_skill(None, None)["summary"] == (
         "the loopmath skill: claude-code user (skills), codex user (AGENTS.md block)")

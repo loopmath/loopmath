@@ -36,5 +36,6 @@ def test_kept_fits_and_the_folder_of_one(two_fits):
         F.fit_folder(home, "fit_nope")
     with pytest.raises(F.UnknownFit):
         F.fit_folder(home, "../fits/" + old)
-    with pytest.raises(F.UnknownFit, match="none yet"):
+    with pytest.raises(F.UnknownFit, match="none yet") as exc:
         F.fit_folder(home / "empty", old)
+    assert str(exc.value).endswith(f"(to make one, run `{F.refit_command(home / 'empty')}`)")  # no 0.5 command does

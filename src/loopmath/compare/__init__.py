@@ -1,6 +1,6 @@
 """Is this change worth it on my tasks? The paired A/B of a base arm and a candidate arm.
 
-The two calls other tools build on (a gate, an importer, `loopmath check-change`):
+The two calls other tools build on (a gate, an importer, `check-change` of loopmath 0.4):
 
     paired(base_runs, cand_runs, *, rule, budget_usd=None) -> Comparison
     observe(x, rule) -> Observation

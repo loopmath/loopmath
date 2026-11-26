@@ -78,9 +78,9 @@ def test_every_module_of_the_layout_exists_with_run():
 
 def test_not_built_names_the_command_and_exits_3(capsys):
     assert commands.not_built(argparse.Namespace(eval_command="scores check")) == 3
-    assert capsys.readouterr().err == "loopmath eval scores check: not built yet\n"
+    assert capsys.readouterr().err == "scores check: not built yet\n"
     assert commands.not_built(argparse.Namespace()) == 3
-    assert capsys.readouterr().err == "loopmath eval: not built yet\n"
+    assert capsys.readouterr().err == "not built yet\n"
 
 
 def test_help_does_not_load_numpy_or_any_stage():

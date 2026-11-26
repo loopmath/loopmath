@@ -510,5 +510,5 @@ def _store_version_problem(doc: Any) -> str | None:
             return None
         return (f"the store takes OCP {FLOW_VERSION} run documents that name a flow (run.flow) or state "
                 f"control.checks; this one does neither, so write it as OCP {OCP_VERSION}")
-    hint = " (run 'loopmath ocp migrate')" if version_at_least(version, "0.1") else ""
+    hint = " (run 'loopmath ocp-old migrate')" if version_at_least(version, "0.1") else ""
     return f"the store takes OCP {OCP_VERSION} documents, got {version!r}{hint}"

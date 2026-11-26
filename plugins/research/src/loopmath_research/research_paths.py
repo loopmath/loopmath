@@ -1,13 +1,13 @@
 """Where the research verbs find their data: config values, not hardcoded paths.
 
 `loopmath research fit|transfer-test` read the sweep run records, and
-`loopmath analyze-e0` reads the E0 corpus. Both folders live outside the
+`loopmath research analyze-e0` reads the E0 corpus. Both folders live outside the
 package. Each is resolved in this order:
 
 1. the command's flag (`--sweep-dir`, `--corpus`);
 2. the environment (`LOOPMATH_SWEEP_DIR`, `LOOPMATH_E0_CORPUS`);
 3. the store's config (`research.sweep_dir`, `research.e0_corpus` in
-   `$LOOPMATH_HOME/config.toml`, set with `loopmath config set`).
+   `$LOOPMATH_HOME/config.toml`, set with `loopmath self config set research.sweep_dir PATH`).
 
 With none of them, the caller gets `ResearchPathError` naming all three.
 The config file is only read here, never written.
@@ -56,7 +56,7 @@ def resolve(which: tuple[str, str, str, str], explicit: str | Path | None = None
         return Path(configured).expanduser()
     raise ResearchPathError(
         f"no folder for the {what}: pass {flag} PATH, set {env_name}, "
-        f"or run `loopmath config set research.{key} PATH`"
+        f"or run `loopmath self config set research.{key} PATH`"
     )
 
 

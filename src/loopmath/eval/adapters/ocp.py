@@ -373,7 +373,8 @@ def read_documents(documents: Iterable[tuple[str, Any]], *, rubric: dict | None 
         for finding in validate_doc(doc):
             if finding.level == "error":
                 raise C.ContractError(file, finding.path, f"{finding.code}: {finding.message}",
-                                      "fix the document (loopmath ocp validate names every problem)", "bad_ocp")
+                                      "fix the document (python3 -m loopmath.ocp.conformance FILE names every "
+                                      "problem)", "bad_ocp")
         row = run_row(doc, file)
         batch.runs.append(row)
         batch.source[("runs", row["run"])] = file

@@ -111,6 +111,16 @@ def test_a_timebox_shrinks_the_effort_ladder_by_the_constant(timeboxed):
 # ---------------------------------------------------------------- seeded from the input
 
 
+def test_two_fits_of_the_same_data_give_the_same_seeds(tmp_path):
+    docs = _docs(80, seed=62)
+    for i in range(2):
+        F.fit(_home(tmp_path / f"h{i}", docs), no_prior=True, now=NOW)
+    a, b = (S.load_latest(tmp_path / f"h{i}" / "home") for i in range(2))
+    assert a.seed_key == b.seed_key and len(a.seed_key) == 64
+    assert sorted(a.heads) == sorted(b.heads) and len(a.heads) == 5
+    assert all(a.heads[h].seed == b.heads[h].seed for h in a.heads)
+
+
 def test_other_data_or_settings_give_another_seed(tmp_path):
     docs = _docs(80, seed=64)
     keys = []

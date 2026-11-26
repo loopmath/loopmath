@@ -1,6 +1,6 @@
 """A check: one paired A/B of two arms, kept at `checks/<chk>.json` in the store.
 
-`loopmath check-change start` writes it with its pairs: a task each (from `--tasks`, or from the pair's first
+`check-change start` of loopmath 0.4 writes it with its pairs: a task each (from `--tasks`, or from the pair's first
 run with `--n`) and a random arm order. `run record --check CHK --arm base|cand` (and `run start`) claims the
 earliest pair without that arm (`claim`), so the run gets the pair's task and opens or joins the pair's slate,
 then tags the run and records it in the check (`commit`). The planned arm order balances which arm runs first.
@@ -55,7 +55,8 @@ def check_path(store: Store, chk: str) -> Path:
 def load(store: Store, chk: str) -> dict[str, Any]:
     path = check_path(store, chk)
     if not path.is_file():
-        raise NotFound(f"no check {chk} in {store.home}; loopmath check-change start makes one")
+        raise NotFound(f"no check {chk} in {store.home}; in loopmath 0.5, `loopmath experiment define` makes an "
+                       "experiment in its place")
     try:
         check = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
@@ -74,7 +75,8 @@ def latest(store: Store) -> str:
     """The newest check: ids are ULIDs, so they sort by creation time."""
     found = sorted(p.stem for p in checks_dir(store).glob("chk_*.json")) if checks_dir(store).is_dir() else []
     if not found:
-        raise NotFound(f"no checks in {store.home}; loopmath check-change start makes one")
+        raise NotFound(f"no checks in {store.home}; in loopmath 0.5, `loopmath experiment define` makes an "
+                       "experiment in their place")
     return found[-1]
 
 

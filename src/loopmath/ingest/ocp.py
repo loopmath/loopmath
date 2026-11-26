@@ -8,7 +8,7 @@ This keeps every attempt and its cost instead of silently selecting one.
 
 The reader deliberately does not re-grade or re-price OCP attempts.  The
 ``records_from_ocp`` view maps their terminal outcomes and measured costs to
-the run-record rows consumed by ``loopmath analyze``.
+the run-record rows consumed by ``loopmath adapters analyze`` (the adapters plugin).
 """
 
 from __future__ import annotations

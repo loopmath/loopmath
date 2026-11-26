@@ -76,7 +76,7 @@ def run_cost(m: Any) -> str:
 
 
 WIDE_RANGE = 10.0  # 0.2.3: a run cost range wider than this factor leads with the typical run
-ONBOARD_HINT = "Onboard to see your own costs."
+ONBOARD_HINT = "Record your own runs to see your own costs (`loopmath record add`)."
 
 
 def typical_first(own_runs: int | None, run_usd: Any) -> bool:

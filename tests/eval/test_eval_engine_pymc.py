@@ -24,7 +24,7 @@ needs_engine = pytest.mark.skipif(not engine.available(), reason="needs the [bay
 
 
 def test_the_install_line_names_the_extra_and_importing_the_module_loads_no_engine():
-    assert engine.INSTALL == ("loopmath eval fit needs the optional modelling extra (PyMC). "
+    assert engine.INSTALL == ("loopmath score fit --engine pymc needs the optional modelling extra (PyMC). "
                               "Install it with: pip install 'loopmath[bayes]'")
     assert engine.NAME == "pymc" and set(engine.OUTPUTS) <= set(F.DRAW_SHAPES)
     code = ("import sys; import loopmath.eval.engine_pymc, loopmath.eval.fit, loopmath.eval.model; "

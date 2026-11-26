@@ -1259,7 +1259,7 @@ function paintSide() {
     // 0.2.3: while the user has no runs of their own (or the range is wider than 10x) the run cost leads with the
     // typical run, the median, and its difference from the recommended one; the mean follows on the next line
     const meanLine = !typ ? '' : `<div class="rmean" id="runmean">Mean ${usd(show.run.mean)} a run${show.run.mean > show.run.median ? ': a few runs cost far more' : ''}.` +
-      (D.ownRuns === 0 ? ` Onboard to see your own costs: <code>loopmath onboard</code>` : '') + `</div>`;
+      (D.ownRuns === 0 ? ` Record your own runs to see your own costs: <code>loopmath record add</code>` : '') + `</div>`;
     const mets = [
       { k: 'chance', t: chanceName(), v: show.chance, rec: rr && rr.chance.mean, f: pct, up: true, pts: true,
         x: `The chance that one run of this build reaches ${esc(D.rule.definition || 'the target')}. The dot is the mean; the lines are the 50%, 80%, 90% and 95% ranges, thinner as they widen. Wide ranges mean few runs sit behind these settings.` },

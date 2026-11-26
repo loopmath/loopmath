@@ -15,7 +15,9 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import shutil
+import sys
 import time
 import tomllib
 from collections import Counter, defaultdict
@@ -70,6 +72,13 @@ class NothingToFit(ValueError):
 
 class UnknownFit(LookupError):
     """`--fit ID` named no complete fit in the store."""
+
+
+def refit_command(home: Path | str) -> str:
+    """The shell line that fits the store's own runs into `home/fits/` (what `loopmath fit` did in 0.4; no 0.5
+    command writes there), run by the Python that runs this loopmath."""
+    code = f"from loopmath.belief.fit import fit; fit({str(home)!r})"
+    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
 
 
 FIXED_SOURCES = ("benchmark", "shared", "user")
@@ -136,7 +145,7 @@ def _nothing_to_fit(no_prior: bool, without: tuple[str, ...], dropped: dict[str,
     elif without:
         why = "--without " + " ".join(without) + " left no usable runs"
     else:
-        why = "no usable runs in your store or in the prior bundle (see `loopmath doctor`)"
+        why = "no usable runs in your store or in the prior bundle (see `loopmath self doctor`)"
     real = {k: v for k, v in dropped.items() if not k.startswith("without ")}
     return (f"nothing to fit: {why}" + (f"; {dropped_text(real)}" if real else "")
             + "; no fit written, fits/latest unchanged")
@@ -1058,7 +1067,7 @@ def fit_folder(home: Path, fit_id: str) -> Path:
         return (fits / "latest").resolve()
     kept = kept_fits(home)
     if fid not in kept:
-        listed = ", ".join(kept[-KEEP_FITS - 3:]) if kept else "none yet (run `loopmath fit`)"
+        listed = ", ".join(kept[-KEEP_FITS - 3:]) if kept else f"none yet (to make one, run `{refit_command(home)}`)"
         raise UnknownFit(f"no fit {fid} in {fits}; kept fits, newest last: {listed}")
     return fits / fid
 

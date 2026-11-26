@@ -30,6 +30,8 @@ def open_app(args: argparse.Namespace, app: Any = None, checked: bool = True) ->
     made = app.at(root, logs) if app is not None else build(home=home(root), logs=logs)
     if not checked:
         return made
+    if made.home is not None:
+        _a_folder(Path(made.home))
     try:
         made.folders()
         if made.home is not None:
@@ -37,6 +39,16 @@ def open_app(args: argparse.Namespace, app: Any = None, checked: bool = True) ->
     except BadConfig as exc:
         raise Stop(str(exc)) from None
     return made
+
+
+def _a_folder(root: Path) -> None:
+    """Stop with one plain line when the root folder, or a folder on its path, is a file."""
+    there = root
+    while not there.exists() and there != there.parent:
+        there = there.parent
+    if there.exists() and not there.is_dir():
+        said = "is a file" if there == root else f"cannot be made: {there} on its path is a file"
+        raise Stop(f"the root folder {root} {said}; point --home or LOOPMATH_HOME at a folder")
 
 
 def now() -> str:

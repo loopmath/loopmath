@@ -1,6 +1,6 @@
 """The daily update check (0.3.5): is a newer loopmath on PyPI?
 
-`cli.main` calls `after_command` once a command has finished. At most once a day it asks
+`loopmath.cmd.main` calls `after_command` once a command has finished. At most once a day it asks
 pypi.org for loopmath's latest version: one GET of `URL` with `loopmath/<version>` as the
 User-Agent, nothing else sent, `TIMEOUT_S` to answer. What it heard goes to `update.json` in the
 store's cache folder (`ingest.cache_dir()`, so LOOPMATH_CACHE_DIR wins): `checked_at`, `latest`
@@ -10,9 +10,9 @@ times a day. When a newer version is known and stderr is a terminal, one line on
 with the upgrade command. Nothing here writes to stdout, and no error here changes a command's
 output or exit code.
 
-loopmath never upgrades itself: `loopmath update` and `status --json` (`update`) give the command,
+loopmath never upgrades itself: `loopmath self update` and `self status --json` (`update`) give the command,
 and the user, or their agent once the user agrees, runs it. The check is off when
-LOOPMATH_NO_UPDATE_CHECK is set to anything but empty, or when CI is set; `loopmath update`, which
+LOOPMATH_NO_UPDATE_CHECK is set to anything but empty, or when CI is set; `loopmath self update`, which
 the user asks for by name, still asks.
 """
 
@@ -40,7 +40,7 @@ FAIL_TTL_S = 6 * 3600
 CACHE_NAME = "update.json"
 MAX_BYTES = 8 << 20  # the JSON lists every release's files; far below this
 CHANGES_URL = "https://github.com/loopmath/loopmath/blob/v{version}/CHANGELOG.md"
-THEN = "loopmath skill install"
+THEN = "loopmath self skill install"
 SCHEMA = "loopmath.update/1"
 
 # PEP 440, as the `packaging` library spells it (loopmath does not depend on packaging).
@@ -256,7 +256,7 @@ def _is_update(argv: list[str]) -> bool:
 
 
 def after_command(argv: list[str], stream=None, then: str = THEN) -> None:
-    """After a command (`cli.main`): the daily check, then one line on stderr when a newer
+    """After a command (`loopmath.cmd.main`): the daily check, then one line on stderr when a newer
     loopmath is out and stderr is a terminal. Silent on any error, Ctrl-C included."""
     try:
         if not enabled() or _is_update(argv):  # `update` has just said it all
@@ -269,8 +269,8 @@ def after_command(argv: list[str], stream=None, then: str = THEN) -> None:
         pass
 
 
-def command(args: argparse.Namespace, name: str = "loopmath update", then: str = THEN) -> int:
-    """`loopmath update [--refresh] [--json]`: the installed and latest versions and the upgrade
+def command(args: argparse.Namespace, name: str = "loopmath self update", then: str = THEN) -> int:
+    """`loopmath self update [--refresh] [--json]`: the installed and latest versions and the upgrade
     commands. It never upgrades. Exit 0 when the check worked (up to date, or a newer one shown),
     1 when it failed. `name` is the command's own name."""
     from .output import emit_json, fmt_time

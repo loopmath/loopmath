@@ -200,7 +200,7 @@ def test_rate_head_replaces_tokens_and_the_seed_key_stays(fitted):
 
 def test_a_0_2_7_fit_is_refused_with_a_refit_message():
     why = other_design({"fit": "fit_x", "design_version": 3})
-    assert why is not None and "run `loopmath fit`" in why
+    assert why is not None and "`loopmath.belief.fit.fit(home)` in Python" in why
 
 
 def test_posterior_tokens_entries_are_cost_over_rate(fitted):

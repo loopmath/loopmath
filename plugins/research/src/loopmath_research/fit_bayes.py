@@ -14,7 +14,7 @@ __all__ = ["BAYES_HINT", "SEED", "require_bayes", "build_model", "sample"]
 
 BAYES_HINT = (
     "loopmath research fit and research transfer-test need the optional "
-    "modelling extra (PyMC); the default engine behind loopmath fit does not. "
+    "modelling extra (PyMC); loopmath's own fits do not. "
     "Install it with: pip install 'loopmath-research[bayes]'"
 )
 

@@ -1,6 +1,8 @@
-"""`eval fit`: runs `model.py`, then the engine, then writes the fit file.
+"""`score fit` (`eval fit` in loopmath 0.4): runs `model.py`, then the engine, then writes the fit file. A study
+folder is imported into the log first, under a name the fit then reads:
 
-    loopmath eval fit STUDY --rubric rubric.json --judges judges.json --seed 0 --out STUDY/fit.json
+    loopmath score study import FOLDER --study NAME
+    loopmath score fit NAME --seed 0 --out FOLDER/fit.json
 
 1. `model.build` reads the study and prints the identification report. With `--check-only` it stops there.
 2. The engine fits (`engine_laplace.sample` by default, `engine_pymc.sample` with `--engine pymc`). Without

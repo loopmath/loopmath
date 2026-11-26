@@ -173,7 +173,7 @@
   const runTile = r => typicalFirst(r)
     ? `<div id="run"><div class="n">${usd(r.run.median)}</div><div class="l">a typical run ${info('run')}</div><div class="r">80% of runs ${rng(r.run, usd)}</div>` +
       `<div class="r" id="runmean">mean ${usd(r.run.mean)}${r.run.mean > r.run.median ? ': a few runs cost far more' : ''}${tail(r.run)}</div>` +
-      (NO_RUNS ? `<div class="r v-onboard" id="onboard">Onboard to see your own costs: <code>loopmath onboard</code></div>` : '') + `</div>`
+      (NO_RUNS ? `<div class="r v-onboard" id="onboard">Record your own runs to see your own costs: <code>loopmath record add</code></div>` : '') + `</div>`
     : `<div id="run"><div class="n">${r && r.run ? usd(r.run.mean) : 'n/a'}</div><div class="l">a run ${info('run')}</div><div class="r">${median(r)}${tail(r && r.run)}</div></div>`;
   const supportText = n => !num(n) ? 'n/a' : n === 0 ? 'none' : fmt.int(n);
   // D96/D102: the look-ahead value in dollars, as the recommend message words it.

@@ -493,7 +493,7 @@ def build_html_data(graph: Graph) -> dict:
             "attempt_field_omissions": [],
             "token_streams": [key for _, key in TOKEN_STREAMS],
             "token_total_streams": list(_TOKEN_TOTAL_STREAMS),
-            "source": f"loopmath graph --workspace {workspace} --format html",
+            "source": f"loopmath adapters graph --workspace {workspace} --format html",
         },
         "nodes": out_nodes,
         "edges": out_edges,

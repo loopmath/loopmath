@@ -4,7 +4,8 @@
   same exit code and the same message on stderr: `fit`, `posterior`, `recommend` and `runs`, and every usage error.
   A command that printed its own JSON error is left alone, and without `--json` nothing changes.
 - `runs`, `status` and `budget` never show an unknown cost as $0: `cost unknown`, or `$X known`.
-- `status` with a store path that is a file says so in one line and exits 1, with no traceback.
+- `self status` with a root folder that is a file, or a file on its path, says so in one line and exits 1, with no
+  traceback.
 """
 
 from __future__ import annotations
@@ -86,9 +87,18 @@ def test_status_on_a_file_store_path_is_one_error_line(tmp_path, monkeypatch, ca
         monkeypatch.setenv("LOOPMATH_HOME", str(afile))
     got, out, err = _run(capsys, *argv)
     assert got == 1
-    # loopmath.cmd names the path but not yet in the old words ("is not a folder: it is a file")
-    assert err.startswith("error: ") and err.count("\n") == 1 and str(afile) in err
+    said = f"the root folder {afile} is a file; point --home or LOOPMATH_HOME at a folder"
+    assert err == f"error: {said}\n"
     if json_flag:
-        assert str(afile) in _one_error(out, 1)["error"]
+        assert _one_error(out, 1)["error"] == said
     else:
         assert out == ""
+
+
+def test_a_file_on_the_root_folder_s_path_is_named(tmp_path, capsys):
+    afile = tmp_path / "afile"
+    afile.write_text("x")
+    got, out, err = _run(capsys, "self", "status", "--home", str(afile / "sub"))
+    assert got == 1 and out == ""
+    assert err == (f"error: the root folder {afile / 'sub'} cannot be made: {afile} on its path is a file; "
+                   "point --home or LOOPMATH_HOME at a folder\n")
