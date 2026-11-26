@@ -1055,6 +1055,16 @@ class LiveBeliefContract:
         assert math.isclose(after.predict(task, configs[0]).p_success.mean,
                             belief.predict(task, configs[0]).p_success.mean, abs_tol=0.2)
 
+    def test_a_state_behind_it_answers_as_the_belief_does(self) -> None:
+        """`state` is the fit that a search may read more of. It need not be there. Where it is, the two agree."""
+        belief, (task, configs) = self.make(), self.question()
+        state = getattr(belief, "state", None)
+        if state is None:
+            return
+        assert [p.to_dict() for p in state.predict_many(task, configs)] == [
+            p.to_dict() for p in belief.predict_many(task, configs)]
+        assert state.support(task) == belief.support(task)
+
 
 class PolicyContract:
     """The rules of `Policy`."""

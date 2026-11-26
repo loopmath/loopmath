@@ -153,8 +153,17 @@ def _from_store(cid: str, root: Path) -> Resolved | None:
     return None
 
 
-def resolve(ref: str, home_override: str | None = None) -> Resolved:
-    """Resolve a command-line name; raises NotFound or Invalid."""
+def _from_history(cid: str, history: Any) -> Resolved | None:
+    """A configuration by id, through another history (`recommend.storeread.history`): its answers, then its runs."""
+    from ..recommend import storeread
+
+    cfg = storeread.find_config(history, cid)
+    return None if cfg is None else Resolved(cid, "store", cfg.workflow, dict(cfg.settings), cfg, None, "from the log")
+
+
+def resolve(ref: str, home_override: str | None = None, history: Any = None) -> Resolved:
+    """Resolve a command-line name; raises NotFound or Invalid. `history`: where a cfg_ id is looked up instead of
+    the store under the home."""
     cat = catalog()
     if ref in cat:
         return Resolved(ref, "catalog", cat[ref])
@@ -172,10 +181,11 @@ def resolve(ref: str, home_override: str | None = None) -> Resolved:
             cfg = uw.file.configuration() if uw.file is not None and not uw.errors else None
             if cfg is not None and cfg.id == ref:  # the id `show` and `validate` print for the file
                 return Resolved(ref, "user", uw.file.workflow, dict(uw.file.settings), cfg, uw.path)
-        found = _from_store(ref, home(home_override))
+        found = _from_store(ref, home(home_override)) if history is None else _from_history(ref, history)
         if found is not None:
             return found
-        raise NotFound(f"{ref}: no configuration with this id in {home(home_override)} (workflows, recs, runs)")
+        where = "workflows, recs, runs" if history is None else "workflows, the picks and runs of the log"
+        raise NotFound(f"{ref}: no configuration with this id in {home(home_override)} ({where})")
     composed = composed_shapes().get(ref)
     if composed is not None:  # a name onboard gives runs, such as team or team_review
         return Resolved(ref, "composed", build_shape(composed),
@@ -185,9 +195,9 @@ def resolve(ref: str, home_override: str | None = None) -> Resolved:
                    f"{workflows_dir(home_override)}, a file or a cfg_ id")
 
 
-def _resolve_or_exit(ref: str, home_override: str | None) -> Resolved | int:
+def _resolve_or_exit(ref: str, home_override: str | None, history: Any = None) -> Resolved | int:
     try:
-        return resolve(ref, home_override)
+        return resolve(ref, home_override, history)
     except NotFound as exc:
         return fail(str(exc), EXIT_NOT_FOUND)
     except Invalid as exc:
@@ -300,7 +310,7 @@ def list_workflows(args: argparse.Namespace) -> int:
 
 
 def show(args: argparse.Namespace) -> int:
-    r = _resolve_or_exit(args.id, args.home)
+    r = _resolve_or_exit(args.id, args.home, getattr(args, "history", None))
     if isinstance(r, int):
         return r
     target = html_path("workflows-show", getattr(args, "html", None), args.home)
@@ -386,10 +396,10 @@ def validate(args: argparse.Namespace) -> int:
 
 
 def diff(args: argparse.Namespace) -> int:
-    ra = _resolve_or_exit(args.a, args.home)
+    ra = _resolve_or_exit(args.a, args.home, getattr(args, "history", None))
     if isinstance(ra, int):
         return ra
-    rb = _resolve_or_exit(args.b, args.home)
+    rb = _resolve_or_exit(args.b, args.home, getattr(args, "history", None))
     if isinstance(rb, int):
         return rb
     if ra.config is not None and rb.config is not None:

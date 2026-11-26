@@ -190,3 +190,16 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   (`test_what_an_answer_shows_as_left_takes_off_what_a_taken_run_was_planned_to_cost`,
   `test_next_and_describe_show_the_same_dollars_left_while_runs_are_taken`)
 - Not done, and an engine question: a covariance for the cost of a run.
+
+### Ui
+
+- `ui` left the list of groups that are not built. (`test_groups`)
+
+### Route
+
+- Docstring and one contract test: a `LiveBelief` may have one member more, `state`, the fit that it reads. The
+  carried search of `route pick` and `route plan` reads more of the fit than the methods of the interface give, and
+  takes `getattr(live, "state", live)`. Where `state` is there, it answers as the belief does. The real one has it
+  (`engines.main_fit.MainLiveBelief`); the fake has none. (`test_a_state_behind_it_answers_as_the_belief_does`)
+- `route` left the list of groups that are not built. (`test_groups`)
+- Not done: the schema `loopmath.pick/1` is not named here. Only `route` reads picks from the log.

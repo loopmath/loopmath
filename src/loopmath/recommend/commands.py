@@ -359,8 +359,11 @@ def store_user_configs(home: Path, usual: Configuration) -> list[Configuration]:
     does not load or validate is left out; `loopmath workflows list` shows it with its errors."""
     from ..workflows.format import user_workflows
 
+    folder = storeread.home_of(home)  # `home` may be another history (`storeread.history`); one with no folder has none
+    if folder is None:
+        return []
     return [config_for_workflow(uw.file.workflow, usual, uw.file.settings)
-            for uw in user_workflows(home) if uw.file is not None and not uw.errors]
+            for uw in user_workflows(folder) if uw.file is not None and not uw.errors]
 
 
 def allowed_settings(conf: Conf, models: Sequence[str] | None) -> dict[str, Any]:

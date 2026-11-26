@@ -260,9 +260,11 @@ def test_overrule(defined):
 def test_groups(shell):
     assert cmd.GROUPS.keys() == {"experiment", "record", "score", "next", "describe", "prior", "generate", "route", "guide",
                                  "ui", "self"}
-    for group in ("route", "guide"):  # a group leaves this list when its lane is merged
+    for group in ("guide",):  # a group leaves this list when its lane is merged
         shell(group, code=3)
         assert "not built yet" in shell.err
+    shell("route", code=1)
+    assert all(name in shell.err for name in ("budget", "finish", "pick", "plan", "start", "task-types", "workflows"))
     shell("ui", code=1)
     assert all(name in shell.err for name in ("runs", "belief", "experiment", "report", "builder"))
     shell("generate", code=1)

@@ -713,6 +713,64 @@ def test_13_what_0_4_6_kept_comes_into_the_log_once_is_shown_and_goes_on_with_ne
     assert c.seam.cmd(*argv).data["runs"]["written"] == 0  # and a third import, after all that, adds nothing
 
 
+PICK = ("route", "pick", "--type", "feature", "--repo", "example/shop", "--target", "heldout_perf>=2400")
+
+
+def test_14_live_work_is_picked_started_finished_scored_late_and_shown(shop):
+    """`route pick`, `start`, `finish`, a late score, then `describe`, in a log that holds an experiment too. The pick
+    is a decision line with the whole answer. The run is outside the log until `finish` writes one run line with its
+    document. A score that comes later is read as that run's own. The report on everything counts the run, and its
+    belief of the run's configuration moves with the score. The experiment says what it said before. A rebuilt store
+    says the same."""
+    c = shop.customer()
+    ended, seam = stop_of(c.play()), c.seam
+    was, first = describe(c), seam.cmd("describe")
+    pick = seam.cmd(*PICK)
+    assert first.code == 0 and pick.code == 0, (first.said, pick.said)
+    picks = [line for line in map(json.loads, seam.lines("decision")) if line.get("did") == "pick"]
+    assert [line["answer"]["id"] for line in picks] == [pick.data["id"]] and picks[0]["answer"] == pick.data
+    started = seam.cmd("route", "start", "--pick", pick.data["id"], "--choice", "goal", "--base-commit", "a" * 40)
+    assert started.code == 0 and len(started.data["runs"]) == 1, started.said
+    run, config = started.data["runs"][0]["run"], started.data["runs"][0]["config"]
+
+    def rows() -> list[dict]:
+        return [line for line in map(json.loads, seam.lines("run")) if line["id"] == run]
+
+    open_yet = seam.cmd("describe").data["numbers"]  # an open run is no run yet
+    assert rows() == [] and [open_yet[k] for k in ("runs", "experiments")] == [first.data["numbers"][k] for k in (
+        "runs", "experiments")]
+    done = seam.cmd("route", "finish", "--run", run, "--usd", "3.5")
+    assert done.code == 0 and (done.data["status"], done.data["outcome"], done.data["usd"]) == ("done", "unknown", 3.5)
+    assert len(rows()) == 1 and rows()[0]["document"]["sha256"] and "experiment" not in rows()[0]
+    counted = seam.cmd("describe")
+    assert counted.data["numbers"]["runs"] == first.data["numbers"]["runs"] + 1
+    late = {"schema": LOG_SCHEMA, "kind": "score", "id": "s_late", "run": run, "judge": "bench", "by": "model",
+            "name": "heldout_perf", "value": 2500, "scale": "linear", "range": [0, 5000], "better": "higher",
+            "at": "2026-11-25T12:00:00+00:00"}
+    added = seam.cmd("score", "add", seam.file("late.jsonl", [late]))
+    assert added.code == 0 and added.data["written"] == 1, added.said
+    scored = seam.cmd("describe")
+    assert scored.code == 0 and scored.data["numbers"]["runs"] == counted.data["numbers"]["runs"]
+    page = seam.cmd("ui", "runs", "--out", str(seam.scratch / "pages" / "all-runs.html"))
+    shown = [held for held in page.data["data"]["runs"] if held["id"] == run]
+    assert len(shown) == 1 and (shown[0]["usd"], shown[0]["experiment"], shown[0]["counts"]) == (3.5, None, None)
+    assert [(r["name"], r["value"], r["judge"]) for r in shown[0]["readings"]] == [("heldout_perf", 2500, "bench")]
+    assert stop_of(c.ask()) == ended  # the experiment beside it
+    for name in c.frame.names:
+        assert belief(describe(c), name) == pytest.approx(belief(was, name), abs=1e-9)
+    again = seam.cmd(*PICK)
+    assert again.code == 0 and again.data["id"] != pick.data["id"] and len(seam.lines("decision")) > len(picks)
+    if not seam.fake & {"everything", "describer"}:  # a fake of these has no belief of a run of no experiment
+        told, now = candidate(counted.data, config), candidate(scored.data, config)
+        assert told["own_runs"] == now["own_runs"] == 1 and now["cost"] == pytest.approx(told["cost"])
+        assert abs(now["quality"] - told["quality"]) > 1e-6, "the late score tells of the configuration of its run"
+    told = seam.cmd("describe")
+    checked = seam.cmd("record", "check")
+    assert checked.code == 0 and checked.data["ok"], checked.said
+    assert seam.forget_store() or "self rebuild" in seam.unbuilt
+    assert seam.cmd("describe").out == told.out
+
+
 def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(shop):
     plain, c = (shop.customer(change=named(name)) for name in ("plain", "broken"))
     plain.lap(), c.lap()

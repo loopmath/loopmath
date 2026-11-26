@@ -274,7 +274,13 @@ class EngineFactory(Protocol):
 
 @runtime_checkable
 class LiveBelief(Protocol):
-    """The belief for live work, in the terms of `loopmath.belief.state` (tasks, configurations, acceptance rules)."""
+    """The belief for live work, in the terms of `loopmath.belief.state` (tasks, configurations, acceptance rules).
+
+    A live belief may have one member more, `state`: the fit that it reads (`belief.state.FitState`). The carried
+    search of `route pick` reads more of the fit than these methods give: the candidate grid, the rescue pool, the
+    bands and the seed of a question. Such a reader takes `getattr(live, "state", live)`. Where `state` is there, it
+    answers these methods as the belief does. A fake has none. To move the search behind these methods is later
+    work."""
 
     def predict(self, task: Any, config: Any, rule: Any = None, *, rescue_usd: float | None = None,
                 factors: Sequence[str] = ()) -> Any:
