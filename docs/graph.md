@@ -60,8 +60,9 @@ is independent of the other two, so a read of an unwritten path under a bad time
 appears in both `reads_without_writes` and `events_invalid_ts`.
 
 `Graph.to_dict()` gives the JSON form (`{"dagr_graph": 1, "meta", "nodes", "edges",
-"artifacts"}`), and `loopmath_adapters.graph.render.to_dot` (`loopmath adapters graph --format dot`) gives
-Graphviz DOT.
+"artifacts"}`), and `loopmath_adapters.graph.render.to_dot` gives Graphviz DOT. On the command line, in a
+clone: `loopmath adapters graph --ocp spec/examples/swarm-v02.ocp.json --format dot`, or `--workspace W` for
+your own sessions.
 
 ## Evidence tiers
 
