@@ -166,7 +166,7 @@ def test_validate_strict_takes_only_v03():
     doc = new_doc()
     doc["ocp"] = "0.2"
     findings = emit.validate_strict(doc)
-    assert findings[0]["code"] == "E005" and "ocp migrate" in findings[0]["message"]
+    assert findings[0]["code"] == "E005" and "loopmath ocp-old migrate" in findings[0]["message"]
 
 
 @pytest.mark.parametrize("name", ["USUAL", "GOAL", "EXPLORE", "CHEAP", "ALT2", "ALT3"])
