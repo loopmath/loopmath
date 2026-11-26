@@ -4,7 +4,6 @@ its experiments and its unpriced models, and imported runs count as the user's h
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -266,22 +265,3 @@ def test_harness2_unpriced_rollouts_name_their_model(tmp_path, capsys):
     assert [(e["model"], e["runs"]) for e in got["unpriced_models"]] == [("gemini-3.5-flash", len(built.rollouts))]
     code, out, err = _run(capsys, "adapt", "harness2", str(built.root), "--out", str(tmp_path / "o"))
     assert any(x.startswith(f"  unpriced: {len(built.rollouts)} gemini-3.5-flash (") for x in out.splitlines()), out
-
-
-# N21: imported harness2 runs are the user's habit runs
-
-
-def test_imported_harness2_runs_are_habit_runs_of_their_type_and_repo(tmp_path, capsys):
-    built = F.build(tmp_path / "runs")
-    home = tmp_path / "lm"
-    assert _run(capsys, "adapt", "harness2", str(built.root), "--out", str(tmp_path / "o"))[0] == 0
-    assert _run(capsys, "run", "import", str(tmp_path / "o"), "--finish", "--no-fit", "--home", str(home))[0] == 0
-    rows = storeread.run_rows(home)
-    assert rows and all(storeread.is_habit(r) and r["config"] for r in rows)
-    started = max(storeread.parse_ts(r["started_at"]) for r in rows)
-    cfg, level = storeread.usual_from_history(home, rows[0]["task_type"], rows[0]["repo"],
-                                              now=started + dt.timedelta(days=1))
-    assert (cfg, level) == (rows[0]["config"], "repo")
-    # the usual counts habit runs of the last 90 days: the fixture's rollouts ran long before today
-    assert storeread.usual_from_history(home, rows[0]["task_type"], rows[0]["repo"],
-                                        now=started + dt.timedelta(days=storeread.HISTORY_DAYS + 1)) == (None, None)

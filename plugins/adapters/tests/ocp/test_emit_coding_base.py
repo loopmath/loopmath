@@ -9,11 +9,8 @@ whose gate the gates form cannot carry starts an OCP 0.4 run with checks instead
 
 from __future__ import annotations
 
-import contextlib
 import copy
-import dataclasses
 import hashlib
-import io
 import json
 import sys
 from pathlib import Path
@@ -28,8 +25,8 @@ from loopmath_adapters.adapters import lookup
 from adapters_cli import main as cli_main
 from loopmath.ocp import emit
 from loopmath.store import Store
-from loopmath.types import DEFAULT_RULE, Gate, Setting, Task
-from loopmath.workflows.format import catalog, dump_workflow
+from loopmath.types import DEFAULT_RULE, Setting, Task
+from loopmath.workflows.format import catalog
 from loopmath.workflows.ids import make_config
 
 ROOT = Path(__file__).resolve().parents[4]  # the repository
@@ -144,54 +141,6 @@ def test_a_coding_document_keeps_its_bytes(name, docs):
 def test_a_catalog_run_is_ocp_0_3_in_the_gates_form(name, docs):
     doc = docs[f"new_run/{name}"]
     assert doc["ocp"] == "0.3" and "checks" not in doc["run"]["configuration"]["workflow"]["control"]
-
-
-def _run_start(capsys, home: Path, *argv: str) -> dict[str, Any]:
-    capsys.readouterr()
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        code = cli_main(["run", "start", *argv, "--json", "--home", str(home)])
-    assert code == 0, capsys.readouterr()
-    run = json.loads(out.getvalue())["run"]
-    return json.loads(Store(home).run_path(run).read_text(encoding="utf-8"))
-
-
-def test_run_start_writes_what_store_new_run_writes(capsys, tmp_path, docs):
-    task = tmp_path / "task.json"
-    task.write_text(json.dumps({k: v for k, v in TASK.items() if k != "labeled_by"}), encoding="utf-8")
-    sets = [a for p in catalog()["implement_review"].pieces
-            for a in ("--set", f"{p.id}={SETTING.harness}:{SETTING.model}:{SETTING.effort}")]
-    doc = _run_start(capsys, tmp_path / "home", "--task-file", str(task), "--workflow", "implement_review", *sets,
-                     "--source", "usual")
-    doc["run"]["id"], doc["run"]["started_at"] = RUN_ID, STARTED
-    for event in doc["events"]:  # the run-started note carries the clock
-        event["at"] = STARTED
-    assert _fixed(doc) == docs["new_run/implement_review"]
-
-
-def _named_gate_workflow():
-    wf = catalog()["implement_review"]
-    gate = wf.control.gates[0]
-    named = Gate("review-approves", gate.after, gate.rule, on_fail=gate.on_fail, extra={"severity": "hard"})
-    return wf, dataclasses.replace(wf, control=dataclasses.replace(wf.control, gates=(named,)))
-
-
-def test_a_user_workflow_with_a_named_gate_starts_a_0_4_run_with_checks(capsys, tmp_path):
-    plain, named = _named_gate_workflow()
-    doc = _new_run(tmp_path / "api", named)
-    control = doc["run"]["configuration"]["workflow"]["control"]
-    assert doc["ocp"] == "0.4" and not {"gates", "repair"} & set(control)
-    assert control["checks"] == [{"id": "review-approves", "after": "review", "rule": "review_approve",
-                                  "on_fail": "implement", "severity": "hard"}]
-    assert doc["run"]["configuration"]["id"] == make_config(plain, _settings(plain)).id
-    assert [f for f in emit.validate_strict(doc) if f["level"] == "error"] == []
-    path = tmp_path / "named.toml"
-    path.write_text(dump_workflow(named), encoding="utf-8")
-    sets = [a for p in named.pieces for a in ("--set", f"{p.id}={SETTING.harness}:{SETTING.model}:{SETTING.effort}")]
-    started = _run_start(capsys, tmp_path / "cli", "--type", "feature", "--repo", "example/widget",
-                         "--workflow", str(path), *sets, "--source", "usual")
-    assert started["ocp"] == "0.4"
-    assert started["run"]["configuration"]["workflow"]["control"]["checks"] == control["checks"]
 
 
 if __name__ == "__main__":

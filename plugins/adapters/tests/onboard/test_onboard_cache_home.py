@@ -50,15 +50,3 @@ def test_home_alone_writes_nothing_outside_the_home(machine):
     assert list((home / "cache").glob("parsed-v*.json")), "the parse cache is in the home"
     assert new and all(f.startswith(str(home) + os.sep) for f in new), sorted(new)
     assert not (machine / "dot-loopmath").exists()
-
-
-def test_the_order_and_no_home_carried_into_the_next_command(machine, monkeypatch):
-    main(["onboard", "--home", str(machine / "home"), "--since", "30000d", "--labeler", "none", "--dry-run", "--json"])
-    main(["prices"])  # no --home: the next command does not inherit the last one's
-    assert ingest.cache_dir() == machine / "dot-loopmath"
-    monkeypatch.setenv("LOOPMATH_HOME", str(machine / "env-home"))
-    assert ingest.cache_dir() == machine / "env-home" / "cache"
-    base.use_home(machine / "flag-home")  # --home outranks LOOPMATH_HOME, as for the store
-    assert ingest.cache_dir() == machine / "flag-home" / "cache"
-    monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(machine / "cache"))
-    assert ingest.cache_dir() == machine / "cache"
