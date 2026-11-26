@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from ..output import EXIT_OK, EXIT_USER, fail
-from .context import Session, build_session, context_payload
+from .context import Live, Session, build_session, context_payload
 from .predict import err, predict, predict_many
 
 HOST = "127.0.0.1"
@@ -146,12 +146,16 @@ def start(session: Session, port: int = 0) -> tuple[BuilderServer, threading.Thr
     return srv, t
 
 
-def serve(args: argparse.Namespace) -> int:
-    """The `loopmath builder` handler."""
+SCHEMA = "loopmath.ui.builder/1"  # what `ui builder --json` prints once it listens: the page's address
+
+
+def serve(args: argparse.Namespace, live: Live | None = None) -> int:
+    """The `loopmath builder` handler, and with `live` that of `loopmath ui builder`. With `--json` the address is
+    printed as one JSON object."""
     port = getattr(args, "port", 0) or 0
     if not 0 <= port <= 65535:
         return fail(f"--port takes 0 to 65535; got {port}")
-    session, code = build_session(args)
+    session, code = build_session(args, live)
     if session is None:
         return code
     context_payload(session)  # built before the first request, so the page loads at once
@@ -159,13 +163,17 @@ def serve(args: argparse.Namespace) -> int:
         srv = BuilderServer(session, port)
     except OSError as exc:
         return fail(f"cannot listen on {HOST}:{port}: {exc.strerror or exc}", EXIT_USER)
-    print(f"loopmath builder: {srv.url}  (Ctrl+C stops it)", flush=True)
+    if getattr(args, "json", False):
+        print(json.dumps({"schema": SCHEMA, "url": srv.url}), flush=True)
+    else:
+        print(f"loopmath builder: {srv.url}  (Ctrl+C stops it)", flush=True)
     if not getattr(args, "no_open", False):
         webbrowser.open(srv.url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nloopmath builder: stopped", flush=True)
+        print("\nloopmath builder: stopped", file=sys.stderr if getattr(args, "json", False) else sys.stdout,
+              flush=True)
     finally:
         srv.server_close()
     return EXIT_OK
