@@ -1,6 +1,8 @@
 # Recording runs and judge outputs for `loopmath eval`
 <!-- historical: this page is about loopmath 0.4, and it goes into the guide topic judges, or goes. The docs check of 0.5 skips it. -->
 
+> **About loopmath 0.4.** `loopmath eval` and the other commands on this page are 0.4's. In 0.5, `loopmath guide judges` and `loopmath guide files` say what to record, and `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
 `loopmath eval` reads scores you have already recorded. It runs no model and calls no judge. This page says
 exactly what to write down, in which file and in which form, so that `eval scores check`, `eval fit`,
 `eval judges`, `eval value` and `eval labels` work on your data.
