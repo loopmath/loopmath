@@ -49,7 +49,9 @@ def test_14_three_laps_keep_the_edits_that_help(make_app):
         parts = dict(OFF)
         app = make_app()
         for number in (1, 2, 3):
-            parts, _ = lap(app, number, parts, ("e2", "e5"), seed)
+            # In E25, at the table line of 0.9964, 36 of 50 seeds kept both edits at 96 runs per lap and
+            # 41 of 50 did so at 120. No seed kept a neutral edit at either budget.
+            parts, _ = lap(app, number, parts, ("e2", "e5"), seed, runs=120)
         on = {e for e, value in parts.items() if value == "on"}
         both += on >= {"e2", "e5"}
         for edit in on - {"e2", "e5"}:
