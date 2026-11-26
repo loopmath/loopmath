@@ -571,7 +571,9 @@ def line_rule(value: Any, conf: Conf) -> AcceptanceRule:
 EXPERIMENTAL_NOTE = "loopmath plan is experimental and may change"
 
 
-def plan_command(args: argparse.Namespace) -> int:
+def plan_command(args: argparse.Namespace, *, belief: Any = None, history: Any = None) -> int:
+    """`belief`: the belief to plan on, instead of the latest fit of the store. `history`: the runs and answers the
+    usual workflow is read from (`storeread.history`), instead of the store under the home."""
     from .commands import NotFound, UserError, load_belief, model_list, rule_from_args, settings_from
 
     # Hidden from `loopmath --help`; stdout and --json stay exactly as they were, because experiment sweeps call it.
@@ -610,19 +612,20 @@ def plan_command(args: argparse.Namespace) -> int:
             from ..belief.state import load_latest
             from ..workflows.format import catalog
 
-            belief = load_latest(home)
+            belief = load_latest(home) if belief is None else belief
             result = plan_grid(tasks, budget_usd=args.budget_usd, max_slates=args.max_slates,
                                slate_size=args.slate_size, models=allowed_models(conf, models),
                                efforts=allowed_efforts(conf), shapes=catalog(), belief=belief, rule=rule)
         else:
-            belief, code = load_belief(home)
+            belief, code = load_belief(home) if belief is None else (belief, EXIT_OK)
             if belief is None:
                 if code == EXIT_NO_FIT:
                     print("hint: `loopmath plan --members grid` needs no fit", file=sys.stderr)
                 return code
             settings = settings_from(conf, args, 0.0, None)
             result = plan_goal_explore(belief, tasks, rule, budget_usd=args.budget_usd, max_slates=args.max_slates,
-                                       slate_size=args.slate_size, home=home, conf=conf, models=models,
+                                       slate_size=args.slate_size, home=home if history is None else history,
+                                       conf=conf, models=models,
                                        settings=settings, rules=rules, time_budget_s=time_budget_s,
                                        exact_picks=exact_picks)
     except NotFound as exc:
