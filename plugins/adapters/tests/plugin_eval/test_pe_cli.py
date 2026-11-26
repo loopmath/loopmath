@@ -201,6 +201,18 @@ def test_the_definition_takes_no_other_file_s_name(tmp_path, capsys):
         assert sorted(p.name for p in tmp_path.glob("review.experiment*")) == [defined.name, given.name]
 
 
+def test_a_case_with_one_arm_gets_its_define_step_and_its_run_is_stored(tmp_path, capsys):
+    one = F.write(tmp_path / "one", F.document([F.case("c1", [F.run([F.grader("g", True)])], None)]))
+    rows = tmp_path / "rows.jsonl"
+    code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(one.path), "--rows", str(rows), "--json")
+    assert code == 0, err
+    pe = json.loads(stdout)["plugin_eval"]
+    assert pe["next"][:2] == [f"# experiment {pe['experiment']}: candidate with, as rows.experiment.json defines it",
+                              f"loopmath experiment define --file {tmp_path / 'rows.experiment.json'}"], pe["next"]
+    stored = _follow(capsys, pe["next"], tmp_path / "root")
+    assert [d["run"]["labels"]["arm"] for d in stored] == ["with"]
+
+
 def test_past_the_largest_calibrated_cap_the_next_block_says_so(tmp_path, capsys):
     many = F.document([F.case(f"c{i}", [F.run([F.grader("g", True)])] * 10, [F.run([F.grader("g", False)])] * 10)
                        for i in range(5)])

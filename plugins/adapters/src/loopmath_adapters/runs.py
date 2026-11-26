@@ -197,8 +197,10 @@ def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None,
     if rows is not None:
         lines = [f"loopmath record add {shlex.quote(str(rows))}", "loopmath describe"]
         if defined is not None:
-            lines[:0] = [f"# experiment {pe['experiment']}: candidates without (the base) and with, as {defined.name} "
-                         "defines it", f"loopmath experiment define --file {shlex.quote(str(defined))}"]
+            arms = [shown for arm, shown in (("without", "without (the base)"), ("with", "with")) if pe["runs"][arm]]
+            lines[:0] = [f"# experiment {pe['experiment']}: candidate{'s' if len(arms) > 1 else ''} "
+                         f"{' and '.join(arms)}, as {defined.name} defines it",
+                         f"loopmath experiment define --file {shlex.quote(str(defined))}"]
     elif out is not None:
         lines = ["# loopmath record add takes the runs as rows: --rows FILE writes them"]
     else:
@@ -218,15 +220,16 @@ def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None,
 
 def _plugin_experiment(rows: list[dict[str, Any]], outcome: str) -> dict[str, Any]:
     """The experiment a plugin eval's rows name, as `loopmath experiment define --file` takes it: its cases are the
-    tasks, without (the base) and with the candidates, and the grade the score plugin eval gives. Under
+    tasks, the arms present the candidates (without the base), and the grade the score plugin eval gives. Under
     `--outcome accept` each run's verdict is read as 1 or 0, so a goal of 0.5 accepts the runs the OCP output's rule
     `accepted` accepts, and the store has the same success observations."""
     from .adapters.plugin_eval import SCORE_NAME, TOOL
 
     [ident] = {r["experiment"] for r in rows}
+    arms = {r["arm"] for r in rows}
     goal = {"kind": "best_under_cost", "score": SCORE_NAME, **({"accept_at": 0.5} if outcome == "accept" else {})}
     return {"id": ident, "tasks": {"ids": sorted({r["task_id"] for r in rows})},
-            "candidates": [{"name": "without", "base": True}, {"name": "with"}],
+            "candidates": [c for c in ({"name": "without", "base": True}, {"name": "with"}) if c["name"] in arms],
             "goal": goal, "scoring": [{"name": SCORE_NAME, "scale": "fraction"}],
             "judges": [{"id": TOOL, "score": SCORE_NAME}]}
 
@@ -407,8 +410,8 @@ def adapt_runs(args: argparse.Namespace) -> int:
     if out is not None and out.exists() and not out.is_dir():
         return _fail(args, name, f"adapt {name}: --out {out} is a file; give a folder", 2)
     written = 0
-    defined = definition = None   # with the rows of both arms of a plugin eval, the file that defines their experiment
-    if args.rows and "plugin_eval" in extra and extra["plugin_eval"]["compared"]:
+    defined = definition = None   # with the rows of a plugin eval, the file that defines their experiment
+    if args.rows and "plugin_eval" in extra:
         definition = json.dumps(_plugin_experiment(rows, args.outcome or "accept"), indent=1, ensure_ascii=False) + "\n"
         defined = _definition_path(Path(args.rows).expanduser(), definition, out)
     try:
