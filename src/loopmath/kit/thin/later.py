@@ -18,7 +18,7 @@ from .matrix import Scenario
 
 # The lanes of stage 3 that are merged.
 MERGED: frozenset[str] = frozenset({"decide-many", "describe-full", "engine-parts", "experiment-full", "generate",
-                                    "plugins", "prior", "score-tools", "self"})
+                                    "plugins", "prior", "score-tools", "self", "ui"})
 
 WAITS: dict[tuple[str, str], tuple[str, ...]] = {
     ("tasks", "held_back"): ("decide-many",),
@@ -46,6 +46,10 @@ COMMANDS: dict[str, str] = {
     "prior from-scores": "prior",
     "score study": "score-tools",
     "self import": "self",
+    "ui belief": "ui",
+    "ui report": "ui",
+    "ui experiment": "ui",
+    "ui runs": "ui",
 }
 
 

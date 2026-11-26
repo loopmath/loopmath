@@ -31,7 +31,7 @@ from loopmath.kit.thin.seam import build
 BUGS = ("text_verdict", "id_names_arm", "zero_cost", "clock", "forgetful", "second_line", "decision_edit",
         "wrong_count", "always_written", "writes_outside", "phones_home", "bad_exit", "one_member_more",
         "changed_after_it_was_made", "describe_one_member_less", "borrowed_sure", "never_against",
-        "describe_never_against", "good_retry_replaces")
+        "describe_never_against", "good_retry_replaces", "page_leaves_one_out", "page_prices_the_unknown")
 
 
 # A station with one thing wrong, given to `app.build` as a lane gives its own. The review of the kit planted
@@ -585,6 +585,11 @@ class Bugged:
             del said["tasks"]
         elif group == "describe" and self.bug == "describe_never_against":
             said["decisions"] = [{**line, "against": False} for line in said["decisions"]]
+        elif group == "ui" and argv[1] == "belief" and self.bug == "page_leaves_one_out":
+            said["data"]["candidates"] = said["data"]["candidates"][:1]
+        elif group == "ui" and argv[1] == "runs" and self.bug == "page_prices_the_unknown":
+            for run in said["data"]["runs"]:
+                run["usd"] = 0.0 if run["usd"] is None else run["usd"]
         elif group == "record add" and self.bug == "always_written":
             for line in said["lines"]:
                 line["status"] = "written"

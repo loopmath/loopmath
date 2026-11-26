@@ -280,6 +280,8 @@ def test_the_quick_tier_passes(tmp_path):
     ("one_member_more", Scenario(), "exit and schema"),
     ("changed_after_it_was_made", Scenario(), "exit and schema"),
     ("describe_one_member_less", Scenario(), "end of scenario"),
+    ("page_leaves_one_out", Scenario(), "end of scenario"),
+    ("page_prices_the_unknown", Scenario(dollars="missing_fifth"), "end of scenario"),
     ("borrowed_sure", Scenario(fault="acts_against"), "next act"),
     ("borrowed_sure", Scenario(fault="acts_against", truth="loss_0.10"), "next act"),
     ("never_against", Scenario(fault="acts_against"), "next act"),

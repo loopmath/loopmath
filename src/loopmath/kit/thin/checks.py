@@ -315,6 +315,7 @@ def at_end(c: Customer, final: Step) -> Named:
         design = c.seam.evidence(c.experiment).design
         out += announced(design, c.names, described.data, "describe") + parts_as_planted(c, design)
         out += held_back(c, final, described)
+        out += pages(c, described)
     for name in c.frame.truth.arms if described.code == 0 and not shape else ():
         shown = candidate(described.data, name)["cost"]
         if not rests_on(final.data, name).get("priced_runs") and shown is not None:
@@ -323,6 +324,46 @@ def at_end(c: Customer, final: Step) -> Named:
     if c.frame.scenario.fault in CLEAN and check.code != 0 and not check.unbuilt:
         out.append(f"`record check` exited {check.code} on a log with no bad line: {check.said}")
     return _named("end of scenario", out)
+
+
+def pages(c: Customer, described: Step) -> list[str]:
+    """Added at the merge of lane `ui`. A page shows and never decides. `ui belief`, `ui report` and `ui experiment`
+    hold the answer of `describe` itself. `ui runs` holds each run once, every run that the customer recorded and the
+    log shows, and no dollars for a run that stated none. A page command writes one file and nothing into the log."""
+    out, before = [], sum(1 for _ in c.seam.written())
+    for page in ("belief", "report", "experiment", "runs"):
+        file = c.seam.scratch / "pages" / f"{page}.html"
+        step = c.seam.cmd("ui", page, "--experiment", c.experiment, "--out", str(file), keep=False)
+        if step.unbuilt:
+            return out
+        held = step.data.get("data") if isinstance(step.data, dict) else None
+        if step.code != 0 or not isinstance(held, dict):
+            out.append(f"`ui {page}` exited {step.code}: {step.said}")
+        elif not file.is_file():
+            out.append(f"`ui {page} --out` wrote no file")
+        elif page == "runs":
+            out += _runs_page(c, held)
+        elif (held.get("describe") if page == "experiment" else held) != described.data:
+            out.append(f"`ui {page}` holds another answer than `describe` gives on the same log")
+    if sum(1 for _ in c.seam.written()) != before:
+        out.append("a page command wrote into the log")
+    return out
+
+
+def _runs_page(c: Customer, held: dict[str, Any]) -> list[str]:
+    shown = {json.loads(line).get("id") for line in c.seam.lines("run")}
+    there = Counter(run.get("id") for run in held.get("runs") or [])
+    out = [f"`ui runs` shows run {i} {n} times" for i, n in there.items() if n > 1]
+    usd = {run.get("id"): run.get("usd") for run in held.get("runs") or []}
+    for entry in c.entries():
+        row = entry["row"]
+        if not entry["recorded"] or row["id"] not in shown:
+            continue
+        if row["id"] not in there:
+            out.append(f"`ui runs` does not show run {row['id']}, which the log shows")
+        elif "cost" not in row and usd[row["id"]] is not None:
+            out.append(f"run {row['id']} stated no cost and `ui runs` shows {usd[row['id']]} dollars for it")
+    return out[:6]
 
 
 def parts_as_planted(c: Customer, design: Any) -> list[str]:
