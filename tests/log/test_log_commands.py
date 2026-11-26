@@ -330,6 +330,19 @@ def test_two_machines_that_took_the_same_key_and_ran_it_are_no_problem(shell):
     assert len(texts) == 1 and "harness 'v2' (row third) and none on rows" in texts[0]
 
 
+def test_the_pair_of_an_extra_run_is_still_held_to_one_task(shell):
+    """From the review: run a names no block, so its block is `t1@a`, and run b, which names that block, is an extra run
+    of a's key. Run c names that block on another task: a pair is one task."""
+    shell.define()
+    alone = {k: v for k, v in a_run("a").items() if k != "pair"}
+    shell("record", "add", shell.file(alone, a_run("b", pair="t1@a"), a_run("c", arm="old", task="t2", pair="t1@a")))
+    found = shell.json("record", "check", code=1)
+    assert {p["code"] for p in found["problems"]} == {"rows_disagree"}
+    texts = [p["text"] for p in found["problems"]]
+    assert len(texts) == 1 and "pair 't1@a'" in texts[0] and "on 2 tasks" in texts[0]
+    assert "'t1' (row b)" in texts[0] and "'t2' (row c)" in texts[0]
+
+
 def test_a_failed_run_and_the_run_that_replaces_it_are_no_problem(shell):
     shell.define()
     shell("record", "add", shell.file(a_run("one", status="failed"), a_run("two", replaces="one", status="failed"),
