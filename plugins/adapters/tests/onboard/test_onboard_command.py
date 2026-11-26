@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-import shlex
 import subprocess
 import sys
 
@@ -337,10 +336,12 @@ def test_a_failed_fit_keeps_the_runs_and_says_how_to_retry(env, capsys):
     assert obj["fit"] == {"id": None, "error": f"the fit lock is held; to retry, run `{refit_command(e.home)}`"}
 
 
-def test_the_printed_retry_fits_the_saved_runs(env, capsys):
-    """With the real store and fit, and the fit lock held while onboarding, the retry it prints, run once the lock is
-    free, fits the runs it saved: `fits/latest` resolves."""
+@pytest.mark.parametrize("name", ["home", "runs-\U0001f9ea", "it's a \"home\""])
+def test_the_printed_retry_fits_the_saved_runs(env, capsys, tmp_path, name):
+    """With the real store and fit, and the fit lock held while onboarding, the retry it prints, run in the shell once
+    the lock is free, fits the runs it saved: `fits/latest` resolves, whatever characters the home's name has."""
     e = env(store=C._store, fit=C._fit)
+    e.home = tmp_path / name
     with fit_lock(e.home):
         code, out, _ = e.run("--labeler", "claude:claude-haiku-4-5", "--yes", "--json", capsys=capsys)
     obj = json.loads(out)
@@ -348,9 +349,10 @@ def test_the_printed_retry_fits_the_saved_runs(env, capsys):
     assert not (e.home / "fits" / "latest").exists()
     retry = re.fullmatch(r"another fit is running; to retry, run `(.+)`", obj["fit"]["error"])
     assert retry, obj["fit"]["error"]
-    done = subprocess.run(shlex.split(retry.group(1)), capture_output=True, text=True, timeout=600)
+    done = subprocess.run(retry.group(1), shell=True, capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr
-    assert (e.home / "fits" / "latest" / "meta.json").is_file()
+    meta = json.loads((e.home / "fits" / "latest" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["n_runs"]["user"] == 2  # the two runs onboarding saved
 
 
 def test_store_rejection_is_reported_per_group(env, capsys):
