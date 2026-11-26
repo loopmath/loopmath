@@ -17,6 +17,9 @@ import pefixture as F  # noqa: E402
 
 from loopmath import harness_runs as HR  # noqa: E402
 from adapters_cli import main  # noqa: E402
+from loopmath.app import build  # noqa: E402
+from loopmath.belief.fit import collect_rows  # noqa: E402
+from loopmath.contracts import pipeline  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +152,36 @@ def test_the_next_commands_define_the_experiment_and_record_its_runs_on_one_home
                                                                                     ("with", False, 3)]
     scored = _pe(capsys, tmp_path, twin, "--outcome", "score")
     assert scored["cap"]["max_pairs"] == 6 and not any("gate" in line for line in scored["next"])
+
+
+def _follow(capsys, nxt: list[str], root) -> list[dict]:
+    """Run every printed command, as printed, on one home; the store's runs after them."""
+    for line in nxt:
+        if not line.startswith("#"):
+            code, stdout, err = _run(capsys, *shlex.split(line)[1:], "--home", str(root))
+            assert code == 0, (line, stdout, err)
+    app = build(home=root)
+    pipeline.refresh(app)
+    return app.store.runs(None)
+
+
+def _rule_and_success(docs: list[dict]) -> tuple:
+    """The acceptance rules of some runs, and the success observations the carried fit reads from them."""
+    success = collect_rows([("user", d) for d in docs])[0]["success"]
+    return sorted({d["run"]["acceptance_rule"]["name"] for d in docs}), sorted(zip(success.runs, success.y))
+
+
+@pytest.mark.parametrize("flags", [(), ("--accept-at", "0.7", "--type", "feature", "--repo", "fixture/review")])
+def test_the_printed_commands_keep_the_rule_and_the_success_of_the_ocp_runs(tmp_path, capsys, flags):
+    twin = F.write(tmp_path / "twin", F.twin_suite())
+    out, rows = tmp_path / "ocp", tmp_path / "rows.jsonl"
+    code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(twin.path), *flags, "--out", str(out),
+                             "--rows", str(rows), "--json")
+    assert code == 0, err
+    stored = _follow(capsys, json.loads(stdout)["plugin_eval"]["next"], tmp_path / "root")
+    given = _rule_and_success([json.loads(p.read_text(encoding="utf-8")) for p in out.glob("*.ocp.json")])
+    assert given[0] == ["accepted"] and len(given[1]) == 6 and {y for _, y in given[1]} == {0.0, 1.0}, given
+    assert len(stored) == 6 and _rule_and_success(stored) == given
 
 
 def test_the_definition_takes_no_other_file_s_name(tmp_path, capsys):

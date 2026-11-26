@@ -216,16 +216,19 @@ def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None,
     return lines, cap
 
 
-def _plugin_experiment(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _plugin_experiment(rows: list[dict[str, Any]], outcome: str) -> dict[str, Any]:
     """The experiment a plugin eval's rows name, as `loopmath experiment define --file` takes it: its cases are the
-    tasks, without (the base) and with the candidates, and the grade the score plugin eval gives."""
+    tasks, without (the base) and with the candidates, and the grade the score plugin eval gives. Under
+    `--outcome accept` each run's verdict is read as 1 or 0, so a goal of 0.5 accepts the runs the OCP output's rule
+    `accepted` accepts, and the store has the same success observations."""
     from .adapters.plugin_eval import SCORE_NAME, TOOL
 
     [ident] = {r["experiment"] for r in rows}
+    goal = {"kind": "best_under_cost", "score": SCORE_NAME, **({"accept_at": 0.5} if outcome == "accept" else {})}
     return {"id": ident, "tasks": {"ids": sorted({r["task_id"] for r in rows})},
             "candidates": [{"name": "without", "base": True}, {"name": "with"}],
-            "goal": {"kind": "best_under_cost", "score": SCORE_NAME},
-            "scoring": [{"name": SCORE_NAME, "scale": "fraction"}], "judges": [{"id": TOOL, "score": SCORE_NAME}]}
+            "goal": goal, "scoring": [{"name": SCORE_NAME, "scale": "fraction"}],
+            "judges": [{"id": TOOL, "score": SCORE_NAME}]}
 
 
 def _definition_path(rows_path: Path, text: str, out: Path | None) -> Path:
@@ -406,7 +409,7 @@ def adapt_runs(args: argparse.Namespace) -> int:
     written = 0
     defined = definition = None   # with the rows of both arms of a plugin eval, the file that defines their experiment
     if args.rows and "plugin_eval" in extra and extra["plugin_eval"]["compared"]:
-        definition = json.dumps(_plugin_experiment(rows), indent=1, ensure_ascii=False) + "\n"
+        definition = json.dumps(_plugin_experiment(rows, args.outcome or "accept"), indent=1, ensure_ascii=False) + "\n"
         defined = _definition_path(Path(args.rows).expanduser(), definition, out)
     try:
         if out is not None:
