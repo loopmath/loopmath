@@ -477,6 +477,35 @@ def test_exit_2_is_also_a_command_line_that_does_not_parse(tmp_path):
     assert code == 1 and "budgett" in err
 
 
+def test_the_size_of_an_experiment_as_the_check_guide_shows_it(tmp_path):
+    """What the check topic says of `experiment size`, held to each size command it shows, run on the topic's own
+    input file: what it answers, where its numbers were measured, that 5% is a target, and that a stated `sure` gets
+    no measured promise."""
+    text = guide.guide_text("check")
+    words = flat(text)
+    for said in ("the fewest blocks, one run of each candidate on one task, that found the gain in at least 80% of "
+                 "simulated experiments", "For the file above that is 30 blocks, 60 runs, and `budget_runs` is 24",
+                 "measured on simulated experiments, for the settings in `docs/error-rates.md`",
+                 "5% is a target, not a bound", "gets that line for its verdicts and no measured promise: "
+                 "`error_rate`, `blocks` and `runs` are null, and `why` says its error rate and the runs it needs "
+                 "are not measured"):
+        assert said in words, said
+    sized = [shlex.split(command)[1:] for kind, command in commands(text)
+             if kind == "sh" and command.startswith("loopmath experiment size")]
+    assert len(sized) == 2 and all(argv[-1] == "--json" for argv in sized)
+    given = json.loads(re.search(r"```json\n(\{\"id\": \"prompt-v2\".*?)```", text, re.S).group(1))
+    home = tmp_path / "home"
+    define(home, given)
+    for argv in sized:
+        said = js(home, *argv[:-1])
+        assert (said["blocks"], said["runs"], said["error_rate"], said["sure_stated"]) == (30, 60, 0.05, False), argv
+    assert said["budget_runs"] == given["budget"]["runs"] == 24 and said["runs"] > 24
+    define(home, {**given, "id": "own-line", "sure": 0.9})
+    own = js(home, "experiment", "size", "--experiment", "own-line")
+    assert (own["blocks"], own["runs"], own["error_rate"], own["line"]) == (None, None, None, 0.9)
+    assert "its error rate and the runs it needs are not measured" in own["why"]
+
+
 def test_a_finish_the_live_guide_shows_carries_dollars_and_an_outcome(tmp_path):
     shown = [shlex.split(command) for kind, command in commands(guide.guide_text("live")) if kind == "sh"]
     finishes = [words for words in shown if words[1:3] == ["route", "finish"]]

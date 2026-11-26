@@ -41,6 +41,23 @@ The goal says what better means. There are three:
 
 Defining the same file again changes nothing. Another file under the same id is refused: give it an id of its own.
 
+### How many runs it needs
+
+Before the user picks a budget, or to check the one a defined experiment states, ask how many runs find a gain:
+
+```sh
+loopmath experiment size --goal best_under_cost --candidates 2 --gain 0.1 --json
+loopmath experiment size --experiment prompt-v2 --json
+```
+
+It answers with the fewest blocks, one run of each candidate on one task, that found the gain in at least 80% of simulated experiments (`--power` sets that share), the runs they make (`runs`), and the measured rows it read (`rows`). `--candidates` counts the base, and `--gain` is the gain in quality to find, on 0 to 1 (0.1 when not given). With `--experiment` it reads the goal, the candidates and the budget from the log: `budget_runs` is the budget the experiment states. For the file above that is 30 blocks, 60 runs, and `budget_runs` is 24, so 24 runs are too few to find a gain of 0.1 that often. The budget is set when the experiment is defined: for more runs, define a file with a larger budget under an id of its own. Where nothing measured found the gain that often, `blocks` and `runs` are null and `why` says what was found. The command writes nothing to the log.
+
+What the numbers rest on:
+
+- They are measured on simulated experiments, for the settings in `docs/error-rates.md`: the goals, the numbers of candidates, the gains and the budgets measured there. Between them it reads the row of the fewest candidates at or above the experiment's and of the largest gain at or below the one asked, so it errs toward more runs.
+- `error_rate` (0.05) is the share of experiments in which the line aims to adopt a candidate when none is truly better. 5% is a target, not a bound: `docs/error-rates.md` gives the rates measured setting by setting, and some were above it.
+- An experiment that states its own `sure` gets that line for its verdicts and no measured promise: `error_rate`, `blocks` and `runs` are null, and `why` says its error rate and the runs it needs are not measured. Leave `sure` out unless the user asks for a line of their own.
+
 ## 2. Ask what to run, make the runs, record them
 
 ```sh
