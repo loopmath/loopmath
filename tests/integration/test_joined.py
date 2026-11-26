@@ -819,9 +819,8 @@ def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(
 
 REPO = Path(__file__).resolve().parents[2]
 OWN = ("adapters", "harness", "ocp-old", "research")  # loopmath's own plugins (`plugins/README.md`)
-# Core readers still use parts of harness, graph, onboard and e0. These old plugin imports must be gone.
-LEAVES = ("loopmath.harness.tune", "loopmath.adapters", "loopmath.graph.labeler",
-          "loopmath.onboard.commands", "loopmath.e0.estimate")
+# The core still reads the graph, while its labeler belongs to the adapters plugin.
+LEAVES = ("loopmath.harness", "loopmath.adapters", "loopmath.graph.labeler", "loopmath.onboard", "loopmath.e0")
 CUT = pytest.mark.capability(stage=3, station="cut-plugins")
 
 # One loop in a process of its own, which then says what it loaded and what it could still import.

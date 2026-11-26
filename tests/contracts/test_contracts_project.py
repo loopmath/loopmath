@@ -103,8 +103,8 @@ def test_a_harness_given_as_text():
 
 @pytest.mark.parametrize("more", [{}, {"harness": "/no/such/folder"}, {"outcome": {"score": 0.4}},
                                   {"experiment": None, "arm": None, "pair": None, "outcome": {"accepted": True}}])
-def test_a_row_projects_with_the_harness_package_blocked(more, monkeypatch):
-    for name in [n for n in sys.modules if n == "loopmath.harness" or n.startswith("loopmath.harness.")]:
+def test_a_row_projects_with_the_harness_record_package_blocked(more, monkeypatch):
+    for name in [n for n in sys.modules if n == "loopmath.harness_record" or n.startswith("loopmath.harness_record.")]:
         monkeypatch.delitem(sys.modules, name)
     real = builtins.__import__
 
@@ -113,13 +113,13 @@ def test_a_row_projects_with_the_harness_package_blocked(more, monkeypatch):
         whole = ".".join([*package.split(".")[:len(package.split(".")) - level + 1], *([name] if name else [])]) \
             if level else name
         parts = [whole, *(f"{whole}.{f}" for f in fromlist or ())]
-        if any(p == "loopmath.harness" or p.startswith("loopmath.harness.") for p in parts):
+        if any(p == "loopmath.harness_record" or p.startswith("loopmath.harness_record.") for p in parts):
             raise ImportError(f"blocked: {whole}")
         return real(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", blocked)
-    with pytest.raises(ImportError):
-        import loopmath.harness  # noqa: F401
+    with pytest.raises(ImportError, match="blocked"):
+        import loopmath.harness_record  # noqa: F401
     made({k: v for k, v in ours(**more).items() if v is not None})
 
 

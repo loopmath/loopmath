@@ -353,10 +353,13 @@ def test_20_two_experiments_in_one_log_never_get_each_others_answer(shop):
     assert sum(rests_on(a.ask().data, name)["own_runs"] for name in ("old", "new")) == len(a.entries())
 
 
-def test_21_with_the_harness_package_blocked_a_plain_row_is_recorded_folded_and_used(shop, monkeypatch):
-    for name in [m for m in sys.modules if m == "loopmath.harness" or m.startswith("loopmath.harness.")]:
+def test_21_with_the_harness_record_package_blocked_a_plain_row_is_recorded_folded_and_used(shop, monkeypatch):
+    for name in [m for m in sys.modules if m == "loopmath.harness_record" or m.startswith("loopmath.harness_record.")]:
         monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setitem(sys.modules, "loopmath.harness", None)  # any import of it now fails
+    monkeypatch.delattr(sys.modules["loopmath"], "harness_record", raising=False)
+    monkeypatch.setitem(sys.modules, "loopmath.harness_record", None)  # any import of it now fails
+    with pytest.raises(ImportError):
+        from loopmath import harness_record  # noqa: F401
     c = shop.customer()
     c.lap()
     answer = c.ask()
