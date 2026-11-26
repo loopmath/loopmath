@@ -189,12 +189,12 @@ def test_one_uncertain_score_among_passes_and_fails_changes_next_to_nothing(sd, 
 
 def test_a_score_one_float_step_off_an_end_counts_as_on_it():
     """Found by the kit: the scorer gave the engine 1.0 in one play and a float step less in the other, from the same
-    readings, and the share of a candidate's runs that is pass or fail moved, and with it the belief and `sure`. Scores
-    a float step apart may move the fit in its last digits (it moved by 0.07); the scorer puts them on the end."""
+    readings, and the share of a candidate's runs that is pass or fail moved, and with it the belief and `sure`. Now
+    the engine reads both as 1.0, to the last digit."""
     experiment, design, rows, keys, _, _ = equal(2, 8, 1, [0.1] * 2, 0)
     tops, seen = sorted(r.run for r in rows if r.key == keys[1])[:2], []
     for top in (1.0, float(np.nextafter(1.0, 0.0)), 1.0 - 2 ** -52):
         engine = learned(experiment, design, [replace(r, quality=top) if r.run in tops else r for r in rows], None)
         seen.append((goals.sure(engine, experiment, keys[1]), engine._belief().post.z.copy()))
     for sure, z in seen[1:]:
-        assert sure == seen[0][0] and np.allclose(z, seen[0][1], rtol=0, atol=1e-12), (sure, seen[0][0], z - seen[0][1])
+        assert sure == seen[0][0] and np.array_equal(z, seen[0][1]), (sure, seen[0][0], z - seen[0][1])

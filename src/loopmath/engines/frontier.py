@@ -131,9 +131,11 @@ class FrontierEngine:
 
     def _fit(self, rows: list[RunRow]) -> AdaptiveBelief:
         """The belief of some runs. Scores are read with the spreads of a run that their own fit shows."""
+        rows = [replace(r, quality=float(r.quality > 0.5)) if min(r.quality, 1 - r.quality) <= ROUNDING else r
+                for r in rows]  # on the end, once: the share of pass or fail, the spread and the fit read one value
         s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows], int).reshape(-1, 2).T
         y, sd = np.array([(r.quality, min(r.quality_sd, SD_SQUARED)) for r in rows]).reshape(-1, 2).T
-        says, ends = run_weight(sd), np.minimum(y, 1 - y) <= ROUNDING
+        says, ends = run_weight(sd), (y == 0) | (y == 1)
         of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
