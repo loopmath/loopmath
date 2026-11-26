@@ -32,16 +32,27 @@ def run(args: Any, app: Any) -> int:
     if args.gain <= 0:
         raise Stop("--gain must be above 0")
     goal, candidates, budget, ident = args.goal or "best_under_cost", args.candidates or 2, None, None
+    sure = None
     if args.experiment is not None:
         found = app.store.experiment(experiment_of(args, app))
         ident, goal, candidates = found.id, args.goal or found.goal.kind, args.candidates or len(found.names)
         budget = (found.budget or {}).get("runs") if isinstance(found.budget, dict) else None
+        sure = found.sure
     if candidates < 2:
         raise Stop("--candidates counts the base, so it is at least 2")
-    said = size.advice(goal, candidates, None if goal == "cheapest_within_margin" else args.gain, args.power)
-    looks = None if said["blocks"] is None else -(-said["blocks"] // 4)
+    gain = None if goal == "cheapest_within_margin" else args.gain
+    if sure is not None:  # the contract honours it; the size table was measured with the table's line
+        said = {"goal": goal, "candidates": candidates, "gain": gain, "power": args.power, "rows": [],
+                "blocks": None, "runs": None,
+                "why": f"the experiment states its own sure, {sure:g}: its error rate and the runs it needs are not "
+                       f"measured (the size table and the error rates were measured with the table's line)"}
+        line, rate = sure, None
+    else:
+        said = size.advice(goal, candidates, gain, args.power)
+        looks = None if said["blocks"] is None else -(-said["blocks"] // 4)
+        line, rate = None if looks is None else table.line(goal, candidates, looks), table.ALPHA
     held = {"schema": "loopmath.experiment_size/1", "experiment": ident, **said, "budget_runs": budget,
-            "error_rate": table.ALPHA, "line": None if looks is None else table.line(goal, candidates, looks),
+            "error_rate": rate, "line": line, "sure_stated": sure is not None,
             "measured": "simulated experiments with the real policy and engine; see docs/error-rates.md"}
     return emit(args, held, text(held))
 
@@ -59,6 +70,8 @@ def text(held: dict[str, Any]) -> str:
                    f"experiments, with a wrong adoption in at most {held['error_rate']:.0%} when nothing is better")
     else:
         out.append(f"  {held['why']}")
+    if held["sure_stated"]:
+        out.append(f"  the line of its verdicts is its own: {held['line']:g}")
     if held["rows"]:
         out.append("  blocks  runs  found  runs used  dollars")
         for row in held["rows"]:

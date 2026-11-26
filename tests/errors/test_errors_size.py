@@ -58,6 +58,23 @@ def test_the_command_reads_an_experiment(capsys, monkeypatch, tmp_path):
     assert (out["experiment"], out["candidates"], out["budget_runs"], out["blocks"]) == ("tone", 2, 40, 30)
 
 
+def test_an_experiment_with_its_own_sure_gets_no_measured_promise(capsys, monkeypatch, tmp_path):
+    """The contract honours a stated `sure`; the size table and the error rate were measured with the table's line."""
+    monkeypatch.setattr(size, "SIZE", ROWS)
+    truth = builders.Truth({"old": builders.Arm(0.5, base=True), "new": builders.Arm(0.5)},
+                           builders.task_shifts(["t1", "t2"], 0.1, 0))
+    app = build({"log": "fake", "store": "fake"}, home=tmp_path)
+    given = tmp_path / "input.json"
+    plan = builders.Plan(id="configured", budget={"runs": 60}, more={"sure": 0.6})
+    given.write_text(json.dumps(builders.experiment_input(truth, plan)))
+    shell(capsys, "experiment", "define", "--file", given, app=app)
+    out = json.loads(shell(capsys, "experiment", "size", "--experiment", "configured", "--json", app=app).out)
+    assert (out["line"], out["error_rate"], out["blocks"], out["runs"], out["rows"]) == (0.6, None, None, None, [])
+    assert out["sure_stated"] is True and "0.6" in out["why"]
+    text = shell(capsys, "experiment", "size", "--experiment", "configured", app=app).out
+    assert "0.6" in text and "not measured" in text and "at most 5%" not in text
+
+
 @pytest.mark.skipif(not size.SIZE, reason="the size table is not filled yet")
 def test_the_measured_table_has_every_goal():
     assert {r["goal"] for r in size.SIZE} == {"best_under_cost", "cheapest_within_margin", "cost_per_accepted"}
