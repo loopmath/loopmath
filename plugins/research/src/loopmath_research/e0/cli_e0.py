@@ -14,7 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
-from loopmath.e0.estimate import (
+from .arms import attach_run_topology, build_attempt_table, build_session_table
+from .estimate import (
     arm_overlap_pairs,
     attempts_per_done_task,
     bootstrap_S,
@@ -24,8 +25,6 @@ from loopmath.e0.estimate import (
     unknown_brackets,
     within_cell_anchor,
 )
-
-from .arms import attach_run_topology, build_attempt_table, build_session_table
 from .io import (
     fleet_ledger,
     load_corpus,

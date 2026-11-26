@@ -4,8 +4,8 @@ from types import CodeType
 
 import numpy as np
 
-from loopmath.e0 import estimate, estimate_rework
-from loopmath.e0.estimate import (
+from loopmath_research.e0 import estimate, estimate_rework
+from loopmath_research.e0.estimate import (
     attempts_per_done_task,
     bootstrap_S,
     naive_arm_estimates,
@@ -35,7 +35,7 @@ def test_attempts_per_done_task_facade_has_moved_function_globals():
     dependencies = loaded_globals(attempts_per_done_task.__code__) - set(dir(builtins))
     missing = dependencies - vars(estimate).keys()
     assert not missing, (
-        "attempts_per_done_task is bound to loopmath.e0.estimate globals, but these "
+        "attempts_per_done_task is bound to loopmath_research.e0.estimate globals, but these "
         f"non-builtin LOAD_GLOBAL dependencies exist only in estimate_rework: {sorted(missing)}"
     )
 
