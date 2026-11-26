@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path as FilePath
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
@@ -106,17 +106,50 @@ def measure(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) -> li
     return out
 
 
+def engine_factors(measured: Sequence[Mapping[str, Any]], compared: Sequence[Mapping[str, Any]]
+                   ) -> dict[str, dict[str, float]]:
+    """How much less the real engine may miss than the exact one, by goal and wanted rate: of the cells measured on
+    both engines, the smallest ratio of one less the line, real over exact, and never above 1. A cell tuned on the
+    exact engine has its miss scaled by it (`on_the_real_engine`), which can only raise its line."""
+    real = {(m["cell"]["goal"], m["cell"]["n"], m["cell"]["blocks"]): m["lines"] for m in measured
+            if m["cell"]["engine"] == "real" and m["lines"]}
+    out: dict[str, dict[str, float]] = {}
+    for m in compared:
+        twin = real.get((m["cell"]["goal"], m["cell"]["n"], m["cell"]["blocks"]))
+        if not twin or not m["lines"]:
+            continue
+        held = out.setdefault(m["cell"]["goal"], {})
+        for alpha, line in m["lines"].items():
+            ratio = (1 - twin[alpha]) / max(1 - line, 1e-9)
+            held[alpha] = round(min(held.get(alpha, 1.0), ratio, 1.0), 4)
+    return out
+
+
+def on_the_real_engine(measured: Sequence[Mapping[str, Any]], factors: Mapping[str, Mapping[str, float]]
+                       ) -> list[dict[str, Any]]:
+    """The measured cells, with the lines of those tuned on the exact engine moved to what the real engine needs."""
+    out = []
+    for m in measured:
+        held = dict(m)
+        if m["cell"]["engine"] != "real" and m["lines"]:
+            scale = factors.get(m["cell"]["goal"], {})
+            held["lines"] = {a: round(1 - (1 - v) * scale.get(a, 1.0), 5) for a, v in m["lines"].items()}
+        out.append(held)
+    return out
+
+
 def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int]]],
                 checks: Iterable[tuple[Cell, Sequence[int]]], power: Iterable[tuple[Cell, Sequence[int]]],
                 compare: Iterable[tuple[Cell, Sequence[int]]] = ()) -> dict[str, Any]:
     """The table of lines from the calibration cells written in `folder`, and what it gives on the checks. The
     `compare` cells are measured beside it and left out of the table."""
-    measured = measure(folder, calibration)
-    lines = table.from_measured(measured)
+    measured, compared = measure(folder, calibration), measure(folder, compare)
+    factors = engine_factors(measured, compared)
+    lines = table.from_measured(on_the_real_engine(measured, factors))
     rule = table.rule(lines, alpha=table.ALPHA)
     flat = replay.flat(0.95)
-    out: dict[str, Any] = {"lines": lines, "measured": measured, "compared": measure(folder, compare), "check": [],
-                           "power": [], "yardstick": []}
+    out: dict[str, Any] = {"lines": lines, "measured": measured, "compared": compared, "engine_factors": factors,
+                           "check": [], "power": [], "yardstick": []}
     for name, cells in (("check", checks), ("power", power)):
         for cell, seeds in cells:
             paths = study.read(folder, cell, seeds)

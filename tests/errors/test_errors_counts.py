@@ -135,3 +135,29 @@ def test_the_table_from_measured_cells_takes_the_larger_line():
     low = [{"cell": {"goal": "best_under_cost", "n": 2}, "looks": 2, "lines": {"0.01": 0.9, "0.05": 0.8, "0.1": 0.7}}]
     made = table.from_measured(low)["best_under_cost"]
     assert (made["0.01"][0][1], made["0.05"][0][1], made["0.1"][0][1]) == (0.99, 0.95, 0.9)  # never below 1 - rate
+
+
+def test_the_measured_table_grows_and_holds_its_floor():
+    assert set(table.LINES) == {"best_under_cost", "cheapest_within_margin", "cost_per_accepted"}
+    for goal, by_alpha in table.LINES.items():
+        assert set(by_alpha) == {str(a) for a in table.ALPHAS}
+        for alpha, grid in by_alpha.items():
+            assert len(grid) == len(table.CANDIDATES) and all(len(row) == len(table.LOOKS) for row in grid)
+            for i, row in enumerate(grid):
+                assert all(1 - float(alpha) - 1e-9 <= v <= table.TOP for v in row), (goal, alpha, row)
+                assert row == sorted(row), (goal, alpha, row)  # more looks, a higher line
+                if i:
+                    assert all(a <= b for a, b in zip(grid[i - 1], row)), (goal, alpha, i)  # more candidates too
+        assert by_alpha["0.01"][0][0] >= by_alpha["0.05"][0][0] >= by_alpha["0.1"][0][0]
+
+
+def test_cells_of_the_exact_engine_take_the_real_engine_s_miss():
+    def cell(engine, n, lines):
+        return {"cell": {"goal": "cost_per_accepted", "n": n, "blocks": None, "engine": engine}, "lines": lines}
+
+    measured = [cell("real", 2, {"0.05": 0.97}), cell("real", 4, {"0.05": 0.98}), cell("exact", 8, {"0.05": 0.96})]
+    compared = [cell("exact", 2, {"0.05": 0.94}), cell("exact", 4, {"0.05": 0.99})]
+    factors = calibrate.engine_factors(measured, compared)
+    assert factors == {"cost_per_accepted": {"0.05": 0.5}}  # 0.03 / 0.06; at 4 the exact engine is the surer, 1
+    moved = calibrate.on_the_real_engine(measured, factors)
+    assert moved[2]["lines"] == {"0.05": 0.98} and moved[0]["lines"] == {"0.05": 0.97}  # real cells stay
