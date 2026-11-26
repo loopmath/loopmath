@@ -59,22 +59,21 @@ def test_statically_imported_third_party_modules_are_declared() -> None:
         if root != "loopmath" and root not in sys.stdlib_module_names
     }
     assert third_party, "expected the shipped package to have third-party imports"
-    assert len(third_party) == 8, sorted(third_party)
+    assert len(third_party) == 6, sorted(third_party)
     assert "jsonschema" in third_party
     missing = third_party - _declared_dependency_roots()
 
     assert not missing, f"third-party imports missing from pyproject.toml: {sorted(missing)}"
 
 
-# Third-party packages that only an optional verb needs, and the extra that
-# declares each. Every other third-party import is on the default path (fit,
-# recommend, receipts, analyze, the views) and must be a core dependency, so a
-# plain `pip install loopmath` runs the loop.
+# Third-party packages that only an optional engine needs, and the extra that
+# declares each (`score fit --engine pymc` and the belief's PyMC check). Every
+# other third-party import is on the default path and must be a core
+# dependency, so a plain `pip install loopmath` runs the loop. The E0 figures
+# (matplotlib) and arviz left with the old command line and the research plugin.
 EXTRA_ONLY = {
-    "arviz": "bayes",
     "pymc": "bayes",
     "pytensor": "bayes",
-    "matplotlib": "e0",
 }
 
 

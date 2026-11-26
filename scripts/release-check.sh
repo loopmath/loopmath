@@ -23,7 +23,6 @@
 #        scripts/release-check.sh [--python PY] --prior-only DIR
 #   PY builds and supplies the dependencies: $LOOPMATH_PY, then python3. It needs `build`,
 #   `twine` and the core dependencies installed (online: only a Python with venv and pip).
-#   `claude` must be on PATH: the installed `loopmath harness mod validate --test` runs it.
 #   --online pypi or testpypi (dependencies from PyPI), or a simple index URL.
 #   --version defaults to the version in this tree's pyproject.toml.
 #   --keep leaves the temp folder in place. Exit 0 only when every check passes.
@@ -42,7 +41,7 @@ while [ $# -gt 0 ]; do
     --online) online="$2"; shift 2 ;;
     --version) version="$2"; shift 2 ;;
     --prior-only) prior_only="$2"; shift 2 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "release-check.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -68,7 +67,6 @@ dist="$work/dist"
 venv="$work/venv"
 home="$work/home"
 mkdir -p "$home"
-fixture="$root/tests/fixtures/graph/packaging_smoke/packaging-smoke.jsonl"
 failed=0
 deps="not verified"
 house="$work/wheelhouse"
@@ -439,42 +437,35 @@ prior_parity "$(dirname "$where")"
 check "loopmath --version" loopmath --version
 check "loop --version (the alias)" loop --version
 check "loopmath --help" loopmath --help
-check "loopmath task-types --json" loopmath task-types --json
-check "loopmath skill install --target both (temp HOME)" loopmath skill install --target both --json
-check "loopmath skill show" loopmath skill show
+check "loopmath route task-types --json" loopmath route task-types --json
+check "loopmath self skill install --target both (temp HOME)" loopmath self skill install --target both --json
+check "loopmath self skill show" loopmath self skill show
 check "loopmath guide" loopmath guide
-check "loopmath guide plan" loopmath guide plan
-check "loopmath doctor --json" loopmath doctor --json
-check "loopmath analyze on the committed fixture" loopmath analyze --logs "$fixture" --all --no-cache
+check "loopmath guide check" loopmath guide check
+check "loopmath self doctor --json" loopmath self doctor --json
 
 # The loop, from the installed wheel: its packaged data (OCP schemas, the workflow catalog,
-# the prior bundle, the view pages) must ship. The store is a temp folder.
-check "loopmath workflows list --json" loopmath workflows list --json
+# the prior bundle, the price table, the view pages) must ship. The store is a temp folder.
+check "loopmath route workflows --json" loopmath route workflows --json
 check "loopmath prior show --json" loopmath prior show --json
-check "loopmath ocp validate the spec examples" loopmath ocp validate --json "$root"/spec/examples/v0.3/*.ocp.json
-check "loopmath fit --json (the prior, an empty store)" loopmath fit --json
-check "loopmath recommend --json" loopmath recommend --type feature --repo acme/web --feature size=m --json
-check "loopmath recommend --html" loopmath recommend --type feature --repo acme/web --feature size=m --html
-check "loopmath runs --html" loopmath runs --html
-check "loopmath posterior --html" loopmath posterior --html
-check "loopmath status --json" loopmath status --json
+check "loopmath self prices --json" loopmath self prices --json
+check "the OCP checker on the spec examples" "$venv/bin/python" -m loopmath.ocp.conformance "$root"/spec/examples/v0.3/*.ocp.json
+check "loopmath self refit --json (an empty store)" loopmath self refit --json
+check "loopmath experiment list --json" loopmath experiment list --json
+check "loopmath record check --json" loopmath record check --json
+check "loopmath describe --json" loopmath describe --json
+check "loopmath ui report (a page)" loopmath ui report --out "$work/report.html"
+check "loopmath ui runs (a page)" loopmath ui runs --out "$work/runs.html"
+check "loopmath self status --json" loopmath self status --json
 
-# The Claude Code mod in the wheel: `claude plugin validate --strict` and the mod's own tests
-# (`claude plugin test`), run by the installed command under a throwaway CLAUDE_CONFIG_DIR, so the
-# user's own Claude Code config is not touched. Neither calls a model or the network. Without
-# claude on PATH the check fails.
-claude_bin="$(command -v claude 2>/dev/null || true)"
-if [ -n "$claude_bin" ]; then
-  check "loopmath harness mod validate --test (temp Claude config)" \
-    env PATH="$venv/bin:${claude_bin%/*}:/usr/bin:/bin" loopmath harness mod validate --test
-else
-  step "loopmath harness mod validate --test (temp Claude config)"; fail "claude is not on PATH"
-fi
-
-# The research verbs need the [bayes] extra, which this venv lacks: they must say so.
-step "loopmath research fit names the missing [bayes] extra"
+# The PyMC engine needs the [bayes] extra, which this venv lacks: it must say so. The study is the
+# eval tutorial's example (simulated runs).
+check "loopmath score study import the example study" loopmath score study import \
+  "$root/docs/examples/eval-recording/study" --study example --allow-simulated --json
+step "loopmath score fit --engine pymc names the missing [bayes] extra"
 out="$(cd "$work" && env -i PATH="$venv/bin:/usr/bin:/bin" HOME="$home" LOOPMATH_HOME="$work/store" \
-       LOOPMATH_CACHE_DIR="$work/cache" LOOPMATH_NO_UPDATE_CHECK=1 NO_COLOR=1 loopmath research fit 2>&1)"
+       LOOPMATH_CACHE_DIR="$work/cache" LOOPMATH_NO_UPDATE_CHECK=1 NO_COLOR=1 \
+       loopmath score fit example --engine pymc --allow-simulated 2>&1)"
 code=$?
 case "$code:$out" in 0:*) fail "exit 0" ;; *"loopmath[bayes]"*) pass "exit $code" ;; *) fail "exit $code: $(printf '%s' "$out" | tail -1)" ;; esac
 
