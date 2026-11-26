@@ -7,7 +7,7 @@ import json
 import shlex
 from typing import Any, Iterable, Mapping, Sequence
 
-from ..contracts import answers, goals, warnings
+from ..contracts import answers, error_rates, goals, warnings
 from ..contracts.experiment import Experiment, Scoring
 from ..contracts.interfaces import Design
 from ..contracts.state import LoopState, Overview
@@ -67,16 +67,17 @@ LEAST = goals.Looks(1, 1)  # one look, where the line of the table is least: mor
 
 
 def line_read(found: Experiment, state: LoopState) -> dict[str, Any]:
-    """How sure a verdict must be, as far as it can be known without the policy, which plans the looks. The
-    experiment's own `sure` when it states one. Else, with an adopt or keep in force that acted on a stop, the line and
-    the looks of that stop, which `next` answers with (`answers.decided`). Else the table of error rates sets the line
-    by the looks `next` plans: no one number is the line then, so `sure` is null and `sure_least` is the line at one
-    look."""
+    """How sure a verdict must be, as far as it can be known without the policy, which plans the looks. With an adopt
+    or keep in force, the line `next` answers with (`answers.decided`): that of the stop the decision acted on, with
+    its looks, and for a decision on an answer that was no stop, `goals.line_for` with no looks. For an open
+    experiment, its own `sure` when it states one; else the table of error rates sets the line by the looks `next`
+    plans, no one number is the line, so `sure` is null and `sure_least` is the line at one look."""
+    if state.decision is not None:
+        theirs = (state.decision.get("answer") or {}).get("stop") or {}
+        return {"sure": theirs.get("line", goals.line_for(found)), "sure_least": None, "looks": theirs.get("looks"),
+                "line_from": "stop" if "line" in theirs else "decision"}
     if found.sure is not None:
         return {"sure": found.sure, "sure_least": None, "looks": None, "line_from": "stated"}
-    stop = ((state.decision or {}).get("answer") or {}).get("stop") or {}
-    if "line" in stop:
-        return {"sure": stop["line"], "sure_least": None, "looks": stop.get("looks"), "line_from": "decision"}
     return {"sure": None, "sure_least": goals.line_for(found, LEAST), "looks": None, "line_from": "table"}
 
 
@@ -164,11 +165,15 @@ def _line(held: Mapping[str, Any]) -> str:
     kind, looks = held["line_from"], held["looks"]
     if kind == "stated":
         return "the experiment states it, for every look"
-    if kind == "decision":
+    if kind == "stop":
         if looks is None:
             return "that of the stop the decision in force acted on, which states no looks"
         planned = "with no number planned" if looks["planned"] is None else f"of {looks['planned']} planned"
         return f"that of the stop the decision in force acted on, read at look {looks['nth']} {planned}"
+    if kind == "decision":
+        own = "the experiment's own" if held["input"].get("sure") is not None else \
+            f"the table's line at {error_rates.LOOKS[-1]} looks, the most it holds"
+        return f"{own}, which next states for a decision in force that acted on no stop"
     return (f"at least {_value(held['sure_least'])}, the line at one look; it rises with the looks next plans, and "
             "its stop states the line and the looks")
 

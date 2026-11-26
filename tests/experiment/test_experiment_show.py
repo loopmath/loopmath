@@ -192,9 +192,52 @@ def test_with_a_decision_in_force_the_line_is_the_one_next_answers_with(shell):
     held, answer = shell.json("experiment", "show", "line-1"), shell.json("next", "--experiment", "line-1")
     assert held["sure"] == answer["stop"]["line"] == stop["stop"]["line"]
     assert held["sure"] != goals.line_for(shell.app.store.experiment("line-1"))  # the line of the most looks
-    assert held["looks"] == answer["stop"]["looks"] == stop["stop"]["looks"] and held["line_from"] == "decision"
+    assert held["looks"] == answer["stop"]["looks"] == stop["stop"]["looks"] and held["line_from"] == "stop"
     assert "  line      that of the stop the decision in force acted on, read at look 1 of 1 planned" in \
         shell("experiment", "show", "line-1").splitlines()
+
+
+def test_a_stop_in_force_comes_before_the_sure_an_earlier_definition_states(make_shell, tmp_path):
+    """Two logs define one experiment: the earlier states 0.9, the later 0.98, and in the later log the user kept the
+    base on a stop that needed 0.98. Read together, the earlier definition governs, and `next` still answers with the
+    line of the stop the decision acted on; so does `experiment show`."""
+    shell = make_shell(log="real", store="real")
+    one, two = (shell.app.at(tmp_path / name) for name in ("one", "two"))
+    testing.define(one, testing.a_truth(), builders.Plan(id="two-logs", more={"sure": 0.9}, start="2026-10-31T00:00:00+00:00"))
+    stop = testing.play(two, testing.a_truth(), builders.Plan(id="two-logs", more={"sure": 0.98}))
+    assert (stop["action"], stop["stop"]["line"], stop["stop"]["looks"]) == ("stop", 0.98, {"nth": 1, "planned": 1})
+    shell.app = two
+    shell("next", "act", "--did", "keep", "--by", "ana", "--answer", shell.file(stop))
+    shell.app = shell.app.at(tmp_path / "both", [*one.folders(), *two.folders()])
+    held, answer = shell.json("experiment", "show", "two-logs"), shell.json("next", "--experiment", "two-logs")
+    assert shell.app.store.experiment("two-logs").sure == 0.9  # the earlier definition governs
+    assert (answer["action"], answer["stop"]["line"], answer["stop"]["looks"]) == ("stop", 0.98, {"nth": 1, "planned": 1})
+    assert (held["sure"], held["sure_least"], held["looks"], held["line_from"]) == \
+        (0.98, None, {"nth": 1, "planned": 1}, "stop")
+    assert "  line      that of the stop the decision in force acted on, read at look 1 of 1 planned" in \
+        shell("experiment", "show", "two-logs").splitlines()
+
+
+@pytest.mark.parametrize("sure, said", [
+    (None, "the table's line at 16 looks, the most it holds, which next states for a decision in force that acted on "
+           "no stop"),
+    (0.9, "the experiment's own, which next states for a decision in force that acted on no stop"),
+])
+def test_a_decision_on_an_answer_that_was_no_stop_has_the_line_next_states(shell, sure, said):
+    """The user kept the base on the first answer, which said to run. `next` answers with a stop that holds
+    `goals.line_for` with no looks: for two candidates and no `sure` stated, the line of the most looks the table holds.
+    `experiment show` shows that line, and not the line of an open experiment."""
+    shell.define(testing.an_input(**({} if sure is None else {"sure": sure})))
+    answer = shell.json("next", "--experiment", "exp-1")
+    assert answer["action"] == "run"
+    shell("next", "act", "--did", "keep", "--by", "ana", "--answer", shell.file(answer))
+    held, after = shell.json("experiment", "show", "exp-1"), shell.json("next", "--experiment", "exp-1")
+    assert (after["action"], after["stop"]["line"], after["stop"]["looks"]) == \
+        ("stop", goals.line_for(shell.app.store.experiment("exp-1")), None)
+    assert after["stop"]["line"] == (0.9868 if sure is None else sure)
+    assert (held["sure"], held["sure_least"], held["looks"], held["line_from"]) == \
+        (after["stop"]["line"], None, None, "decision")
+    assert f"  line      {said}" in shell("experiment", "show", "exp-1").splitlines()
 
 
 def test_with_no_stop_the_line_is_not_one_number(shell):
