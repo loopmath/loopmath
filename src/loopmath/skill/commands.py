@@ -25,7 +25,7 @@ def doctor(args: argparse.Namespace) -> int:
         for check in report["checks"]:
             print(f"{_MARK[check['status']]}  {check['name']:<7} {check['summary']}")
         if report["cache"]["bytes"]:
-            from ..onboard.history import size_text
+            from ..ingest.caches import size_text
 
             print(f"doctor kept the log parse cache ({size_text(report['cache']['bytes'])} in "
                   f"{report['cache']['path']}) so the next read is fast; it changed nothing else in the store")

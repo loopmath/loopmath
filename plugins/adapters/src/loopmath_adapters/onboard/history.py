@@ -26,7 +26,7 @@ from typing import Any, Callable
 
 from loopmath import gitwalk
 from loopmath.graph.schema import Artifact, Graph, GraphEdge, GraphNode
-from loopmath.onboard.history import cache_size, parse_cache, size_text  # noqa: F401  (the core keeps them, for skill doctor)
+from loopmath.ingest.caches import cache_size, parse_cache, size_text  # noqa: F401  (the core keeps them, for self doctor)
 from loopmath.taskmodel import UNKNOWN_TYPE
 
 # Edges that mean "this session started that one". Artifact edges are left out.

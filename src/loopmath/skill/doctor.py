@@ -289,7 +289,7 @@ def run_checks(home: Path, *, env: Mapping[str, str] | None = None, cwd: Path | 
     ]
     report = {"ok": not any(c["status"] == "fail" for c in checks), "home": str(home), "checks": checks}
     if writes:
-        from ..onboard.history import cache_size
+        from ..ingest.caches import cache_size
 
         where, size = cache_size()
         report["cache"] = {"path": str(where), "bytes": size}

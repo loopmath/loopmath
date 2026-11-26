@@ -1,7 +1,6 @@
-"""The log parse cache and its size, which `loopmath skill doctor` reports, in bytes for a person.
+"""The log parse cache and its size, which `loopmath self doctor` reports, in bytes for a person.
 
-The rest of onboarding (reading history, labelling, usual workflows, `loopmath onboard`) left with the adapters plugin,
-as `loopmath_adapters.onboard`; these stay because the core uses them."""
+The adapters plugin's onboarding (`loopmath_adapters.onboard.history`) reads them from here too."""
 
 from __future__ import annotations
 
@@ -19,14 +18,14 @@ def size_text(n: int) -> str:
 
 def parse_cache() -> Path:
     """The log parse cache file (under `ingest.cache_dir()`, with the link cache beside it)."""
-    from .. import ingest
+    from . import _cache_path
 
-    return ingest._cache_path()
+    return _cache_path()
 
 
 def cache_size() -> tuple[Path, int]:
     """The cache folder and the bytes its parse cache and link cache hold."""
-    from ..ingest.base import cache_dir
+    from .base import cache_dir
 
     root = cache_dir()
     total = 0
