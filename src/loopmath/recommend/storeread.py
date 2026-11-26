@@ -5,6 +5,10 @@ Readers never take the store lock (spec 03 section 4). Config is read from
 earlier recommendations and stored run documents. The store module owns the store; this
 module only reads its documented layout, and writes `recs/` atomically as spec 05
 section 6 asks of `recommend`.
+
+Every reader of the history takes `home`: the root folder of that store, or any other
+history with the three reads of `StoreHistory` (`rows`, `document`, `answers`), such as
+the log of 0.5 that `loopmath route` reads. A folder is read as a `StoreHistory`.
 """
 
 from __future__ import annotations
@@ -91,6 +95,41 @@ class Conf:
 
 
 # ---------------------------------------------------------------- history
+class StoreHistory:
+    """The history of the store under `home`, as its documented layout holds it: one index row per run, in the order
+    of each run's last row (`rows`); a run's document by its id (`document`); and the configurations of earlier
+    recommendations, the newest first (`answers`)."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = Path(home)
+
+    def rows(self) -> list[dict[str, Any]]:
+        last: dict[Any, tuple[int, dict[str, Any]]] = {}
+        for i, row in enumerate(index_rows(self.home)):
+            last[row.get("run") or ("", i)] = (i, row)
+        return [row for _, row in sorted(last.values(), key=lambda x: x[0])]
+
+    def document(self, run: Any) -> Any:
+        return read_json(self.home / "runs" / run_names.file_name(run)) if run else None
+
+    def answers(self, limit: int = 200) -> Iterator[Any]:
+        recs = self.home / "recs"
+        if recs.is_dir():
+            for path in sorted(recs.glob("rec_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+                yield read_json(path)
+
+
+def history(home: Any) -> Any:
+    """The history a reader is given: one with the reads of `StoreHistory`, or the store under a root folder."""
+    return home if all(hasattr(home, name) for name in ("rows", "document", "answers")) else StoreHistory(home)
+
+
+def home_of(home: Any) -> Path | None:
+    """The root folder of a history, or None for one that has none."""
+    found = history(home).home
+    return None if found is None else Path(found)
+
+
 def index_rows(home: Path) -> Iterator[dict[str, Any]]:
     path = home / "runs" / "index.jsonl"
     if not path.exists():
@@ -129,10 +168,7 @@ def run_rows(home: Path) -> list[dict[str, Any]]:
     (`store/home.py`), so counting raw rows would count a run once per
     change. Rows without a run id are kept as they are.
     """
-    last: dict[Any, tuple[int, dict[str, Any]]] = {}
-    for i, row in enumerate(index_rows(home)):
-        last[row.get("run") or ("", i)] = (i, row)
-    return [row for _, row in sorted(last.values(), key=lambda x: x[0])]
+    return history(home).rows()
 
 
 def own_runs(home: Path | None) -> int:
@@ -140,7 +176,7 @@ def own_runs(home: Path | None) -> int:
     learns costs from. Shipped prior runs live in the bundle, not the store, so they never count."""
     if home is None:
         return 0
-    return sum(1 for row in run_rows(Path(home)) if row.get("run") and row.get("state") == "finished")
+    return sum(1 for row in run_rows(home) if row.get("run") and row.get("state") == "finished")
 
 
 def usual_from_history(home: Path, task_type: str, repo: str, *, now: _dt.datetime | None = None,
@@ -193,7 +229,7 @@ def model_habits(home: Path, limit: int = 500) -> list[tuple[str, str, str]]:
     counts: Counter = Counter()
     rows = [r for r in run_rows(home) if is_habit(r)][-limit:]
     for row in rows:
-        doc = read_json(home / "runs" / run_names.file_name(row.get('run')))
+        doc = history(home).document(row.get("run"))
         conf = (doc or {}).get("run", {}).get("configuration") if isinstance(doc, dict) else None
         cfg = config_from_any(conf) if conf else None
         if cfg is None:
@@ -233,7 +269,7 @@ def recorded_configs(home: Path, task_type: str, repo: str, *,
             continue
         out = []
         for cfg_id in sorted(counts, key=lambda c: (-counts[c], -last.get(c, -1))):
-            doc = read_json(home / "runs" / run_names.file_name(run_of.get(cfg_id))) if cfg_id in run_of else None
+            doc = history(home).document(run_of.get(cfg_id)) if cfg_id in run_of else None
             conf = doc.get("run", {}).get("configuration") if isinstance(doc, dict) else None
             cfg = config_from_any(conf) if conf else None
             if cfg is not None:
@@ -267,19 +303,17 @@ def _walk_configs(obj: Any) -> Iterator[dict]:
 
 def find_config(home: Path, cfg_id: str, *, max_recs: int = 200) -> Configuration | None:
     """A configuration by id, from recent recommendations, then stored run documents."""
-    recs = home / "recs"
-    if recs.is_dir():
-        files = sorted(recs.glob("rec_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:max_recs]
-        for path in files:
-            for d in _walk_configs(read_json(path)):
-                if d["id"] == cfg_id:
-                    cfg = config_from_any(d)
-                    if cfg is not None:
-                        return cfg
-    for row in index_rows(home):
+    held = history(home)
+    for answer in held.answers(max_recs):
+        for d in _walk_configs(answer):
+            if d["id"] == cfg_id:
+                cfg = config_from_any(d)
+                if cfg is not None:
+                    return cfg
+    for row in index_rows(held.home) if isinstance(held, StoreHistory) else held.rows():
         if row.get("config") != cfg_id:
             continue
-        doc = read_json(home / "runs" / run_names.file_name(row.get('run')))
+        doc = held.document(row.get("run"))
         conf = doc.get("run", {}).get("configuration") if isinstance(doc, dict) else None
         cfg = config_from_any(conf) if conf else None
         if cfg is not None:
@@ -292,7 +326,7 @@ def config_of_run(home: Path, run: str, cfg_id: str) -> Configuration | None:
     when the run is gone, unreadable or now names another configuration."""
     from ..belief.design import config_from_doc
 
-    doc = read_json(home / "runs" / run_names.file_name(run))
+    doc = history(home).document(run)
     conf = doc.get("run", {}).get("configuration") if isinstance(doc, dict) else None
     try:
         cfg = config_from_doc(conf) if isinstance(conf, dict) else None

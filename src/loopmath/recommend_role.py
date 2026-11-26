@@ -112,7 +112,6 @@ def role_steps(home: Path, role: str) -> tuple[list[Step], Counter, int]:
     """(the finished runs with exactly one piece of `role`, every role on finished runs with its run count, runs
     with more than one piece of `role`, which are left out)."""
     from .recommend import storeread
-    from .store import run_names
 
     steps: list[Step] = []
     roles: Counter = Counter()
@@ -120,7 +119,7 @@ def role_steps(home: Path, role: str) -> tuple[list[Step], Counter, int]:
     for row in storeread.run_rows(home):
         if not row.get("run") or row.get("state") != "finished":
             continue
-        doc = storeread.read_json(home / "runs" / run_names.file_name(row["run"]))
+        doc = storeread.history(home).document(row["run"])
         run = doc.get("run") if isinstance(doc, dict) else None
         if not isinstance(run, dict):
             continue
