@@ -40,8 +40,8 @@ def runs(app: Any, experiment: str | None = None) -> dict[str, Any]:
 
 
 def run_entry(document: Mapping[str, Any]) -> dict[str, Any]:
-    """What a run's document says of it. `counts` and `used` are how it counts, as the store folded it; None for a run of
-    no experiment. A cost that is not known is None, never 0."""
+    """What a run's document says of it. `counts` and `used` are how it counts, as the store folded it; None for a run
+    of no experiment. A cost that is not known is None, never 0."""
     run = document["run"]
     ext = run.get("ext") or {}
     log, asked = ext.get(LOG_KEY) or {}, ext.get(ASKED_KEY)

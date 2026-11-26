@@ -1,6 +1,6 @@
-"""`ui builder`: the builder of today on the live belief of what the log holds. It loads no fit, keys the question by the
-state of the log, takes the recorded configurations from the store's documents, and serves on 127.0.0.1 only. No test
-opens a browser: the server runs on a thread, or `serve_forever` is stopped at once."""
+"""`ui builder`: the builder of today on the live belief of what the log holds. It loads no fit, keys the question by
+the state of the log, takes the recorded configurations from the store's documents, and serves on 127.0.0.1 only. No
+test opens a browser: the server runs on a thread, or `serve_forever` is stopped at once."""
 
 import copy
 import http.client
