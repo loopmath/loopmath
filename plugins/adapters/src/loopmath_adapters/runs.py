@@ -228,6 +228,21 @@ def _plugin_experiment(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "scoring": [{"name": SCORE_NAME, "scale": "fraction"}], "judges": [{"id": TOOL, "score": SCORE_NAME}]}
 
 
+def _definition_path(rows_path: Path, text: str, out: Path | None) -> Path:
+    """Where a plugin eval's definition goes: ROWS.experiment.json, else ROWS.experiment-2.json and on, the first name
+    that is no file yet or a file that holds this very definition. Never a file with other bytes, such as the input,
+    and never --out."""
+    data, n = text.encode("utf-8"), 1
+    while True:
+        path = rows_path.with_name(rows_path.stem + (".experiment.json" if n == 1 else f".experiment-{n}.json"))
+        if not (out is not None and path.resolve() == out.resolve()):
+            if not path.exists() and not path.is_symlink():
+                return path
+            if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+                return path
+        n += 1
+
+
 def _carried(row: dict[str, Any], task_type: str | None, repo: str | None) -> dict[str, Any]:
     """A row as `--rows` writes it: `--type` and `--repo` go into its task where it has none, as `to_ocp` reads them
     for the OCP output, and its id stays the one its run has there."""
@@ -389,10 +404,10 @@ def adapt_runs(args: argparse.Namespace) -> int:
     if out is not None and out.exists() and not out.is_dir():
         return _fail(args, name, f"adapt {name}: --out {out} is a file; give a folder", 2)
     written = 0
-    defined = None   # with the rows of both arms of a plugin eval, the file that defines their experiment
+    defined = definition = None   # with the rows of both arms of a plugin eval, the file that defines their experiment
     if args.rows and "plugin_eval" in extra and extra["plugin_eval"]["compared"]:
-        rows_path = Path(args.rows).expanduser()
-        defined = rows_path.with_name(rows_path.stem + ".experiment.json")
+        definition = json.dumps(_plugin_experiment(rows), indent=1, ensure_ascii=False) + "\n"
+        defined = _definition_path(Path(args.rows).expanduser(), definition, out)
     try:
         if out is not None:
             out.mkdir(parents=True, exist_ok=True)
@@ -404,8 +419,8 @@ def adapt_runs(args: argparse.Namespace) -> int:
             rows_path.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(rows_path, "".join(json.dumps(_carried(r, args.type, args.repo), ensure_ascii=False,
                                                         sort_keys=True) + "\n" for r in rows))
-            if defined is not None:
-                _write_atomic(defined, json.dumps(_plugin_experiment(rows), indent=1, ensure_ascii=False) + "\n")
+            if defined is not None and not defined.exists():   # one that is there holds this definition
+                _write_atomic(defined, definition)
     except OSError as exc:
         return _fail(args, name, f"adapt {name}: cannot write: {exc} ({written} of {len(docs)} run files written)", 1,
                      written=written)

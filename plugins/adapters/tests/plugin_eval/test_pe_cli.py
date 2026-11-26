@@ -151,6 +151,23 @@ def test_the_next_commands_define_the_experiment_and_record_its_runs_on_one_home
     assert scored["cap"]["max_pairs"] == 6 and not any("gate" in line for line in scored["next"])
 
 
+def test_the_definition_takes_no_other_file_s_name(tmp_path, capsys):
+    """The input saved where the definition would go stays as it was, byte for byte: the definition takes the next
+    free name, and the printed define command names it. A second import uses that file again, as it holds the same
+    definition."""
+    given = tmp_path / "review.experiment.json"
+    given.write_bytes(F.write(tmp_path / "twin", F.twin_suite()).path.read_bytes())
+    before, rows, defined = given.read_bytes(), tmp_path / "review.jsonl", tmp_path / "review.experiment-2.json"
+    for _ in range(2):
+        code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(given), "--rows", str(rows), "--json")
+        assert code == 0, err
+        pe = json.loads(stdout)["plugin_eval"]
+        assert given.read_bytes() == before
+        assert f"loopmath experiment define --file {defined}" in pe["next"], pe["next"]
+        assert json.loads(defined.read_text(encoding="utf-8"))["id"] == pe["experiment"]
+        assert sorted(p.name for p in tmp_path.glob("review.experiment*")) == [defined.name, given.name]
+
+
 def test_past_the_largest_calibrated_cap_the_next_block_says_so(tmp_path, capsys):
     many = F.document([F.case(f"c{i}", [F.run([F.grader("g", True)])] * 10, [F.run([F.grader("g", False)])] * 10)
                        for i in range(5)])
