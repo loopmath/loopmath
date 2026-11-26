@@ -1,7 +1,7 @@
 # Does my plugin pay? Reading `claude plugin eval` results
 <!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
 
-> **Needs the adapters plugin.** The importer is `loopmath adapters adapt plugin-eval`, a command of the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too). Once it is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath, install both with `python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
+> **Needs the adapters plugin.** The importer is `loopmath adapters adapt plugin-eval`, a command of the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too). Once it is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 >
 > The rest of the page was written for loopmath 0.4: `run import`, `check-change from-runs` and `gate` below are 0.4 commands. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
 

@@ -1,7 +1,7 @@
 # The workflow graph
 <!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
 
-> **Needs the adapters plugin.** The commands are `loopmath adapters graph` and `loopmath adapters analyze`, from the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too), and so is the DOT renderer, `loopmath_adapters.graph.render.to_dot`. The extractor, `loopmath.graph`, stays in loopmath. Once the plugin is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath, install both with `python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
+> **Needs the adapters plugin.** The commands are `loopmath adapters graph` and `loopmath adapters analyze`, from the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too), and so is the DOT renderer, `loopmath_adapters.graph.render.to_dot`. The extractor, `loopmath.graph`, stays in loopmath. Once the plugin is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 
 `loopmath.graph` turns the session logs loopmath already ingests into a graph of who did what for
 whom: which session started which, which file one session wrote and another read, and what
