@@ -31,7 +31,7 @@ Do not run loopmath commands with `--help`: the help is written for people at a 
 
 ## What to do first
 
-1. Run `loopmath self status --json`. If `loopmath` is not found, tell the user to install it with `uv tool install --python 3.12 loopmath`, and stop. When `update.available` is true, tell the user in one line and offer `update.command`; run it only if they agree.
+1. Run `loopmath self status --json`. If `loopmath` is not found, tell the user to install it with `uv tool install --python 3.12 loopmath`, and stop. If status shows update.available, tell the user in one line and offer the update.command; run it only if they agree.
 2. Pick the guide from what the user asked for:
 
 | When | Run and follow |
