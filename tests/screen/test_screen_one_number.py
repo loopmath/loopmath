@@ -61,12 +61,14 @@ FLOW_IMPORTS = {
 GENERATE_IMPORTS = {
     ("generate/fold.py", "from ..screen import design"),
 }
-# `self import` rebuilds an old screen with the screen's design, from inside the one function that does it, so loading
-# the import of 0.4.6 data does not load the screen (test_loading_the_import_of_old_data_does_not_load_the_screen).
-# Exact line, as above.
+# `self import` rebuilds an old screen with the screen's design, once, from inside `screen`, the one function that
+# does it, so loading the import of 0.4.6 data, or importing a run or an experiment that is no screen, does not load
+# the screen (test_the_import_of_old_data_imports_the_screen_once_in_screen,
+# test_loading_the_import_of_old_data_does_not_load_the_screen). Exact line, as above.
 SELFCMD_IMPORTS = {
     ("selfcmd/old_experiments.py", "from ..screen import design"),
 }
+SELFCMD_HOMES = {"selfcmd/old_experiments.py": "screen"}  # the one function each file may import the screen in
 NAMED = TUNE_IMPORTS | FLOW_IMPORTS | GENERATE_IMPORTS | SELFCMD_IMPORTS
 
 
@@ -112,6 +114,69 @@ def test_the_tune_imports_of_the_screen_are_inside_functions():
         found = [n for n in ast.walk(tree) if _imports_the_screen(n)]
         assert found, rel
         assert all(id(n) in inside for n in found), (rel, [n.lineno for n in found if id(n) not in inside])
+
+
+def _in_functions(tree: ast.AST, picks) -> list[tuple[str | None, ast.AST]]:
+    """Each node of the tree that `picks` holds, with the name of the innermost function around it (None for none)."""
+    found = []
+
+    def visit(node: ast.AST, owner: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if picks(child):
+                found.append((owner, child))
+            visit(child, child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner)
+
+    visit(tree, None)
+    return found
+
+
+def _selfcmd_import_problems(source: str, home: str) -> list[str]:
+    """What is wrong with the imports of the screen in a file of `self import`: there must be one, in `home`, of the
+    design only. Read from the syntax tree, so an import split over lines or put after a semicolon is seen as well."""
+    found = _in_functions(ast.parse(source), _imports_the_screen)
+    problems = [] if len(found) == 1 else [f"{len(found)} imports of the screen, where one is allowed"]
+    for owner, node in found:
+        if owner != home:
+            problems.append(f"line {node.lineno}: in {owner or 'no function'}, not in {home}")
+        if not (isinstance(node, ast.ImportFrom) and (node.level, node.module) == (2, "screen")
+                and tuple((a.name, a.asname) for a in node.names) == (("design", None),)):
+            problems.append(f"line {node.lineno}: not `from ..screen import design`")
+    return problems
+
+
+def _at_start(source: str, function: str, line: str) -> str:
+    """The source with `line` put first in the body of its top level function `function`."""
+    node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == function)
+    lines = source.splitlines(keepends=True)
+    first = node.body[0].lineno - 1
+    pad = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+    return "".join(lines[:first] + [f"{pad}{line}\n"] + lines[first:])
+
+
+def test_the_import_of_old_data_imports_the_screen_once_in_screen():
+    assert set(SELFCMD_HOMES) == {rel for rel, _ in SELFCMD_IMPORTS}
+    for rel, home in SELFCMD_HOMES.items():
+        assert _selfcmd_import_problems((SRC / rel).read_text(encoding="utf-8"), home) == [], rel
+
+
+def test_the_selfcmd_check_holds_the_one_import_to_its_function():
+    # Review 1: a copy at the start of `run_line` loads the screen for every run imported, also with no screen.
+    line = "from ..screen import design"
+    source = (SRC / "selfcmd" / "old_experiments.py").read_text(encoding="utf-8")
+    alone = "".join(x for x in source.splitlines(keepends=True) if x.strip() != line)
+    last = "from .old_home import OldRun\n"  # the module's last import
+    assert source.count(last) == 1
+    wrong = {
+        "a copy at the start of run_line": _at_start(source, "run_line", line),
+        "a copy at the start of check": _at_start(source, "check", line),
+        "a second copy in screen": _at_start(source, "screen", line),
+        "a copy at module level": source.replace(last, f"{last}{line}\n"),
+        "moved to run_line": _at_start(alone, "run_line", line),
+        "another screen module beside it in screen": _at_start(source, "screen", "from ..screen import model"),
+    }
+    assert _selfcmd_import_problems(source, "screen") == []
+    for what, text in wrong.items():
+        assert _selfcmd_import_problems(text, "screen"), what
 
 
 def test_loading_the_import_of_old_data_does_not_load_the_screen():
