@@ -5,6 +5,7 @@ No test starts Claude Code."""
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -126,18 +127,26 @@ def _pe(capsys, tmp_path, built: F.Built, *flags: str) -> dict:
     return json.loads(stdout)["plugin_eval"]
 
 
-def test_the_next_commands_record_the_rows_and_the_printed_line_runs(tmp_path, capsys, monkeypatch):
+def test_the_next_commands_define_the_experiment_and_record_its_runs_on_one_home(tmp_path, capsys):
     twin = F.write(tmp_path / "twin", F.twin_suite())
-    rows = tmp_path / "rows.jsonl"
+    rows, root = tmp_path / "rows.jsonl", tmp_path / "root"
     pe = _pe(capsys, tmp_path, twin, "--rows", str(rows))
-    assert pe["next"][:2] == [f"loopmath record add {rows}", "loopmath describe"], pe["next"]
+    defined = tmp_path / "rows.experiment.json"
+    assert pe["next"][:4] == [f"# experiment {pe['experiment']}: candidates without (the base) and with, as "
+                              f"{defined.name} defines it", f"loopmath experiment define --file {defined}",
+                              f"loopmath record add {rows}", "loopmath describe"], pe["next"]
     assert (pe["cap"]["max_pairs"], pe["cap"]["from"], pe["cap"]["pairs"]) == (6, "auto", pe["pairs"])
-    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "root"))
-    code, stdout, err = _run(capsys, *pe["next"][0].split()[1:], "--json")   # the record line as printed
+    for line in pe["next"]:   # every printed command, as printed, on one home
+        if not line.startswith("#"):
+            code, stdout, err = _run(capsys, *shlex.split(line)[1:], "--home", str(root))
+            assert code == 0, (line, stdout, err)
+            if line.startswith("loopmath record add"):
+                assert f"written {len(HR.read(rows))}, unchanged 0, refused 0" in stdout, stdout
+    code, stdout, err = _run(capsys, "experiment", "show", pe["experiment"], "--home", str(root), "--json")
     assert code == 0, err
-    got = json.loads(stdout)
-    assert got["schema"] == "loopmath.append/1" and got["written"] == len(HR.read(rows)), got
-    assert _run(capsys, *pe["next"][1].split()[1:])[0] == 0
+    shown = json.loads(stdout)
+    assert [(c["name"], c["base"], c["own_runs"]) for c in shown["candidates"]] == [("without", True, 3),
+                                                                                    ("with", False, 3)]
     scored = _pe(capsys, tmp_path, twin, "--outcome", "score")
     assert scored["cap"]["max_pairs"] == 6 and not any("gate" in line for line in scored["next"])
 
