@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark and recovery harness for the engines of `loopmath eval fit`.
+"""Benchmark and recovery harness for the engines of the quality and judge fit (`loopmath score fit`).
 
     eval_engine_bench.py time    --engines pymc,laplace --specs linear,size-target --out DIR
     eval_engine_bench.py recover --engine pymc --specs linear,levels-3 --studies 200 --out DIR
@@ -10,10 +10,12 @@ Run it from the repository root with the project's Python, one thread per proces
 
     PYTHONPATH=src LOOPMATH_NO_UPDATE_CHECK=1 OMP_NUM_THREADS=1 nice -n 10 python scripts/eval_engine_bench.py ...
 
-`time` runs `loopmath eval fit` as its own process per spec and engine, as a user would, and keeps one
-timing record per run: wall seconds, the engine's own seconds, CPU seconds of the process and its
-children, convergence and the counts. `size-target` is the size target study (500 runs, 5 components,
-4 judges, 2 repeats, 20,000 readings).
+`time` runs the fit that `loopmath score fit` runs, `loopmath.eval.fit.run`, on the simulated study
+folder with its rubric and judges, as its own process per spec and engine, as a user would, and keeps
+one timing record per run: wall seconds, the engine's own seconds, CPU seconds of the process and its
+children, convergence and the counts. `score fit` itself reads its study from the log, so it cannot be
+given the simulated folder. `size-target` is the size target study (500 runs, 5 components, 4 judges,
+2 repeats, 20,000 readings).
 
 `recover` simulates N studies per spec and fits each in this process with `fit.fit_design`, then keeps
 one record per study (truth, estimate, interval, converged, seconds; `tests/eval/recovery_stats.py`
@@ -33,21 +35,21 @@ otherwise.
 `stats` reads the records of each engine and prints, per spec: coverage per parameter class with its
 interval over independent studies, the arm means one by one, bias per class, the parameters whose
 coverage is outside 85% to 95% by their own binomial interval, degenerate parameters, family false
-alarms counted once per study by the flag `eval judges` prints, coverage of real family contrasts, and the
+alarms counted once per study by the flag `score judges` prints, coverage of real family contrasts, and the
 spec's part of the gate; then the engine gate item by item, each
 `pass`, `fail` or `incomplete`. The gate's required specs are the whole catalog and the seven specs that
 read a binary or levels component repeatedly, 200 studies each, whatever records exist; `--catalog`,
 `--repeated`, `--studies`, `--catalog-studies` (studies per spec for the clean-fit items) and
 `--coverage-specs` narrow it only with `--scope-note` saying who approved that. `compare` puts two engines side by side on the studies both fitted.
 
-`time` checks before it starts that a fit cannot use more than `--cores` (default 2) cores: `eval fit`
-runs its chains side by side, so without a `--cores` option in `eval fit` the chains may not exceed it.
+`time` checks before it starts that a fit cannot use more than `--cores` (default 2) cores: `fit.run`
+runs its chains side by side, so while it reads no cores option the chains may not exceed `--cores`.
 A timing record keeps the cores measured (CPU over wall seconds) and the threads per process, and every
 attempt counts: the gate reads failed and unconverged attempts as failures.
 
 Engines. `pymc` runs `engine_pymc` through `fit.fit_design`. Any other name is passed on as
-`fit_design(..., engine=NAME)` and `eval fit --engine NAME`; in a checkout without that option only
-`pymc` runs, and the harness says so.
+`fit_design(..., engine=NAME)` and as the engine option of `fit.run`; in a checkout where `fit_design`
+takes no engine only `pymc` runs, and the harness says so. `time` refuses a name not in `fit.ENGINES`.
 
 Layout under DIR:
 
@@ -145,11 +147,18 @@ def fit_engine_kwargs(engine: str) -> dict:
     return {}
 
 
-def cli_flags() -> set[str]:
-    """The options `loopmath eval fit` here takes (`--engine`, `--cores` are the ones the harness asks about)."""
-    got = subprocess.run([sys.executable, "-m", "loopmath", "eval", "fit", "--help"], capture_output=True, text=True,
-                         env=child_env(), timeout=300)
-    return {word.strip(",[]") for word in got.stdout.split() if word.startswith("--")}
+# The process `time` starts: the fit `loopmath score fit` runs, with its options given as one JSON object.
+FIT_CHILD = ("import argparse, json, sys\n"
+             "from loopmath.eval import fit\n"
+             "sys.exit(fit.run(argparse.Namespace(**json.loads(sys.argv[1]))))\n")
+
+
+def fit_takes_cores() -> bool:
+    """True when `fit.run` reads a `cores` option from its arguments. In 0.5 it does not: it runs its
+    chains side by side, so `time` keeps the chains within `--cores`."""
+    from loopmath.eval import fit as FIT
+
+    return "cores" in FIT.run.__code__.co_names
 
 
 def child_env() -> dict:
@@ -372,18 +381,18 @@ def spawn_workers(args: argparse.Namespace, limits: list[dict]) -> int:
 
 
 def time_fits(args: argparse.Namespace) -> int:
+    from loopmath.eval import fit as FIT
+
     out = Path(args.out)
     check_specs(args.specs)
-    flags = cli_flags()
-    engine_flag = "--engine" in flags
     for engine in args.engines:
-        if engine != "pymc" and not engine_flag:
-            raise SystemExit(f"`loopmath eval fit` in this checkout has no --engine: {engine} cannot be timed yet")
+        if engine not in FIT.ENGINES:
+            raise SystemExit(f"the fit in this checkout has no engine {engine}: it takes {', '.join(FIT.ENGINES)}")
     if args.cores < 1 or args.cores > RS.GATE_CORES:
         raise SystemExit(f"--cores {args.cores}: the gate times a fit on at most {RS.GATE_CORES:g} cores")
-    args.pass_cores = "--cores" in flags
+    args.pass_cores = fit_takes_cores()
     if not args.pass_cores and args.chains > args.cores:
-        raise SystemExit(f"`loopmath eval fit` here has no --cores and runs its {args.chains} chains side by side; "
+        raise SystemExit(f"the fit here (`fit.run`) reads no cores and runs its {args.chains} chains side by side; "
                          f"use --chains at most --cores ({args.cores})")
     for spec in args.specs:
         folder = ensure_study(out, spec, args.inputs, args.seed)
@@ -392,26 +401,26 @@ def time_fits(args: argparse.Namespace) -> int:
                 if (out / "STOP").exists():
                     print(f"stopped: {out / 'STOP'} exists", flush=True)
                     return 0
-                print(json.dumps(time_one(out, folder, engine, spec, args, engine_flag, rep)), flush=True)
+                print(json.dumps(time_one(out, folder, engine, spec, args, rep)), flush=True)
     return 0
 
 
-def time_one(out: Path, folder: Path, engine: str, spec: str, args: argparse.Namespace, engine_flag: bool,
-             rep: int) -> dict:
+def run_options(folder: Path, fit_json: Path, engine: str, args: argparse.Namespace) -> dict:
+    """The arguments of `fit.run` for one timed fit: the options `score fit` gives it, on the simulated study."""
+    options = {"study": str(folder), "rubric": str(folder / "rubric.json"), "judges": str(folder / "judges.json"),
+               "seed": args.seed, "structure": None, "halo": "factor", "cuts": "fixed", "terms": None,
+               "draws": args.draws, "chains": args.chains, "keep_draws": args.keep_draws, "components": None,
+               "check_only": False, "allow_simulated": True, "out": str(fit_json), "engine": engine, "json": False}
+    if args.pass_cores:
+        options["cores"] = args.cores
+    return options
+
+
+def time_one(out: Path, folder: Path, engine: str, spec: str, args: argparse.Namespace, rep: int) -> dict:
     where = out / "timing" / engine / f"{label(spec, args.inputs)}-s{args.seed}"
     where.mkdir(parents=True, exist_ok=True)
     fit_json = where / "fit.json"
-    argv = [sys.executable, "-m", "loopmath", "eval", "fit", str(folder), "--rubric", str(folder / "rubric.json"),
-            "--judges", str(folder / "judges.json"), "--seed", str(args.seed), "--allow-simulated",
-            "--chains", str(args.chains), "--out", str(fit_json)]
-    if args.draws is not None:
-        argv += ["--draws", str(args.draws)]
-    if args.keep_draws is not None:
-        argv += ["--keep-draws", str(args.keep_draws)]
-    if engine_flag:
-        argv += ["--engine", engine]
-    if args.pass_cores:
-        argv += ["--cores", str(args.cores)]
+    argv = [sys.executable, "-c", FIT_CHILD, json.dumps(run_options(folder, fit_json, engine, args))]
     kids = resource.getrusage(resource.RUSAGE_CHILDREN)
     before = kids.ru_utime + kids.ru_stime
     started, start = now(), time.monotonic()
@@ -625,7 +634,7 @@ def parser() -> argparse.ArgumentParser:
         p.add_argument("--out", required=True, help="the folder for studies, records, timings and summaries")
         p.add_argument("--specs", type=csv, required=True, help="catalog names and/or size-target, comma separated")
         p.add_argument("--inputs", type=int, default=None, help="inputs per study (default: the spec's own)")
-        p.add_argument("--draws", type=int, default=None, help="draws per chain (default: eval fit's own)")
+        p.add_argument("--draws", type=int, default=None, help="draws per chain (default: the fit's own)")
         p.add_argument("--chains", type=int, default=DEFAULT_CHAINS)
         p.add_argument("--keep-draws", type=int, default=1000)
 
@@ -642,11 +651,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--shard", type=shard, default=(0, 1), help=argparse.SUPPRESS)
     p.add_argument("--cpu-minutes", type=float, default=None, help="for the whole run, split between the workers")
     p.add_argument("--max-fits", type=int, default=None, help="for the whole run, split between the workers")
-    p.add_argument("--no-family", action="store_true", help="skip the family contrasts (eval judges) per study")
+    p.add_argument("--no-family", action="store_true", help="skip the family contrasts (score judges) per study")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(run=recover)
 
-    p = sub.add_parser("time", help="time `loopmath eval fit` per spec and engine, as its own process")
+    p = sub.add_parser("time", help="time the fit of `score fit` per spec and engine, as its own process")
     fit_options(p)
     p.add_argument("--engines", type=csv, default=["pymc"])
     p.add_argument("--seed", type=int, default=0)
