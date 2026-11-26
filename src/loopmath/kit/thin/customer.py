@@ -310,13 +310,16 @@ class Customer:
                 self._score([entry])
 
     def _deliver(self, kind: str) -> None:
-        """Write the score lines that were held back: late scores when `next` waits, corrections a lap later."""
-        for entry in self.entries():
-            if entry["kind"] == kind and entry["scored"] and not entry["delivered"]:
-                sent = self.seam.cmd("score", "add", self.seam.file(f"{kind}.jsonl", entry["later"]))
-                self._receipt(sent, entry["later"])
-                entry["delivered"] = True
-                self._save(entry)
+        """Write the score lines that were held back: late scores when `next` waits, corrections a lap later. All
+        that are due go in with one command, as a judge's queue hands in what it has done."""
+        due = [entry for entry in self.entries()
+               if entry["kind"] == kind and entry["scored"] and not entry["delivered"]]
+        lines = [line for entry in due for line in entry["later"]]
+        if lines:
+            self._receipt(self.seam.cmd("score", "add", self.seam.file(f"{kind}.jsonl", lines)), lines)
+        for entry in due:
+            entry["delivered"] = True
+            self._save(entry)
 
     # What the customer did, for the kit's checks
 
