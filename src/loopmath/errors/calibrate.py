@@ -150,8 +150,8 @@ def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int
                 pairs_folder: FilePath | None = None) -> dict[str, Any]:
     """The table of lines from the calibration cells written in `folder`, and what it gives on the checks. The
     `compare` cells are measured beside it and left out of the table. The pair test is held beside the table on the
-    paths of two candidates that carry its numbers; where a cell's paths in `folder` carry none, on the same seeds
-    played again with them into `pairs_folder`, with how many of those paths ran the same as in `folder`."""
+    cells it has a mode for (`yardstick_row`), its readings taken seed by seed from `folder` or, where a path there
+    carries none, from the same seed played again with them into `pairs_folder`."""
     measured, compared = measure(folder, calibration), measure(folder, compare)
     factors = engine_factors(measured, compared)
     lines = table.from_measured(on_the_real_engine(measured, factors))
@@ -170,16 +170,50 @@ def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int
             out[name].append(row)
             if not pairs.has_mode(cell):
                 continue
-            held: dict[str, Any] = {"name": cell.name, "mode": pairs.kind_of(cell.goal, cell.form)}
-            if _with_pairs(paths):
-                out["yardstick"].append({**held, **yardstick(paths, rule)})
-            elif pairs_folder is not None and _with_pairs(again := study.read(pairs_folder, cell, seeds)):
-                out["yardstick"].append({**held, **yardstick(again, rule), "same_runs": same_runs(paths, again)})
+            again = study.read(pairs_folder, cell, seeds) if pairs_folder is not None else []
+            held = yardstick_row(cell, paths, again, rule)
+            if held is not None:
+                out["yardstick"].append(held)
     return out
 
 
-def _with_pairs(paths: Sequence[Path]) -> bool:
-    return any(look.get("pair") for p in paths for look in p.looks)
+def has_reading(path: Path) -> bool:
+    """Whether a path carries a reading of the pair test: a look with its P(better). A look before any pair has
+    none (`p` is None)."""
+    return any((look.get("pair") or {}).get("p") is not None for look in path.looks)
+
+
+def pair_paths(paths: Sequence[Path], again: Sequence[Path] = ()) -> tuple[list[Path], list[Path]]:
+    """The paths to hold the pair test beside the table on, seed by seed: a path's own record when it carries a
+    reading, else the path of the same seed played again with them (`again`), when that one does. Only decidable
+    paths: with a goal that reads cost and a candidate with no dollars there is nothing to compare. Gives the paths
+    chosen and those of them taken from `again`."""
+    other = {p.seed: p for p in again}
+    chosen: list[Path] = []
+    taken: list[Path] = []
+    for p in paths:
+        if not p.facts.decidable:
+            continue
+        if has_reading(p):
+            chosen.append(p)
+        elif p.seed in other and has_reading(other[p.seed]):
+            chosen.append(other[p.seed])
+            taken.append(other[p.seed])
+    return chosen, taken
+
+
+def yardstick_row(cell: Cell, paths: Sequence[Path], again: Sequence[Path], rule: replay.Rule) -> dict[str, Any] | None:
+    """The pair test and the table on the same set of paths of a cell (`pair_paths`), both adoption counts on that
+    set; None when no path has a usable reading. `of`: the cell's paths; `same_runs`, when some were taken from
+    `again`: how many of those ran as the first time."""
+    chosen, taken = pair_paths(paths, again)
+    if not chosen:
+        return None
+    held = {"name": cell.name, "mode": pairs.kind_of(cell.goal, cell.form), **yardstick(chosen, rule),
+            "of": len(paths)}
+    if taken:
+        held["same_runs"] = same_runs(paths, taken)
+    return held
 
 
 def same_runs(paths: Sequence[Path], again: Sequence[Path]) -> int:
