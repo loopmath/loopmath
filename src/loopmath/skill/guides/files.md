@@ -1,0 +1,148 @@
+# Files and lines
+
+Every file and line the other guides name, member by member. Use these names exactly. Every command takes `--json`, and prints one JSON object whose `schema` names its shape.
+
+## The log
+
+The log is a folder of JSON lines files. loopmath writes one file per machine, named after the writer, and reads every `*.jsonl` file in the folder. A runner may append to files of its own in the same folder, or hand its lines to `loopmath record add` and `loopmath score add`, which check them first.
+
+- **Where:** `--log DIR`, which may be given more than once; else `[log] folders` in `config.toml` of the root folder; else `log` under the root folder. The root folder is `--home DIR`, else `$LOOPMATH_HOME`, else `~/.loopmath`. Several folders read as one log. loopmath writes only to the first.
+- **The writer:** `[log] writer` in `config.toml`, else the machine's name. Set it with `loopmath self config set log.writer build-3`.
+- **Order does not matter.** Where newest decides, a line's time does: a run's `ended_at`, else its `started_at`; any other line's `at`.
+- **An id names one line in the whole log.** The same line written twice is kept once. Another line under an id that is there is refused.
+- Times are ISO 8601 with an offset, such as `2026-11-25T10:02:00-08:00`.
+
+## The input file of an experiment
+
+For `loopmath experiment define --file FILE`. A member that is not known is refused, with the nearest one that is.
+
+| Member | Meaning |
+|---|---|
+| `id` | the experiment's name, never a path |
+| `tasks` | `ids`, the tasks a run can be made on; `held_back`, tasks no candidate is tuned on; `ref`, what the set is called |
+| `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best` |
+| `goal` | `kind`: `best_under_cost` (with or without `cost_cap_usd`), `cheapest_within_margin` (with `margin`) or `cost_per_accepted` (with `accept_at`); and `score`, the score it reads. `margin` and `accept_at` are in the units of the score |
+| `scoring` | each score: `name`, `scale` (`fraction`, 0 to 1, or `linear` with a `range`), `better` (`higher`, the default, or `lower`) |
+| `judges` | each `{id, by, score}`, `by` being `model`, `person` or `program`. With none there is one, `outcome`: the score on the row |
+| `budget` | `usd`, `runs` or both; the first reached ends the experiment. With no `runs`, 30 for each candidate the file lists |
+| `usd_per_point` | what one point of the score is worth in dollars; under `cost_per_accepted`, one accepted result |
+| `usd_per_minute` | what a person's minute costs |
+| `sure` | how sure the belief must be for a verdict |
+| `min_runs` | the least runs of its own a candidate needs for a verdict; 6 |
+| `held_back_use` | `last`: the winner is checked on the held back tasks before the verdict; `none`: it is not |
+| `criteria` | a weight per criterion of a score |
+| `task_weights` | a weight per task; 1 where none is stated |
+| `seed`, `note` | a seed for draws; free text |
+
+`loopmath experiment define --from OLD --id NEW --file FILE` copies the input of `OLD` and replaces each top level member that `FILE` holds.
+
+## The answer of `next`
+
+Schema `loopmath.next/1`.
+
+| Member | Holds |
+|---|---|
+| `id` | the answer's id, a digest of the rest; `next act --answer` checks it |
+| `experiment` | the experiment |
+| `action` | `run`, `wait` or `stop` |
+| `runs` | with `run`: the runs to make, below |
+| `wait` | with `wait`: `reason`, and `blocking`, the runs it waits on |
+| `stop` | with `stop`: `verdict`, `candidate`, `goal`, `sure`, `line` (how sure it had to be), `claim` (which tasks it holds for), `grounds`, `checked`, `not_checked` |
+| `value`, `price_usd` | what the runs listed are worth, and what they cost, each `{usd, why}` |
+| `rests_on` | for each candidate, `own_runs`, `priced_runs`, `not_asked_runs`, `pooled_with`, `prior_only`; and counts of runs that did not count |
+| `spent` | `runs_usd`, `judging_usd`, and `unknown`, the runs with no dollars |
+| `budget` | `runs`, `usd`, `runs_left`, `usd_left` |
+| `warnings` | what the answer must be read with, such as prices that changed |
+| `as_of` | `log` (the stamp of the log it read), `prices`, `software`, and `files` |
+| `fit` | `engine` and `kind` of the belief |
+
+Each run in `runs`:
+
+| Member | Holds |
+|---|---|
+| `id` | the run's id. Write it as the row's `id` |
+| `experiment`, `task_id`, `arm`, `pair` | copy each into the row. `arm` is the candidate |
+| `parts` | the candidate's parts: what to run |
+| `purpose` | `search`, `sharpen` or `held_back` |
+| `chosen` | `{by, p, predicted}`; copy it into the row |
+| `replaces` | the failed run this one takes the place of, else null; copy it into the row |
+| `judges` | the judges whose scores are wanted |
+| `person` | true when a person is among them |
+
+With `--take`, the schema is `loopmath.take/1`, and `runs` are the runs taken.
+
+## The row: one run
+
+For `loopmath record add FILE`, with `-` for standard input. Schema `loopmath.harness-runs/0.1`.
+
+| Member | Holds |
+|---|---|
+| `id` | the run's id from the answer. A run nobody asked for may have its own |
+| `experiment`, `task_id`, `arm`, `pair`, `chosen`, `replaces` | from the answer |
+| `status` | `done`, or `failed` for a run that gave no result |
+| `outcome` | the score, when the run gives it, in one of the forms below |
+| `cost` | `{"usd": N}`, what the run paid; `null` when not known |
+| `started_at`, `ended_at` | when it ran |
+| `model` | the model, when one ran |
+| `document` | an OCP run document attached to the run, `{"sha256": ...}` |
+
+`outcome` is one of:
+
+- `{"score": 0.62, "scale": "fraction"}`, with `name`, `judge` and `better` when they are not the goal's score, `outcome` and `higher`;
+- `{"scores": {"quality": 0.62, "speed": 0.4}}`, one value per score;
+- `{"accepted": true, "by": "ci"}`, a pass or fail, read as 1 or 0;
+- `{"judges": [{"id": "j1", "score": 0.7, "observed_at": "..."}]}`, one reading per judge.
+
+## The score line: one reading
+
+For `loopmath score add FILE`, with `-` for standard input. Schema `loopmath.log/0.1`, `kind` `score`.
+
+| Member | Holds |
+|---|---|
+| `id`, `run`, `judge`, `name`, `value`, `scale`, `at` | required. `run` is a run's id. `value` null: the judge gave no score; never 0 |
+| `range` | with `scale` `linear`: `[lo, hi]`. A value outside it is refused |
+| `better` | `higher` (default) or `lower` |
+| `by` | `model`, `person` or `program` |
+| `criterion` | one criterion of the score. With none, the reading is the total |
+| `sd` | the judge's own uncertainty, on the value's scale |
+| `call` | a second reading by the same judge has another `call` |
+| `replaces` | the id of the reading this one corrects |
+| `cost` | `usd` the reading cost, or `minutes` a person took |
+| `rubric` | the rubric and its version |
+| `study` | a judge study's id. Such a reading is never evidence for an experiment |
+
+The newest reading for each run, judge, name and criterion is used. A judge's criteria make its total, weighted by `criteria`.
+
+## The decision line
+
+Written by `loopmath next act`. Schema `loopmath.log/0.1`, `kind` `decision`.
+
+| Member | Holds |
+|---|---|
+| `did` | `adopt`, `keep`, `take`, `overrule` or `pick` |
+| `by` | who acted; required |
+| `answer` | the answer of `next` that was acted on, whole; required for `adopt`, `keep` and `take` |
+| `candidate` | for `adopt`: what was adopted |
+| `target` | for `overrule`: the decision it overrules |
+| `runs` | for `take`: the runs taken |
+| `why` | free text |
+| `as_of` | the log when the line was written |
+
+After `adopt` or `keep`, `next` answers `stop` with that decision until an `overrule` names it.
+
+## Exit codes
+
+Every command:
+
+| Exit | Means |
+|---|---|
+| 0 | done |
+| 1 | the command or a line was wrong; it says what. Lines that were not wrong are written |
+| 2 | no such experiment, candidate, topic or file |
+| 3 | not built in this version |
+| 4 | the log or the store kept changing; try again |
+| 5 | no fit can be made yet |
+
+`next --check` adds 10 (the base is kept), 11 (nothing is sure enough) and 12 (runs to make or wait for), and 0 means a candidate is adopted or the best (`loopmath guide pipeline`).
+
+An error is printed on standard error as `error: ...`, often with a `hint: ...` line after it.

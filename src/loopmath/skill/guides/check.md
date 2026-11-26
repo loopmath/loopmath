@@ -1,0 +1,124 @@
+# Check a change
+
+Is a new config better than the one the user runs today, or as good and cheaper? This topic is the whole loop. The other topics build on it, so read it first.
+
+loopmath never runs an agent, never calls a model and never calls a judge. The user's runner makes every run and gives every score. loopmath says which run to make next, and when to stop, with a verdict.
+
+The members of every file and line named here are in `loopmath guide files`. Do not run `--help`: it is written for people at a terminal.
+
+## What you need first
+
+- A task set: the ids of the tasks a run can be made on, such as `t1` to `t24`.
+- The config the user runs today (the base) and the new one (the candidate). Each has a name. It may list its parts, such as `{"prompt": "v2"}` or `{"model": "M", "effort": "high"}`.
+- A way to make one run of a config on a task, and to learn what it scored and what it cost in dollars.
+- What counts as better: a score (a fraction from 0 to 1, or a range such as 1 to 5) and a goal.
+
+## 1. Define the experiment
+
+Write the input file, for example `experiment.json`:
+
+```json
+{"id": "prompt-v2",
+ "tasks": {"ids": ["t1", "t2", "t3", "t4", "t5", "t6"]},
+ "candidates": [{"name": "old", "base": true, "parts": {"prompt": "v1"}},
+                {"name": "new", "parts": {"prompt": "v2"}}],
+ "goal": {"kind": "best_under_cost", "score": "quality"},
+ "scoring": [{"name": "quality", "scale": "fraction"}],
+ "budget": {"runs": 24}}
+```
+
+```sh
+loopmath experiment define --file experiment.json
+```
+
+The goal says what better means. There are three:
+
+| `goal.kind` | Asks |
+|---|---|
+| `best_under_cost` | the highest score; with `cost_cap_usd`, among those whose run costs at most that |
+| `cheapest_within_margin` | the cheapest that is worse than the base by less than `margin`, in the units of the score |
+| `cost_per_accepted` | the lowest dollars for each accepted result; a run is accepted at `accept_at` or above |
+
+Defining the same file again changes nothing. Another file under the same id is refused: give it an id of its own.
+
+## 2. Ask what to run, make the runs, record them
+
+```sh
+loopmath next --experiment prompt-v2 --json
+```
+
+Read `action`. It is `run`, `wait` or `stop`.
+
+With `run`, the answer lists `runs`. Make each one: the candidate named in `arm`, with its `parts`, on the task `task_id`. Then write one row for each run, as JSON lines in a file, and record them:
+
+```json
+{"schema": "loopmath.harness-runs/0.1", "id": "run_4f0097dadf1d", "experiment": "prompt-v2", "task_id": "t1", "arm": "old", "pair": "t1#1", "chosen": {"by": "plan", "p": null, "predicted": null}, "status": "done", "outcome": {"score": 0.62, "scale": "fraction"}, "cost": {"usd": 0.11}, "started_at": "2026-11-25T10:00:00-08:00", "ended_at": "2026-11-25T10:02:00-08:00"}
+```
+
+```sh
+loopmath record add rows.jsonl
+```
+
+- Copy `id`, `experiment`, `task_id`, `arm`, `pair` and `chosen` from the run in the answer. The id is how a score finds its run.
+- Put the score in `outcome` when the run itself gives it. A judge that scores later writes a score line instead (`loopmath guide late-scores`).
+- `cost.usd` is the dollars the run spent. When it is not known, write `null`. Never write 0 for a cost you do not know.
+- A run that did not finish is a row with `"status": "failed"`. `next` hands its key out again, with `replaces` set to the failed run's id. Copy `replaces` into the new row.
+- `record add` prints `written`, `unchanged` and `refused` counts. Exit 1 means a line was refused; it names the line and why. The other lines are written. Recording the same file again changes nothing.
+
+Then ask again. Keep going until `action` is `stop`. The loop can stop and start at any point: everything it needs is in the log.
+
+With `wait`, the answer says what for in `wait.reason`, and which runs it waits on in `wait.blocking`. Usually a score has not come yet. Record what is there and ask again later.
+
+## 3. The verdict
+
+With `stop`, read `stop.verdict`, `stop.candidate`, `stop.sure`, `stop.line` and `stop.grounds`.
+
+| `stop.verdict` | Means |
+|---|---|
+| `adopt` | the candidate meets the goal against the base, sure at least as `stop.line` asks |
+| `keep` | no candidate meets the goal; keep the base |
+| `best` | the experiment has no base, and this candidate is the best under the goal |
+| `undecided` | the budget or the planned size is used up before the belief was sure either way |
+
+Tell the user the verdict in one line, with `stop.grounds`. `stop.claim` says which tasks the claim holds for. `stop.not_checked` says what the verdict does not rest on.
+
+## 4. Act on it
+
+A verdict is advice. The user decides. When they do, write the decision, with the answer it acts on:
+
+```sh
+loopmath next --experiment prompt-v2 --json > answer.json
+loopmath next act --did adopt --by ana --answer answer.json
+```
+
+Use `--did keep` to keep the base, or `--did adopt --candidate NAME` to adopt another candidate than the answer named. A decision stays: later scores never change it, and `next` answers `stop` with it. To open the experiment again, overrule it:
+
+```sh
+loopmath next act --did overrule --by ana --experiment prompt-v2 --target DECISION_ID --why "the new prompt was withdrawn"
+```
+
+## 5. Report
+
+```sh
+loopmath describe --experiment prompt-v2
+```
+
+It shows each candidate's quality and cost with ranges, each task, each part's effect, and the decision. It never changes anything.
+
+## Several runners at once
+
+Two runners that ask `next` at the same time get the same runs. To share the work, each runner takes its runs:
+
+```sh
+loopmath next --experiment prompt-v2 --take --by runner-1 --json
+```
+
+Use the ids it prints. A run that was taken is not handed out to anyone else. Runners on other machines write to log folders of their own; `loopmath guide files` says how folders are joined.
+
+## Rules that always hold
+
+- Never edit or delete a line of the log by hand. A correction is a new line.
+- A run nobody asked for is recorded all the same, and counted as not asked for. Do not hide runs.
+- Under a goal with cost in it, a candidate whose runs have no dollars gets no verdict. A goal with no cost in it decides on quality alone.
+- `loopmath record check` says what is wrong in the log and what waits, and changes nothing.
+- Every answer names the log it was made from in `as_of`. The same log gives the same answer.

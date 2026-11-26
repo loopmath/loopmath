@@ -1,0 +1,85 @@
+# Judge tools
+
+Which judge to trust, how many times to ask it, and which runs a person should score. Two ways in: the judges of an experiment, and a judge study on its own.
+
+The members of every line named here are in `loopmath guide files`. Do not run `--help`.
+
+## 1. The judges of an experiment
+
+When the experiment names several judges (`loopmath guide late-scores`), every reading goes to the log with `score add`, and loopmath learns each judge's bias and noise from the runs they share:
+
+```sh
+loopmath score show --experiment tone-1
+```
+
+It shows each run's readings and its quality, and each judge's bias and noise. A run's quality pools its judges, so a noisy judge counts for less.
+
+## 2. A judge study
+
+A judge study is a set of runs scored by several judges, often more than once, to learn how good each judge is. It is kept apart from every experiment: its readings are never evidence for a verdict.
+
+A study comes into the log from a folder:
+
+| File | Holds |
+|---|---|
+| `rubric.json` | the rubric: its criteria, their scales, and how they make a total |
+| `judges.json` | each judge: model, person or program, its family and its cost |
+| `runs.jsonl` | the runs that were scored: their input and their arm |
+| `scores.jsonl` | one reading per line: run, judge, criterion, value, call |
+| `pairs.jsonl` | comparisons of two runs, when judges compared |
+| `items.jsonl` | check items per case, when the rubric has them |
+| `value.json` | what a gain on each criterion is worth, for `score trust` and `score steps` |
+
+To see a complete folder, write a made up one with a known truth, and take it in:
+
+```sh
+loopmath score simulate --list
+loopmath score simulate gated --out study1
+loopmath score study import study1 --study judges-1 --allow-simulated
+```
+
+`--allow-simulated` is only for made up studies. A real study's folder holds the user's own runs and readings, member by member as the made up one does. `loopmath score study export --out FOLDER` writes a study of the log back as a folder.
+
+## 3. Check, fit and read
+
+```sh
+loopmath score study check judges-1
+loopmath score fit judges-1
+loopmath score judges judges-1
+```
+
+- `score study check` says what the study can tell, and what is missing before a fit can tell it.
+- `score fit` fits the quality and judge model. It can take minutes; `--engine laplace` is faster and rougher. It prints whether the fit converged. Do not read a fit that did not.
+- `score judges` gives each judge's bias, noise and cost, and how many repeats of each are worth paying for.
+
+More reads of a fit:
+
+```sh
+loopmath score rubric health judges-1
+loopmath score trust judges-1
+loopmath score steps judges-1
+```
+
+- `score rubric health`: the spread, overlap and weights of the criteria, and what a judge cannot read.
+- `score trust`: each arm's value and its chance to pass its gates, with intervals.
+- `score steps`: which step of a pipeline drives the final value.
+
+Both read the value file the study came with. Give another with `--value FILE`.
+
+## 4. What a person should score next
+
+```sh
+loopmath score labels judges-1 --mode pilot --n 20 --out plan.json
+loopmath score sheet blank --study judges-1 plan.json --out form.csv
+loopmath score sheet read --study judges-1 form.csv --plan plan.json
+```
+
+- `score labels` ranks what a person should score or compare next, for the most it teaches per minute.
+- `score sheet blank` writes the form of that plan. The form never names the candidate, so the person scores blind.
+- `score sheet read` takes the filled form back into the log.
+
+## Rules
+
+- A study's readings never decide an experiment, even when they are on the same runs.
+- `score fit` refuses a made up study unless `--allow-simulated` is given. Never pass it for the user's own data.
+- Report each judge's numbers with their intervals. Say "not measured" where the report shows a dash.
