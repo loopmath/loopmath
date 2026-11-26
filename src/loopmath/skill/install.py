@@ -183,7 +183,7 @@ def pointer_block(where: Placement, cwd: Path | None = None) -> str:
     """The marked AGENTS.md block: one entry, the skill's own description and where its file is."""
     when = description(skill_text("loopmath")).rstrip(".")
     lines = [BLOCK_BEGIN, "## loopmath", "",
-             "loopmath has one skill. Read it and follow it; `loopmath skill show` prints the same text.", "",
+             "loopmath has one skill. Read it and follow it; `loopmath self skill show` prints the same text.", "",
              f"- {when}: `{_block_path(where, where.skill_md('loopmath'), cwd)}`"]
     return "\n".join(lines) + f"\n{BLOCK_END}\n"
 
@@ -329,7 +329,7 @@ def _blocked(paths: list[str]) -> str:
     listed = "\n".join(f"  {p}" for p in paths)
     return ("nothing installed: these files are in the way, and loopmath did not write them (no manifest entry, "
             f"and not a file it ships):\n{listed}\n"
-            "Move each one aside (for example `mv PATH PATH.mine`), then run `loopmath skill install` again.")
+            "Move each one aside (for example `mv PATH PATH.mine`), then run `loopmath self skill install` again.")
 
 
 def _entry(result: dict, rel: str, path: Path | str, action: str) -> None:

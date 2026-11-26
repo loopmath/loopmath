@@ -1,4 +1,4 @@
-"""`loopmath doctor`: what loopmath can see on this machine (spec 02, section 5).
+"""`loopmath self doctor`: what loopmath can see on this machine (spec 02, section 5).
 
 Six checks, each `ok`, `warn` or `fail`:
   logs     Claude Code and Codex log roots, files in total and in the scan window
@@ -10,7 +10,7 @@ Six checks, each `ok`, `warn` or `fail`:
            loopmath writes, and the job skills 0.3.3 and older installed that are still on disk
 
 Nothing here opens a network connection (the daily update check runs after the command, from
-cli.main). Log files are read through the
+`loopmath.cmd.main`). Log files are read through the
 parse cache, which doctor keeps up to date in the store's cache folder (the
 report's `cache` says where and how large); it writes nothing else there, and
 creates the store folder only when it is missing. Codex auth files are never
@@ -37,7 +37,7 @@ from . import install as _install
 
 SCAN_DAYS = 30
 VERSION_TIMEOUT_S = 10
-INSTALL = "loopmath skill install"  # the command that installs the skill, as a check says it
+INSTALL = "loopmath self skill install"  # the command that installs the skill, as a check says it
 
 
 def _check(name: str, status: str, summary: str, **detail) -> dict:
@@ -157,7 +157,8 @@ def check_root(home: Path) -> dict:
 def check_fit(home: Path, now: float) -> dict:
     latest = home / "fits" / "latest"
     if not latest.exists():
-        return _check("fit", "warn", "no fit yet: run `loopmath fit` (or `loopmath onboard`)", present=False)
+        return _check("fit", "warn", "no fit yet: run `loopmath self refit` (or `loopmath adapters onboard`)",
+                      present=False)
     at, stamp = _fit_time(latest)
     age_s = max(0.0, now - stamp)
     try:

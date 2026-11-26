@@ -1,7 +1,7 @@
-"""`eval simulate`: a synthetic study with known truth.
+"""`score simulate` (`eval simulate` in loopmath 0.4): a synthetic study with known truth.
 
-    loopmath eval simulate SPEC --out DIR [--seed N] [--json]
-    loopmath eval simulate --list
+    loopmath score simulate SPEC --out DIR [--seed N] [--json]
+    loopmath score simulate --list
 
 SPEC is a spec file (`loopmath.eval-sim/1`) or a catalog name (the catalog lives in `specs/`). The command
 writes a study folder: `runs.jsonl`, `scores.jsonl`, `pairs.jsonl` and `items.jsonl` as needed, the matching

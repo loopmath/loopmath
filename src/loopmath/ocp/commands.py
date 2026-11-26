@@ -182,7 +182,7 @@ def migrate(args: argparse.Namespace) -> int:
                 _print_rows(row["findings"], sys.stderr)
             elif row["warnings"]:
                 print(f"{row['in']}: migrated from {row['from']} with {_plural(row['warnings'], 'warning')} "
-                      "(run 'loopmath ocp validate' on the result)", file=sys.stderr)
+                      "(run 'python3 -m loopmath.ocp.conformance' on the result)", file=sys.stderr)
     else:
         for row in rows:
             if "error" in row:

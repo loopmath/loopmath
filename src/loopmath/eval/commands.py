@@ -45,7 +45,8 @@ STRUCTURE_HELP = ("covariance form: full, diag or factor:K (default: full up to 
 
 def not_built(args: argparse.Namespace) -> int:
     """What every stub's `run(args)` returns: one line on stderr and exit code 3."""
-    print(f"loopmath eval {getattr(args, 'eval_command', '')}: not built yet".replace(" :", ":"), file=sys.stderr)
+    name = getattr(args, "eval_command", "")
+    print(f"{name}: not built yet" if name else "not built yet", file=sys.stderr)
     return EXIT_NOT_IMPLEMENTED
 
 

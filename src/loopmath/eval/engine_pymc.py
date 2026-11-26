@@ -75,7 +75,7 @@ import numpy as np
 
 from .commands import not_built
 
-INSTALL = ("loopmath eval fit needs the optional modelling extra (PyMC). "
+INSTALL = ("loopmath score fit --engine pymc needs the optional modelling extra (PyMC). "
            "Install it with: pip install 'loopmath[bayes]'")
 NAME = "pymc"
 PERSON_SIGMA = 0.04   # the half-normal scale of a person's call noise on a linear or fraction dimension
@@ -88,7 +88,7 @@ _EMPTY_ARCHIVE = b"!<arch>\n"
 
 
 def run(args: argparse.Namespace) -> int:
-    """Not a command. `eval fit` calls `sample`."""
+    """Not a command. `score fit` calls `sample`."""
     return not_built(args)
 
 

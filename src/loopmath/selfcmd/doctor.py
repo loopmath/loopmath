@@ -13,7 +13,7 @@ from ..contracts.fold import fold
 from ..contracts.lines import KINDS
 from ..skill import doctor
 
-INSTALL = "loopmath self skill install"
+INSTALL = doctor.INSTALL  # the command that installs the skill, as a check says it
 
 
 def report(home: Path, log: Any, store: Any, prices: Any, progress: Callable[[str], None] | None = None,

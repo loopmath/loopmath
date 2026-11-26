@@ -210,7 +210,7 @@ def test_a_newer_version_is_one_line_on_stderr_only_on_a_terminal(on, monkeypatc
     tty = Tty()
     update.after_command(["task-types"], stream=tty)
     assert tty.getvalue() == (f"loopmath {NEWER} is out (you have {__version__}): uv tool upgrade loopmath, "
-                              "then loopmath skill install\n")
+                              "then loopmath self skill install\n")
     piped = io.StringIO()
     update.after_command(["task-types"], stream=piped)
     assert piped.getvalue() == "" and on["calls"] == 1
@@ -391,7 +391,7 @@ def test_update_failed_exits_1_and_refresh_asks_again(on, capsys):
 
 
 def test_update_asks_even_with_the_automatic_check_off(on, monkeypatch, capsys):
-    """The opt-out stops the check after each command; `loopmath update` is asked for by name."""
+    """The opt-out stops the check after each command; `loopmath self update` is asked for by name."""
     monkeypatch.setenv("LOOPMATH_NO_UPDATE_CHECK", "1")
     assert main(["self", "update", "--json"]) == 0 and on["calls"] == 1
 
@@ -420,6 +420,6 @@ def test_doctor_names_a_skill_this_loopmath_would_not_write(on, monkeypatch, tmp
     check = doctor.check_skill(None, None)
     assert check["status"] == "warn" and check["summary"] == (
         f"claude-code user has a loopmath skill that differs from the one loopmath {__version__} writes: "
-        "run `loopmath skill install --target claude-code --scope user`")
+        "run `loopmath self skill install --target claude-code --scope user`")
     install.install("claude-code", "user")
     assert doctor.check_skill(None, None)["status"] == "ok"

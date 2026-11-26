@@ -1,10 +1,10 @@
 """The generic run log `loopmath.harness-runs/0.1` and its importer (spec/harness-runs.md, docs/adapters.md).
 
 One JSON line per rollout: the task, the harness that ran it, the outcome and the cost. `to_ocp` turns a row
-into an OCP v0.3 run that `loopmath run import` stores, or, for a row naming a flow and given that flow, an OCP
-0.4 run of the flow's arm; `to_ocp_rows` converts several rows at once. The harness2 reader
-(`loopmath.adapters.harness2`) writes these rows, and so can any tool or a hand A/B. Nothing in loopmath's model
-path imports this package.
+into an OCP v0.3 run, which the store holds once `loopmath record add` writes the row to the log, or, for a row
+naming a flow and given that flow, an OCP 0.4 run of the flow's arm; `to_ocp_rows` converts several rows at once.
+The harness2 reader (`loopmath.adapters.harness2`) writes these rows, and so can any tool or a hand A/B. Nothing in
+loopmath's model path imports this package.
 """
 
 from __future__ import annotations

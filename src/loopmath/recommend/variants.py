@@ -33,8 +33,8 @@ TEXT_NOTE = ("harness variants: {n} priced in --json; their chances, costs per a
              "success effects that are not calibrated: spec/harness.md section 9")
 TEXT_NONE = "harness variants: none could be priced; not_priced in --json says why"
 ROLE_WORDS = {"default_pick": "default pick", "goal": "goal"}
-REFIT = ("this fit does not list the configurations the variant's runs used; run `loopmath fit` to price it on "
-         "them")
+REFIT = ("this fit does not list the configurations the variant's runs used; run `loopmath self refit` to price "
+         "it on them")
 
 
 def _r6(d: dict) -> dict:

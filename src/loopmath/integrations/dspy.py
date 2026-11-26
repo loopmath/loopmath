@@ -190,9 +190,10 @@ def rows(parent_scores: Sequence[Any], child_scores: Sequence[Any], *, parent_us
     `i<i>`. Binary scores become verdicts (`outcome.accepted`), graded ones a score named `metric`. Row ids are
     `parent-<i>` and `child-<i>`, after `<experiment>:` when an experiment is given, so the rows of two
     experiments never share an id (or a run id). Without one the ids repeat from one comparison to the next,
-    so rows of more than one comparison kept in one file or one store need a distinct `experiment` each:
-    `loopmath run import` refuses a run it holds with other content and takes an identical one as already
-    stored. The rows work as they are with `loopmath gate` and `loopmath adapt harness-runs`."""
+    so rows of more than one comparison kept in one file or one log need a distinct `experiment` each:
+    the log counts an identical row once, and of two rows with one id and other content it keeps the earlier
+    (`loopmath record check` names the other). The rows work as they are with `loopmath record add` and
+    `loopmath adapters adapt harness-runs`."""
     p, c = _pairs_given(parent_scores, child_scores)
     return _rows(p, c, parent_usd=parent_usd, child_usd=child_usd, ids=ids, kind=kind, experiment=experiment)
 

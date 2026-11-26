@@ -409,8 +409,8 @@ E005 = [
     ("flow", "the store takes run documents; this is a flow document (kind 'flow'), which the flow commands read"),
     ("neither", "the store takes OCP 0.4 run documents that name a flow (run.flow) or state control.checks; this "
                 "one does neither, so write it as OCP 0.3"),
-    ("0.2", "the store takes OCP 0.3 documents, got '0.2' (run 'loopmath ocp migrate')"),
-    ("0.5", "the store takes OCP 0.3 documents, got '0.5' (run 'loopmath ocp migrate')"),
+    ("0.2", "the store takes OCP 0.3 documents, got '0.2' (run 'loopmath ocp-old migrate')"),
+    ("0.5", "the store takes OCP 0.3 documents, got '0.5' (run 'loopmath ocp-old migrate')"),
     ("none", "the store takes OCP 0.3 documents, got None"),
 ]
 

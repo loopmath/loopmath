@@ -93,7 +93,7 @@ def other_design(meta: dict) -> str | None:
         return None
     by = "an older" if isinstance(version, int) and version < DESIGN_VERSION else "another"
     return (f"fit {meta.get('fit') or '?'} is from design version {version} (made by {by} loopmath) and this "
-            f"loopmath reads version {DESIGN_VERSION}; run `loopmath fit` for a new fit")
+            f"loopmath reads version {DESIGN_VERSION}; run `loopmath self refit` for a new fit")
 
 
 def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VERSION) -> str | None:
@@ -102,15 +102,16 @@ def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VE
     listed there. None when it has options and every one is known."""
     head = f"fit {fit_id or '?'} is from design version {version} (made by another loopmath)"
     if not options:
-        return f"{head} with no model options, which this loopmath does not write; run `loopmath fit` for a new fit"
+        return (f"{head} with no model options, which this loopmath does not write; run `loopmath self refit` for a "
+                "new fit")
     keys = sorted(str(k) for k in options if k not in MODEL_OPTIONS)
     if keys:
         return (f"{head} with the model option{'s' if len(keys) > 1 else ''} {', '.join(f'`{k}`' for k in keys)}, "
-                "which this loopmath does not know; run `loopmath fit` for a new fit")
+                "which this loopmath does not know; run `loopmath self refit` for a new fit")
     for key, value in options.items():
         if value not in MODEL_OPTIONS[key]:
             return (f"{head} with the model option `{key}` = {json.dumps(value, default=str)}, a value this "
-                    "loopmath does not know; run `loopmath fit` for a new fit")
+                    "loopmath does not know; run `loopmath self refit` for a new fit")
     return None
 
 
