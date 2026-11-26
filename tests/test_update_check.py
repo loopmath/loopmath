@@ -297,7 +297,8 @@ def test_exit_codes_of_failed_commands_and_of_help_are_kept(on, monkeypatch, cap
     monkeypatch.setattr(sys, "stderr", tty)
     with pytest.raises(SystemExit) as exc:
         main(["--version"])
-    assert exc.value.code == 0  # loopmath.cmd stops at --version before the check runs, as at --help
+    # loopmath.cmd stops at --version before the check runs, as at --help: a version print asks pypi.org nothing
+    assert exc.value.code == 0 and on["calls"] == 0
     with pytest.raises(SystemExit) as exc:
         main(["no-such-command"])
     assert exc.value.code == 2
