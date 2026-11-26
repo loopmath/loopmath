@@ -25,9 +25,16 @@ class Spent:
         self.home = home
 
     def runs(self) -> list[dict[str, Any]]:
+        """The rows of the log's runs, then each open file whose run the log does not hold yet, as open. A file whose
+        run is in the log is a finish cut short after its line was written; the log's row is the one counted."""
         rows = self.history.rows()
+        logged = {r.get("run") for r in rows}
         for doc in live.open_runs(self.home):
-            rows.append(R.index_row(doc))
+            row = R.index_row(doc)
+            if row.get("run") in logged:
+                continue
+            row["state"] = R.OPEN
+            rows.append(row)
         return rows
 
     def _read(self, run: str) -> dict[str, Any]:

@@ -65,53 +65,63 @@ def question_key(core: Any, as_of: dict[str, Any]) -> str:
 def make(args: Any, app: Any) -> tuple[dict[str, Any], Any]:
     """(the sealed answer, the recommendation it holds). Raises Stop."""
     from ...contracts import answers, pipeline
-    from ...output import EXIT_NOT_FOUND, EXIT_USER
+    from ...output import EXIT_LOCKED, EXIT_NOT_FOUND, EXIT_USER
     from ...recommend import commands as rc
     from ...recommend import engine, storeread
     from ...route import spend as spending
     from ...route.history import LogHistory
     from ..common import Stop
 
-    pipeline.refresh(app)
-    as_of = answers.plain_as_of(app.store.as_of)
-    history = LogHistory(app.store, app.home)
-    try:
-        task, id_given = rc.task_from_args(args)
-        conf = storeread.Conf.load(app.home) if app.home is not None else storeread.Conf({})
-        rule = rc.rule_from_args(args, conf)
-        cap = conf.float("budget.usd")
-        spent = 0.0 if cap is None else spending.spend(app.store, app.home,
-                                                       conf.get("budget.period", "month") or "month")["usd"]
-        settings = rc.settings_from(conf, args, spent, cap)
-        models = rc.model_list(args.models)
-    except rc.NotFound as exc:
-        raise Stop(str(exc), EXIT_NOT_FOUND) from None
-    except ValueError as exc:
-        raise Stop(str(exc), EXIT_USER) from None
-    live = app.live_belief()
-    core = getattr(live, "state", live)  # the carried search reads more of the main belief than the interface
-    key = question_key(core, as_of)
-    try:
-        usual, usual_from = rc.resolve_usual(history, conf, task, args.usual, models)
-        recorded = [c for c, _ in storeread.recorded_configs(history, task.type, task.repo)[0]]
-        if usual_from == "default" and recorded:
-            asked = task if id_given else rc.question_task(task, key, rule, recorded)
-            best = rc.reference_for(core, asked, rule, recorded, models)
-            if best is not None:
-                usual, usual_from = best, "recorded"
-        user = [rc.workflow_file_config(p, usual) for p in args.workflow or []]
-        configs = rc.candidate_configs(task, usual, conf, models, user + rc.store_user_configs(history, usual),
-                                       recorded)
-        asked = task if id_given else rc.question_task(task, key, rule, [usual, *(c for c, _ in configs)])
-        rec = engine.recommend(core, asked, rule, usual=usual, usual_from=usual_from, configs=configs,
-                               settings=settings, diff=rc.diff_fn(), keep=[*(u.id for u in user),
-                                                                            *(r.id for r in recorded)],
-                               offered=rc.offered_models(conf, models), own_runs=storeread.own_runs(history))
-        rec.task = task
-    except rc.NotFound as exc:
-        raise Stop(str(exc), EXIT_NOT_FOUND) from None
-    except ValueError as exc:
-        raise Stop(str(exc), EXIT_USER) from None
+    # The belief and the history are read again when the store moves while they are read, as `pipeline` makes an
+    # answer again, so the answer's `as_of` names the state its evidence is of (D9).
+    for _ in range(pipeline.TRIES):
+        pipeline.refresh(app)
+        as_of = answers.plain_as_of(app.store.as_of)
+        history = LogHistory(app.store, app.home)
+        try:
+            task, id_given = rc.task_from_args(args)
+            conf = storeread.Conf.load(app.home) if app.home is not None else storeread.Conf({})
+            rule = rc.rule_from_args(args, conf)
+            cap = conf.float("budget.usd")
+            spent = 0.0 if cap is None else spending.spend(app.store, app.home,
+                                                           conf.get("budget.period", "month") or "month")["usd"]
+            settings = rc.settings_from(conf, args, spent, cap)
+            models = rc.model_list(args.models)
+        except rc.NotFound as exc:
+            raise Stop(str(exc), EXIT_NOT_FOUND) from None
+        except ValueError as exc:
+            raise Stop(str(exc), EXIT_USER) from None
+        live = app.live_belief()
+        core = getattr(live, "state", live)  # the carried search reads more of the main belief than the interface
+        if answers.plain_as_of(app.store.as_of) != as_of:  # the belief read a later log: read it all again
+            continue
+        key = question_key(core, as_of)
+        try:
+            usual, usual_from = rc.resolve_usual(history, conf, task, args.usual, models)
+            recorded = [c for c, _ in storeread.recorded_configs(history, task.type, task.repo)[0]]
+            if usual_from == "default" and recorded:
+                asked = task if id_given else rc.question_task(task, key, rule, recorded)
+                best = rc.reference_for(core, asked, rule, recorded, models)
+                if best is not None:
+                    usual, usual_from = best, "recorded"
+            user = [rc.workflow_file_config(p, usual) for p in args.workflow or []]
+            configs = rc.candidate_configs(task, usual, conf, models, user + rc.store_user_configs(history, usual),
+                                           recorded)
+            asked = task if id_given else rc.question_task(task, key, rule, [usual, *(c for c, _ in configs)])
+            rec = engine.recommend(core, asked, rule, usual=usual, usual_from=usual_from, configs=configs,
+                                   settings=settings, diff=rc.diff_fn(), keep=[*(u.id for u in user),
+                                                                                *(r.id for r in recorded)],
+                                   offered=rc.offered_models(conf, models), own_runs=storeread.own_runs(history))
+            rec.task = task
+        except rc.NotFound as exc:
+            raise Stop(str(exc), EXIT_NOT_FOUND) from None
+        except ValueError as exc:
+            raise Stop(str(exc), EXIT_USER) from None
+        if answers.plain_as_of(app.store.as_of) == as_of:
+            break
+    else:
+        raise Stop(f"the log moved {pipeline.TRIES} times while the pick was read, so there is none", EXIT_LOCKED,
+                   "try again")
     core_payload = rec.payload()
     body: dict[str, Any] = {"task": rc.task_block(rec.task, core), "asked_task": asked.id, "rule": core_payload["rule"],
                             "fit": fit_block(live, core)}

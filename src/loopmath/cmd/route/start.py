@@ -254,6 +254,8 @@ def run(args: Any, app: Any) -> int:
     started = now_iso()
     docs = [R.new_doc(run_id=ident, task=task, cfg_ocp=c, source=source, rec=args.pick, rule=rule, slate=slate,
                       started_at=started) for ident, c, (_, source) in zip(ids, ocp, chosen)]
+    for doc in docs:
+        doc["ocp"] = live.OCP  # new_doc writes the carried store's 0.3; route's runs are 0.4 (D20)
     try:
         paths = live.keep(app.home, docs)
     except (OSError, ValueError) as exc:

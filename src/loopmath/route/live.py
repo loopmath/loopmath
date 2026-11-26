@@ -1,23 +1,27 @@
 """Open runs: kept under the home, outside the log, until they finish (D1). At finish, one run line with its document
 goes into the log.
 
-An open run is the OCP document that `route start` made (`store.runs.new_doc`), in `<home>/route/open/<run>.json`.
-`finish` closes it: every piece that has no attempt gets one with the run's status, the signals and dollars that were
-given are added, and the strict OCP check runs. A run that fails the check stays open. The closed document is written
-back first, then attached, then its line appended, and last the file moves to `<home>/route/finished/`. So a finish that
-stops half way is finished by running it again: the closed document is used as it was written.
+An open run is the OCP 0.4 document that `route start` made (`store.runs.new_doc`), in `<home>/route/open/<run>.json`.
+`finish` closes it as the carried finish does: the attempts that were observed stay as they are, a piece still queued or
+working takes the state of its last attempt or is canceled, the signals and dollars that were given are added, and the
+reported status is kept in the document for the run line. Then the OCP check runs; a run that fails it stays open. The
+closed document is written back first, then attached, then its line appended, and last the file moves to
+`<home>/route/finished/`. So a finish that stops half way is finished by running it again: the closed document is used
+as it was written. One finish of a run runs at a time, under a lock of its own.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from ..contracts import cost
 from ..contracts.lines import line_id
@@ -25,7 +29,9 @@ from ..harness_runs import rows
 from ..store import runs as R
 from ..store.ids import new_id, parse_ts, utc_iso
 
-OPEN, FINISHED = ("route", "open"), ("route", "finished")
+OPEN, FINISHED, LOCKS = ("route", "open"), ("route", "finished"), ("route", "locks")
+OCP = "0.4"  # the version of the run documents route writes (D20)
+LOCK_TIMEOUT_S = 30.0
 STATUSES = ("done", "failed")
 VERDICTS = ("accept", "reject", "pass", "fail", "error")
 TIERS = ("verified", "reported")
@@ -61,6 +67,41 @@ def path_of(home: Any, run: str, where: tuple[str, str] = OPEN) -> Path:
 
 def new_run_id() -> str:
     return new_id("run")
+
+
+@contextlib.contextmanager
+def run_lock(home: Any, run: str, timeout: float = LOCK_TIMEOUT_S) -> Iterator[None]:
+    """One finish of a run at a time: an exclusive lock on `<home>/route/locks/<run>.lock`, held from reading the open
+    run to moving it away. StoreLocked when another holds it for `timeout` seconds."""
+    import fcntl
+
+    from ..store.lock import StoreLocked
+
+    path = path_of(home, run, LOCKS).with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise StoreLocked(f"another finish of run {run} is running") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)  # which lets the lock go
+
+
+def end_of(given: str | None) -> str:
+    """The end of a run: the time given, else now, in UTC at the precision `utc_iso` writes. The end, the signals given
+    at finish and the finish event all take this one string. ValueError for a time that is not one."""
+    at = datetime.now().astimezone() if given is None else parse_ts(given)
+    if at is None:
+        raise ValueError(f"--ended-at: {given!r} is not a time")
+    return utc_iso(at)
 
 
 def _write(path: Path, doc: Mapping[str, Any], *, new: bool) -> None:
@@ -171,10 +212,30 @@ def is_closed(doc: Mapping[str, Any]) -> bool:
     return R.store_ext(dict(doc)).get("state") == R.FINISHED
 
 
+def settle(doc: dict[str, Any], now: str) -> None:
+    """What was left, settled as the carried finish settles it (`store.finish._settle_leftovers`): an attempt still
+    working or queued is settled unverified, an ended attempt with no end gets `now`, and a piece still working or
+    queued takes the state of its last attempt, or is canceled when it has none."""
+    for a in doc.get("attempts") or []:
+        if not isinstance(a, dict):
+            continue
+        if a.get("status") in ("working", "queued"):
+            a["status"] = "settled_unverified"
+            a.setdefault("outcome", {"result": "settled_unverified", "evidence": "asserted",
+                                     "reason": "not settled by the orchestrator before finish"})
+        if not a.get("ended_at") and a.get("status") in R.ATTEMPT_DONE:
+            a["ended_at"] = now
+    for n in doc.get("nodes") or []:
+        if isinstance(n, dict) and n.get("state") in ("working", "queued"):
+            atts = [a for a in doc.get("attempts") or [] if isinstance(a, dict) and a.get("node") == n.get("id")]
+            n["state"] = atts[-1].get("status") if atts else "canceled"
+
+
 def close(doc: dict[str, Any], *, status: str, ended_at: str, usd: float | None,
           signals: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The run closed: an attempt with `status` for each piece that has none, the signals, the dollars, `ended_at` and
-    the `run_finished` event. ValueError for a status or a time that cannot be."""
+    """The run closed: what was left settled (`settle`), the signals, the dollars as given, `ended_at`, the
+    `run_finished` event, and the reported `status`, kept for the run line. ValueError for a status or a time that
+    cannot be."""
     if status not in STATUSES:
         raise ValueError(f"a run ends {' or '.join(STATUSES)}; got {status!r}")
     run = doc.setdefault("run", {})
@@ -187,38 +248,29 @@ def close(doc: dict[str, Any], *, status: str, ended_at: str, usd: float | None,
     if usd is not None and not (math.isfinite(usd) and usd >= 0):
         raise ValueError("--usd is a number >= 0")
     end = utc_iso(ended)
-    have = {a.get("node") for a in doc.get("attempts") or [] if isinstance(a, dict)}
-    for node in doc.get("nodes") or []:
-        if not isinstance(node, dict) or node.get("id") in have:
-            continue
-        setting = R.piece_setting(doc, node["id"]) or {}
-        att = R.attempt_record(doc, att_id=new_id("att"), piece=node["id"], harness=setting.get("harness") or "command",
-                               model=(setting.get("model") or {}).get("raw") or "unknown", effort=setting.get("effort"),
-                               cwd=None, session=None, round_=1, cause="initial",
-                               started_at=run.get("started_at") or end)
-        att.update(status=status, ended_at=end, outcome={"result": status, "evidence": "reported"})
-        doc.setdefault("attempts", []).append(att)
-        node["state"] = status
-    for node in doc.get("nodes") or []:  # a piece that was planned and never ran
-        if isinstance(node, dict) and node.get("state") in ("working", "queued"):
-            node["state"] = "canceled"
+    settle(doc, end)
     for s in signals:
         R.merge_signals(doc, [s])
         R.add_event(doc, "signal_observed", at=s["observed_at"], detail=f"{s['kind']} {s['name']}")
     if usd is not None:
-        run.setdefault("ext", {})[cost.COST_KEY] = cost.record(round(float(usd), 6), cost.PAID, None)
+        run.setdefault("ext", {})[cost.COST_KEY] = cost.record(float(usd), cost.PAID, None)  # as given (contracts 3.7)
     run["ended_at"] = end
     R.add_event(doc, "run_finished", at=end)
-    R.set_store_ext(doc, state=R.FINISHED)
+    R.set_store_ext(doc, state=R.FINISHED, status=status)
     return doc
 
 
 def problems(doc: Mapping[str, Any]) -> list[str]:
-    """The errors of the strict OCP check (0.3, or 0.4 for a run with a flow or checks)."""
-    from ..ocp.emit import validate_strict
+    """The errors of the strict OCP check of a run document (`ocp.emit.validate_strict`), except one: its E005, a store
+    rule and not an OCP one, refuses a 0.4 run that names no flow and states no workflow checks, and route's runs are
+    such 0.4 runs (D20). For those E005 is left out; every other check stands, E005 on any other document too."""
+    from ..ocp.emit import FLOW_VERSION, is_flow_document, validate_strict
 
+    plain = doc.get("ocp") == FLOW_VERSION and not is_flow_document(dict(doc))
     out = []
     for f in validate_strict(dict(doc)) or []:
+        if plain and f.get("code") == "E005":
+            continue
         f = dict(f) if isinstance(f, dict) else {"message": str(f)}
         level = str(f.get("severity") or f.get("level") or "").lower()
         code = str(f.get("code") or f.get("rule") or "")
@@ -228,7 +280,11 @@ def problems(doc: Mapping[str, Any]) -> list[str]:
 
 
 def status_of(doc: Mapping[str, Any]) -> str:
-    """`failed` when an attempt failed, else `done`."""
+    """The status the finish reported, kept in the closed document; for a document closed without one, `failed` when
+    an attempt failed, else `done`."""
+    held = R.store_ext(dict(doc)).get("status")
+    if held in STATUSES:
+        return held
     return "failed" if any(isinstance(a, dict) and a.get("status") == "failed"
                            for a in doc.get("attempts") or []) else "done"
 
@@ -248,8 +304,15 @@ def run_line(doc: Mapping[str, Any], sha: str) -> dict[str, Any]:
 
 def finish(app: Any, run: str, *, status: str, ended_at: str, usd: float | None,
            signals: Sequence[Mapping[str, Any]]) -> Finished:
-    """Close an open run and write its line. NotOpen, ValueError (the run stays open), OSError, or RuntimeError when
-    the log refused the line or kept moving."""
+    """Close an open run and write its line, under the run's lock (`run_lock`) from reading it to moving it away.
+    NotOpen, ValueError (the run stays open), OSError, StoreLocked, or RuntimeError when the log refused the line or
+    kept moving."""
+    with run_lock(app.home, run):
+        return _finish(app, run, status=status, ended_at=ended_at, usd=usd, signals=signals)
+
+
+def _finish(app: Any, run: str, *, status: str, ended_at: str, usd: float | None,
+            signals: Sequence[Mapping[str, Any]]) -> Finished:
     home = app.home
     doc = load(home, run)
     again = is_closed(doc)

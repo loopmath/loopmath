@@ -19,14 +19,18 @@ def pick_answers(store: Any) -> list[dict[str, Any]]:
 
 def row_of(document: Mapping[str, Any]) -> dict[str, Any]:
     """The history row of a run of the log. Every run in the log is finished, and its dollars are those the store
-    worked out for it (`contracts.cost.run_usd`)."""
+    worked out for it (`contracts.cost.run_usd`). When those are unknown, the budget still reads what the carried index
+    gave: the sum over the priced attempts and the count of the rest (`store.runs.run_cost`)."""
     doc = dict(document)
     row = R.index_row(doc)
     run = doc.get("run") or {}
     usd, _ = cost.run_usd(doc)
+    known, missing = usd, 0
+    if usd is None:
+        part = R.run_cost(doc)
+        known, missing = (part["usd_known"] if part["priced"] else None), max(1, part["unpriced"])
     row.update(state=R.FINISHED, finished_at=run.get("ended_at") or row.get("started_at"), cost_usd=usd,
-               cost_usd_known=usd, attempts_not_costed=0 if usd is not None else max(1, row.get("attempts_not_costed")
-                                                                                       or 0))
+               cost_usd_known=known, attempts_not_costed=missing)
     if "tokens" not in row:
         row["tokens"] = R.run_cost(doc)["tokens"]
     return row

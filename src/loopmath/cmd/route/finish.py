@@ -30,7 +30,7 @@ def run(args: Any, app: Any) -> int:
     from ...contracts import cost
     from ...output import EXIT_NOT_FOUND, EXIT_USER, fmt_usd
     from ...route import live
-    from ..common import Stop, emit, now
+    from ..common import Stop, emit
 
     import math
 
@@ -45,8 +45,8 @@ def run(args: Any, app: Any) -> int:
             raise Stop("name the run with --run" + (f"; the open runs are {', '.join(map(str, held))}" if held
                                                     else "; no run is open"), EXIT_USER)
         ident = held[0]
-    at = args.ended_at or now()
     try:
+        at = live.end_of(args.ended_at)  # one time, at one precision, for the end, these signals and the event
         doc = live.load(app.home, ident)
         rule = resolve_rule_or_default(doc)
         signals = [live.signal(ident, "verdict", name, value, tier, at=at)
