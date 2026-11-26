@@ -114,29 +114,6 @@ def test_empty_bundle_dir_reads_as_no_runs(tmp_path):
     assert manifest(tmp_path)["sources"] == {}
 
 
-def test_shipped_bundle_is_small_valid_and_consistent():
-    from loopmath.priors.validate import validate_bundle_doc
-
-    m = manifest(SHIPPED)
-    if not m.get("sources"):
-        pytest.skip("no bundle built in this checkout")
-    total = 0
-    for name, entry in m["sources"].items():
-        path = SHIPPED / entry["file"]
-        total += path.stat().st_size
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            docs = [json.loads(line) for line in fh if line.strip()]
-        assert len(docs) == entry["runs"], name
-        for doc in docs:
-            assert doc["run"]["task"]["source"]["kind"] == name
-            errors = [f for f in validate_bundle_doc(doc)[0] if f["level"] == "error"]
-            assert errors == [], (doc["run"]["id"], errors[:2])
-            text = json.dumps(doc)
-            assert "/Users/" not in text and "\u2014" not in text
-    assert total == m["size_bytes"] < 5_000_000
-    assert not m.get("problems")
-
-
 # ---- the run summary
 
 MEMBERS = {"text": ["text"], "number": [5], "null": [None], "list": [[]], "true": [True], "two": ["x", 7]}

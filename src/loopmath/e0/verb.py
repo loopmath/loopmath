@@ -1,16 +1,12 @@
-"""`loopmath research analyze-e0` arguments, importable without the walkdown.
+"""`loopmath analyze-e0` arguments, for the old command line only.
 
-The walkdown in cli_e0 draws figures, so importing it pulls in pandas and
-matplotlib: half a second on every command, and a font-cache build of ten
-seconds or more the first time matplotlib runs on a machine. Registering the
-verb from here means only `analyze-e0` itself pays for that. It is registered
-with or without matplotlib, so `--help` and the README agree; without the `e0`
-extra, running it says which extra to install.
+The E0 walkdown left loopmath with the research plugin, which runs it as `loopmath research analyze-e0`. The old command
+line (`cli.py`) still registers the old top-level name from here, so this module keeps its arguments, and running it
+says where the walkdown went. It goes with the old command line.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 
 E0_HINT = "analyze-e0 draws figures and needs the e0 extra: pip install 'loopmath[e0]'"
@@ -29,10 +25,10 @@ def register(sub, *, listed: bool = True) -> None:
     p.set_defaults(func=_analyze)
 
 
-def _analyze(args) -> int:
-    if importlib.util.find_spec("matplotlib") is None:
-        print(f"error: {E0_HINT}", file=sys.stderr)
-        return 1
-    from .cli_e0 import analyze
+MOVED = ("analyze-e0 left loopmath with the rest of the E0 walkdown: the research plugin (loopmath-research) "
+         "runs it as `loopmath research analyze-e0`")
 
-    return analyze(args)
+
+def _analyze(args) -> int:
+    print(f"error: {MOVED}", file=sys.stderr)
+    return 1

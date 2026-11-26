@@ -4,12 +4,12 @@
   document with no nodes and no attempts for an empty one.
 - `run attempt` takes the harness and model from the run's configuration for the piece, as it already took the
   effort, so a run opened from a recommendation (or with `--set`) needs only `--piece`.
-- `verify-receipts --json` prints one JSON object, for the store's receipts and for a research ledger.
+- `verify-receipts --json` prints one JSON object, for the store's receipts and for a research ledger (the ledger's
+  tests left with the research plugin: plugins/research/tests/test_receipts.py).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -99,34 +99,3 @@ def test_verify_receipts_json_on_the_store(store, capsys):
     assert obj["schema"] == "loopmath.verify-receipts/1" and obj["ok"] is True
     assert (obj["checked"], obj["scored"], obj["waiting"], obj["failed"]) == (0, 0, 0, [])
     assert obj["message"].startswith("OK: no receipts yet")
-
-
-def _ledger(tmp_path: Path, tamper: bool = False) -> Path:
-    prereg = tmp_path / "PREREG.md"
-    prereg.write_text("# Frozen experiment\n", encoding="utf-8")
-    digest = hashlib.sha256(prereg.read_bytes()).hexdigest()
-    (tmp_path / "FROZEN.txt").write_text(f"{digest}  {prereg.name}\n", encoding="utf-8")
-    if tamper:
-        prereg.write_text("tampered\n", encoding="utf-8")
-    ledger = tmp_path / "e2-receipts.jsonl"
-    ledger.write_text(json.dumps({"timestamp": "2026-08-31T10:00:00Z", "task": "T10", "arm": "X",
-                                  "spend_usd": 0.25, "cap_usd": 1}) + "\n", encoding="utf-8")
-    return ledger
-
-
-def test_verify_receipts_json_on_a_ledger(tmp_path, capsys):
-    assert main(["verify-receipts", str(_ledger(tmp_path)), "--json"]) == 0
-    obj = json.loads(capsys.readouterr().out)
-    assert obj["ok"] is True and obj["ledger"]["receipts"] == 1 and obj["ledger"]["spend_usd"] == 0.25
-    assert obj["message"].startswith("OK: 1 receipts")
-
-
-def test_verify_receipts_json_on_a_bad_ledger(tmp_path, capsys):
-    assert main(["verify-receipts", str(_ledger(tmp_path, tamper=True)), "--json"]) == 1
-    obj = json.loads(capsys.readouterr().out)
-    assert obj["ok"] is False and obj["exit"] == 1 and obj["message"] == "FAIL: prereg hash mismatch for PREREG.md"
-
-
-def test_verify_receipts_text_is_unchanged(tmp_path, capsys):
-    assert main(["verify-receipts", str(_ledger(tmp_path))]) == 0
-    assert capsys.readouterr().out == "OK: 1 receipts, 1 task-arms, $0.25 spend; prereg hash verified (PREREG.md)\n"

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopmath-research"
+version = "0.1"
+description = "loopmath's own research code: the E1 research fit, the E0 walkdown and the prior bundle build"
+requires-python = ">=3.11"
+dependencies = ["loopmath"]
+
+# `research fit` and `research transfer-test` use the PyMC engine; they say so when it is missing.
+# `research analyze-e0` writes figures. loopmath itself needs neither.
+[project.optional-dependencies]
+bayes = ["pymc>=5", "pytensor", "arviz", "h5netcdf"]
+e0 = ["matplotlib"]
+
+[project.entry-points."loopmath.plugins"]
+research = "loopmath_research:join"
+
+[tool.setuptools.packages.find]
+where = ["src"]

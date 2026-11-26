@@ -3,8 +3,8 @@
 - `gate`, the harness-part estimates (`recommend --harness-variants` and `--harness`, `posterior --level
   harness`), `adapt harness2` and the ADE adapters say "experimental" in their help and in the README.
 - `check-change` is not marked experimental, in its help or in the README.
-- `scan`, `prior build` and `research` are off `loopmath --help`, `loopmath prior --help` and the README, and stay
-  callable by name.
+- `scan`, `prior build` and `research` are off `loopmath --help`, `loopmath prior --help` and the README; `scan` stays
+  callable by name, and the other two left with the research plugin (plugins/research/tests/test_research_cli.py).
 """
 
 from __future__ import annotations
@@ -88,10 +88,7 @@ def test_prior_build_is_off_the_prior_help(capsys):
 
 
 @pytest.mark.parametrize("argv, words", [
-    (["scan"], "Scanning is implicit"),
-    (["research"], "research data folders"),
-    (["research", "fit"], "sweep run records"),
-    (["prior", "build"], "Rebuild the packaged prior bundle"),
+    (["scan"], "Scanning is implicit"),  # `research` and `prior build` left with the research plugin, and their cases
 ])
 def test_hidden_commands_stay_callable_by_name(capsys, argv, words):
     assert words in _help(capsys, *argv)

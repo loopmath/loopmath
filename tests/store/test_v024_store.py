@@ -184,8 +184,7 @@ def test_verify_receipts_checks_the_store_without_an_argument(tmp_path, capsys, 
     out = capsys.readouterr().out
     assert code == 1 and out.startswith("FAIL: 2 of 3 receipt(s)")
     assert "rct_zz: its id 'rct_other' is not its file name" in out and f"{bad}: cost_in_interval is True" in out
-    code = loopmath_cli.main(["verify-receipts", "e2-receipts.jsonl"])  # a research ledger: named explicitly
-    assert code == 1 and "cannot read ledger" in capsys.readouterr().out
+    # A research ledger, named explicitly, is the research plugin's: plugins/research/tests/test_receipts.py
 
 
 def test_verify_receipts_passes_receipts_that_run_start_and_run_finish_wrote(tmp_path, capsys, monkeypatch):

@@ -65,12 +65,6 @@ def test_registered_commands_parse(argv):
     assert callable(args.func)
 
 
-def test_research_verbs_moved():
-    pytest.importorskip("loopmath.fit")
-    with pytest.raises(SystemExit):
-        cli.main(["research", "--help"])
-
-
 def test_task_types_json(capsys):
     assert cli.main(["task-types", "--json"]) == 0
     obj = json.loads(capsys.readouterr().out)
