@@ -16,7 +16,7 @@ import time
 import pytest
 
 from loopmath.app import build
-from loopmath.contracts import builders, lines, testing
+from loopmath.contracts import builders, lines, prices, testing
 from loopmath.contracts.canon import canonical, sha256
 from loopmath.contracts.interfaces import Log
 from loopmath.contracts.testing import a_row, a_score, an_input
@@ -400,9 +400,48 @@ def test_two_files_of_one_name_are_told_apart(tmp_path):
             file.write(b"{broken\n{torn")
     log = FolderLog([tmp_path / "a", tmp_path / "b"])
     assert ids(log) == {"r-a", "r-b"} and codes(log) == ["line_refused"] * 2 + ["torn_line"] * 2
-    for name in "ab":
-        assert sum(os.path.realpath(tmp_path / name / "runner.jsonl") in w["text"] for w in log.diagnostics()) == 2
+    for n in (1, 2):  # by what the files hold
+        assert sum(f"{n}/runner.jsonl" in w["text"] for w in log.diagnostics()) == 2
+    assert not any(os.path.realpath(tmp_path) in w["text"] for w in log.diagnostics())
     assert FolderLog([tmp_path / "b", tmp_path / "a"]).stamp() == log.stamp()
+
+
+def test_two_files_of_one_name_are_named_with_no_path_in_what_an_answer_holds(tmp_path, monkeypatch):
+    """Found at integration: their full paths went into `as_of.files` and into the stamp, and a full path holds the
+    user's home folder. The same files in another place gave another stamp, also when the folders sort the other way
+    there (the review)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    roots = [tmp_path / "one" / "log", tmp_path / "two" / "deeper" / "log"]
+    moved = [tmp_path / "elsewhere" / "b", tmp_path / "elsewhere" / "a"]  # the copy of the first sorts last
+    for n, root in enumerate(roots):
+        for folder in (root, moved[n]):
+            put(folder / "runner.jsonl", a_row(f"r-{n}"))
+    app = build({"log": FolderLog}, home=tmp_path / "root", logs=roots)
+    as_of = app.store.refresh(app.log, prices.load())
+    assert [f["name"] for f in as_of["files"]] == ["1/runner.jsonl", "2/runner.jsonl"]
+    text = json.dumps([as_of, app.log.snapshot().files])
+    assert str(tmp_path) not in text and os.path.realpath(tmp_path) not in text and os.path.expanduser("~") not in text
+    assert as_of["log"] == app.log.stamp() == FolderLog(roots).stamp() == FolderLog(roots[::-1]).stamp()
+    assert FolderLog(moved).stamp() == FolderLog(moved[::-1]).stamp() == as_of["log"]  # so no path is in the stamp
+    mixed = [roots[0], moved[1]]  # as in the review: the same two files, one of them read from its copy
+    assert FolderLog(mixed).stamp() == FolderLog(mixed[::-1]).stamp() == as_of["log"]
+
+
+def test_a_file_that_shares_its_name_keeps_it_as_it_grows(tmp_path):
+    put(tmp_path / "a" / "runner.jsonl", a_row("r-a"), a_row("r-a2"))
+    put(tmp_path / "b" / "runner.jsonl", a_row("r-b"))
+    log = FolderLog([tmp_path / "a", tmp_path / "b"])
+
+    def counts():
+        return {f["name"]: f["lines"] for f in log.snapshot().files}
+
+    before = counts()
+    assert sorted(before) == ["1/runner.jsonl", "2/runner.jsonl"] and sorted(before.values()) == [1, 2]
+    growing, still = (name for lines_now in (1, 2) for name, n in before.items() if n == lines_now)
+    for n in range(2, 9):
+        with open(tmp_path / "b" / "runner.jsonl", "ab") as file:
+            file.write(lines.to_bytes(a_row(f"r-b{n}")))
+        assert counts() == {growing: n, still: 2}
 
 
 def test_a_folder_named_twice_is_one_folder(tmp_path):

@@ -9,7 +9,7 @@ import pytest
 
 from loopmath import cmd
 from loopmath.app import build
-from loopmath.contracts import builders, fakes, lines, prices, project, readings, state, testing
+from loopmath.contracts import answers, builders, fakes, lines, pipeline, prices, project, readings, state, testing
 from loopmath.contracts.testing import a_row, a_score
 from loopmath.log import FolderLog
 
@@ -305,8 +305,42 @@ def test_check_holds_the_rows_against_each_other_as_rows_check_does(shell):
         a_run("again", arm="old"), a_run("moved", arm="old", task="t2", pair="t1#2")))
     texts = " / ".join(p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree"))
     assert "2 harness identities" in texts and "'v1' (row one)" in texts and "'v2' (row two)" in texts
-    assert "rows three and again" in texts or "rows again and three" in texts
+    assert "three" not in texts and "again" not in texts  # the contract keeps the second as an extra run of the key
     assert "on 2 tasks" in texts and "row moved" in texts
+
+
+def test_two_machines_that_took_the_same_key_and_ran_it_are_no_problem(shell):
+    """Found at integration: two machines, each with a log of its own, took the same key and each made a good run of it.
+    The contract keeps the second run as an extra run of the key, and `record check` exited 1 for good. An extra run is
+    still held against the others in every other check."""
+    shell.define()
+    answer = pipeline.next_answer(shell.app, "exp-1")
+    other = shell.root / "machine-2"
+    for n, (folders, who) in enumerate((([other, shell.folder], "machine-2"), ([shell.folder], "machine-1"))):
+        take = answers.take_line(answer, by=who, at=f"2026-11-0{n + 1}T00:00:00+00:00", now=answer["as_of"], writer=who)
+        handed = take["runs"][0]
+        assert FolderLog(folders, writer=who).append([take, a_run(handed["id"], arm=handed["arm"],
+                                                                  task=handed["task_id"], pair=handed["pair"])]).ok
+    both = ("--log", shell.folder, "--log", other)
+    found = shell.json("record", "check", *both)
+    assert found["ok"] and found["problems"] == [] and found["lines"]["run"] == 2
+    FolderLog([other], writer="machine-2").append([a_run("third", arm=handed["arm"], task=handed["task_id"],
+                                                         pair=handed["pair"], harness="v2")])
+    texts = [p["text"] for p in named(shell.json("record", "check", *both, code=1), "rows_disagree")]
+    assert len(texts) == 1 and "harness 'v2' (row third) and none on rows" in texts[0]
+
+
+def test_the_pair_of_an_extra_run_is_still_held_to_one_task(shell):
+    """From the review: run a names no block, so its block is `t1@a`, and run b, which names that block, is an extra run
+    of a's key. Run c names that block on another task: a pair is one task."""
+    shell.define()
+    alone = {k: v for k, v in a_run("a").items() if k != "pair"}
+    shell("record", "add", shell.file(alone, a_run("b", pair="t1@a"), a_run("c", arm="old", task="t2", pair="t1@a")))
+    found = shell.json("record", "check", code=1)
+    assert {p["code"] for p in found["problems"]} == {"rows_disagree"}
+    texts = [p["text"] for p in found["problems"]]
+    assert len(texts) == 1 and "pair 't1@a'" in texts[0] and "on 2 tasks" in texts[0]
+    assert "'t1' (row b)" in texts[0] and "'t2' (row c)" in texts[0]
 
 
 def test_a_failed_run_and_the_run_that_replaces_it_are_no_problem(shell):
@@ -316,7 +350,7 @@ def test_a_failed_run_and_the_run_that_replaces_it_are_no_problem(shell):
     assert shell.json("record", "check")["ok"]
     shell("record", "add", shell.file(a_run("four", replaces="three")))
     found = shell.json("record", "check", code=1)
-    assert {p["code"] for p in found["problems"]} == {"replaces_not_failed", "rows_disagree"}
+    assert {p["code"] for p in found["problems"]} == {"replaces_not_failed"}  # and four is an extra run of the key
 
 
 def test_check_names_a_folder_that_is_not_there(shell):

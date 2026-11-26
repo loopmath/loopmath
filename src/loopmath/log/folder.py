@@ -17,7 +17,6 @@ import shutil
 import stat
 import tempfile
 import weakref
-from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
@@ -100,9 +99,7 @@ class FolderLog:
                 read.append((path, path.read_bytes()))
             except OSError as exc:  # one that was listed and is gone was not read either
                 problems.append(_unreadable(path, exc))
-        names = Counter(path.name for path, _ in read)  # two folders may each hold a file of one name
-        found = lines.read([(_shown(p.name if names[p.name] == 1 else os.path.realpath(p)), data) for p, data in read],
-                           attached)
+        found = lines.read([(_shown(name), data) for name, (_, data) in zip(_names(read), read)], attached)
         found.problems = warnings.unique(found.problems + problems)
         return found, read
 
@@ -254,6 +251,23 @@ def file_name(name: str) -> str:
     of the whole of it, after a sign that no safe name has."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip(".-")[:100]
     return safe if safe == name and name else f"{safe or 'writer'}~{sha256(name.encode('utf-8', 'surrogatepass'))[:16]}"
+
+
+def _names(files: Sequence[tuple[Path, bytes]]) -> list[str]:
+    """What each file of lines is called in the log: its name. When several folders hold a file of that name, each is
+    the name after its number among those, counted in the order of what they hold, byte by byte: `2/runner.jsonl`.
+    No path is in it, since it goes into answers and into the stamp, and the same files have the same names wherever
+    the folders are and in whatever order they are given. A file only grows, and the first byte where two files differ
+    stays put, so each keeps its number as they grow; copies that are the same have numbers next to each other."""
+    held: dict[str, list[int]] = {}
+    for n, (path, _) in enumerate(files):
+        held.setdefault(path.name, []).append(n)
+    out = [path.name for path, _ in files]
+    for name, each in held.items():
+        if len(each) > 1:
+            for number, n in enumerate(sorted(each, key=lambda n: files[n][1]), 1):
+                out[n] = f"{number}/{name}"
+    return out
 
 
 def _unreadable(path: Path, exc: OSError) -> dict[str, Any]:

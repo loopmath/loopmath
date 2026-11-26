@@ -14,39 +14,59 @@ warnings.register("rows_disagree", "{text}", "Correct what is wrong under a new 
 warnings.register("score_off_scale", "score {id!r} of run {run} by judge {judge} is not used: {why}",
                   "Score the run again, on the scale and in the direction the experiment states.")
 
+Counted = list[tuple[str, state.Run, state.Counted]]  # each run of an experiment, its experiment and how it counts
+
 
 def check(log: Any) -> dict[str, Any]:
     """The check of a log, as data. `problems` are warnings, and none of them means that all is well."""
     held = log.snapshot()
     linked = lines.resolve(held.lines, log.attached)
-    problems = warnings.unique([*held.problems, *linked.warnings(), *_rows(held.of(["run"]), linked),
-                                *_not_listed(linked), *_off_scale(linked, log.attached)])
+    counted = _counted(linked)
+    problems = warnings.unique([*held.problems, *linked.warnings(), *_rows(held.of(["run"]), linked, counted),
+                                *_not_listed(counted), *_off_scale(linked, log.attached)])
     return {"schema": "loopmath.record_check/1", "ok": not problems, "stamp": held.stamp, "files": held.files,
             "lines": {kind: len(held.of([kind])) for kind in lines.KINDS}, "waiting_for_a_file": len(held.held),
             "waiting": len(linked.waiting), "duplicates": held.duplicates, "unknown_members": held.unknown,
             "problems": problems}
 
 
-def _rows(rows: list[Line], linked: Linked) -> list[dict[str, Any]]:
-    """The five checks of `rows check`. A failed run that was replaced is no second run of its key."""
+def _rows(rows: list[Line], linked: Linked, counted: Counted) -> list[dict[str, Any]]:
+    """The five checks of `rows check`. A failed run that was replaced is no second run of its key. Nor is a good run
+    that the contract keeps as an extra run of its key, as when two machines took the same key: it is left out where the
+    runs of one candidate on one pair are counted, and held against the others in every other check, the one of a pair
+    on two tasks too."""
+    extra = {run.id for _, run, how in counted if state.EXTRA in how.counts}
     kept = [row for row in rows if line_id(row) not in linked.replaced and ("run", line_id(row)) not in linked.refused]
-    found = check_log(kept, [line_id(row) for row in kept])  # it names a row by its id
-    return [warnings.make("rows_disagree", text=text) for text in found["problems"]]
+    places = [line_id(row) for row in kept]  # it names a row by its id
+    # The check of a pair on two tasks reads every row, and only it reads the task. The rest read the rows with no task,
+    # and with no pair for an extra run, as a pair holds one run of each candidate and an extra run is no second one.
+    on_tasks = check_log([{"id": str(n), **{k: row.get(k) for k in ("experiment", "pair", "task_id")}}
+                          for n, row in enumerate(kept)], places)
+    rest = check_log([{**row, "id": line_id(row), "task_id": None, **({"pair": None} if line_id(row) in extra else {})}
+                      for row in kept], places)
+    return [warnings.make("rows_disagree", text=text) for text in [*rest["problems"], *on_tasks["problems"]]]
 
 
-def _not_listed(linked: Linked) -> list[dict[str, Any]]:
+def _not_listed(counted: Counted) -> list[dict[str, Any]]:
     """The runs of a candidate or on a task that their experiment does not list."""
+    out = []
+    for ident, run, how in counted:
+        if state.UNDECLARED in how.counts:
+            out.append(warnings.make("candidate_not_listed", run=run.id, candidate=run.arm, experiment=ident))
+        if state.UNKNOWN_TASK in how.counts:
+            out.append(warnings.make("task_not_listed", run=run.id, task=run.task, experiment=ident))
+    return out
+
+
+def _counted(linked: Linked) -> Counted:
+    """Each run of an experiment, with its experiment and how it counts (`state.classify`)."""
     out = []
     for ident, experiment in linked.experiments.items():
         runs = [state.fact(row, line_id(row) not in linked.not_failed) for row in linked.runs.values()
                 if row.get("experiment") == ident]
         takes = state.takes_of([d for d in linked.decisions if d.get("experiment") == ident])
         counted = state.classify(runs, experiment, takes)
-        for run in runs:
-            if state.UNDECLARED in counted[run.id].counts:
-                out.append(warnings.make("candidate_not_listed", run=run.id, candidate=run.arm, experiment=ident))
-            if state.UNKNOWN_TASK in counted[run.id].counts:
-                out.append(warnings.make("task_not_listed", run=run.id, task=run.task, experiment=ident))
+        out += [(ident, run, counted[run.id]) for run in runs]
     return out
 
 
