@@ -16,7 +16,7 @@ def add(group: Any) -> None:
     parser.add_argument("--candidates", type=int, metavar="N", help="how many candidates, the base counted "
                         "(default: 2)")
     parser.add_argument("--gain", type=float, metavar="G", default=0.1, help="the gain in quality to find, on 0 "
-                        "to 1 (default: 0.1); under cost_per_accepted it raises the share of runs accepted; the "
+                        "to 1 (default: 0.1); under cost_per_accepted, the rise in the share of runs accepted; the "
                         "margin goal reads a candidate as good and 30%% cheaper")
     parser.add_argument("--power", type=float, metavar="P", default=0.8, help="the share of experiments that must "
                         "find it (default: 0.8)")
@@ -59,15 +59,21 @@ def run(args: Any, app: Any) -> int:
 
 def text(held: dict[str, Any]) -> str:
     """The answer in words, with the measured rows."""
-    what = "a candidate 30% cheaper and as good" if held["goal"] == "cheapest_within_margin" else \
-        f"a gain of {held.get('gain_read', held['gain']):g} in quality"
+    gain = held.get("gain_read", held["gain"])
+    if held["goal"] == "cheapest_within_margin":
+        what = "a candidate 30% cheaper and as good"
+    elif held["goal"] == "cost_per_accepted":
+        what = f"a rise of {gain:g} in the share of runs accepted"
+    else:
+        what = f"a gain of {gain:g} in quality"
     cut = next((r.get("effect") for r in held["rows"] if r.get("effect") is not None), None)
     if held["goal"] == "cost_per_accepted" and cut is not None:
-        what += f" ({cut:.0%} fewer dollars for each accepted result)"
+        what += f" ({cut:.0%} fewer dollars for each accepted result, on average)"
     out = [f"{held['goal']}, {held['candidates']} candidates, {what}:"]
     if held["blocks"] is not None:
         out.append(f"  {held['blocks']} blocks ({held['runs']} runs) found it in at least {held['power']:.0%} of "
-                   f"experiments, with a wrong adoption in at most {held['error_rate']:.0%} when nothing is better")
+                   f"experiments; the line aims at wrong adoptions in {held['error_rate']:.0%} of experiments when "
+                   f"nothing is better (a target: docs/error-rates.md gives the measured rates)")
     else:
         out.append(f"  {held['why']}")
     if held["sure_stated"]:

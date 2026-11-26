@@ -2,11 +2,13 @@
 gain and budget, and what that took in runs and dollars. `experiment size` reads it.
 
 A row is measured on the study's truths (`truths.py`, family `one_best`): one candidate better than the base by the
-gain in quality, the others the same as the base; with `cheapest_within_margin`, one candidate as good and 30%
-cheaper. `effect` says what that is worth under the goal: quality points, or the share of dollars saved (under
-`cost_per_accepted`, the higher quality raises the share of runs accepted, and so cuts the dollars for each). The
-budget is in blocks: one run of each candidate on one task. `found` is the share of experiments that adopted the
-better one.
+planted gain in quality, the others the same as the base; with `cheapest_within_margin`, one candidate as good and
+30% cheaper. `gain` is what the better candidate gains in the goal's own score, as the truths of the row's seeds
+have it, on average: quality points, or under `cost_per_accepted` the rise in the share of runs accepted (the planted
+gain is before the pass mark, so the share rises by a different amount on each seed; `planted` keeps it). `effect`
+is what that is worth under the goal, on average over the seeds: quality points, or the share of dollars saved (a
+run, or an accepted result). The budget is in blocks: one run of each candidate on one task. `found` is the share of
+experiments that adopted the better one.
 """
 
 from __future__ import annotations
@@ -22,29 +24,29 @@ POWER = 0.8
 
 # Filled from the study (`tests/errors/errors_study.py size`): one row per goal, candidates, gain and budget.
 SIZE_FIELDS = ("goal", "candidates", "form", "gain", "effect", "blocks", "runs", "paths", "found", "false_adopt",
-               "runs_mean", "usd_mean")
+               "runs_mean", "usd_mean", "planted")
 SIZE: list[dict[str, Any]] = [dict(zip(SIZE_FIELDS, row)) for row in (
-    ("best_under_cost", 2, "line", 0.05, 0.05, 8, 16, 100, 0.06, 0, 16.0, 16.02),
-    ("best_under_cost", 2, "line", 0.05, 0.05, 16, 32, 100, 0.26, 0, 30.16, 30.14),
-    ("best_under_cost", 2, "line", 0.05, 0.05, 30, 60, 100, 0.53, 0, 49.96, 50.13),
-    ("best_under_cost", 2, "line", 0.1, 0.1, 8, 16, 100, 0.19, 0, 16.0, 16.02),
-    ("best_under_cost", 2, "line", 0.1, 0.1, 16, 32, 100, 0.66, 0, 27.2, 27.3),
-    ("best_under_cost", 2, "line", 0.1, 0.1, 30, 60, 100, 0.89, 0, 36.84, 37.09),
-    ("best_under_cost", 4, "line", 0.1, 0.1, 30, 120, 60, 0.8333, 0, 86.08, 86.28),
-    ("best_under_cost", 8, "line", 0.1, 0.1, 30, 240, 20, 0.85, 0, 173.15, 171.81),
-    ("cheapest_within_margin", 2, "line", None, 0.3, 8, 16, 100, 0.09, 0, 16.0, 13.64),
-    ("cheapest_within_margin", 2, "line", None, 0.3, 16, 32, 100, 0.6, 0, 28.24, 24.02),
-    ("cheapest_within_margin", 2, "line", None, 0.3, 30, 60, 100, 0.91, 0, 41.08, 35.1),
-    ("cheapest_within_margin", 4, "line", None, 0.3, 30, 120, 60, 0.8333, 0, 88.67, 82.59),
-    ("cheapest_within_margin", 8, "line", None, 0.3, 30, 240, 20, 0.85, 0, 182.45, 174.33),
-    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 8, 16, 100, 0.02, 0, 16.0, 16.02),
-    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 16, 32, 100, 0.12, 0, 31.2, 31.17),
-    ("cost_per_accepted", 2, "accepted", 0.05, 0.1671, 30, 60, 100, 0.14, 0, 57.12, 57.3),
-    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 8, 16, 100, 0.05, 0, 16.0, 16.02),
-    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 16, 32, 100, 0.22, 0, 30.32, 30.32),
-    ("cost_per_accepted", 2, "accepted", 0.1, 0.2797, 30, 60, 100, 0.36, 0, 53.12, 53.4),
-    ("cost_per_accepted", 4, "accepted", 0.1, 0.2797, 30, 120, 60, 0.1833, 0, 115.0, 115.59),
-    ("cost_per_accepted", 8, "accepted", 0.1, 0.2797, 30, 240, 20, 0.4, 0, 221.95, 220.23),
+    ("best_under_cost", 2, "line", 0.05, 0.05, 8, 16, 100, 0.06, 0, 16.0, 16.02, 0.05),
+    ("best_under_cost", 2, "line", 0.05, 0.05, 16, 32, 100, 0.26, 0, 30.16, 30.14, 0.05),
+    ("best_under_cost", 2, "line", 0.05, 0.05, 30, 60, 100, 0.53, 0, 49.96, 50.13, 0.05),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 8, 16, 100, 0.19, 0, 16.0, 16.02, 0.1),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 16, 32, 100, 0.66, 0, 27.2, 27.3, 0.1),
+    ("best_under_cost", 2, "line", 0.1, 0.1, 30, 60, 100, 0.89, 0, 36.84, 37.09, 0.1),
+    ("best_under_cost", 4, "line", 0.1, 0.1, 30, 120, 60, 0.8333, 0, 86.08, 86.28, 0.1),
+    ("best_under_cost", 8, "line", 0.1, 0.1, 30, 240, 20, 0.85, 0, 173.15, 171.81, 0.1),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 8, 16, 100, 0.09, 0, 16.0, 13.64, None),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 16, 32, 100, 0.6, 0, 28.24, 24.02, None),
+    ("cheapest_within_margin", 2, "line", None, 0.3, 30, 60, 100, 0.91, 0, 41.08, 35.1, None),
+    ("cheapest_within_margin", 4, "line", None, 0.3, 30, 120, 60, 0.8333, 0, 88.67, 82.59, None),
+    ("cheapest_within_margin", 8, "line", None, 0.3, 30, 240, 20, 0.85, 0, 182.45, 174.33, None),
+    ("cost_per_accepted", 2, "accepted", 0.106, 0.175, 8, 16, 100, 0.02, 0, 16.0, 16.02, 0.05),
+    ("cost_per_accepted", 2, "accepted", 0.106, 0.175, 16, 32, 100, 0.12, 0, 31.2, 31.17, 0.05),
+    ("cost_per_accepted", 2, "accepted", 0.106, 0.175, 30, 60, 100, 0.14, 0, 57.12, 57.3, 0.05),
+    ("cost_per_accepted", 2, "accepted", 0.2046, 0.2903, 8, 16, 100, 0.05, 0, 16.0, 16.02, 0.1),
+    ("cost_per_accepted", 2, "accepted", 0.2046, 0.2903, 16, 32, 100, 0.22, 0, 30.32, 30.32, 0.1),
+    ("cost_per_accepted", 2, "accepted", 0.2046, 0.2903, 30, 60, 100, 0.36, 0, 53.12, 53.4, 0.1),
+    ("cost_per_accepted", 4, "accepted", 0.2029, 0.2878, 30, 120, 60, 0.1833, 0, 115.0, 115.59, 0.1),
+    ("cost_per_accepted", 8, "accepted", 0.1973, 0.2831, 30, 240, 20, 0.4, 0, 221.95, 220.23, 0.1),
 )]
 
 
@@ -59,8 +61,13 @@ def size_table(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) ->
         if not paths:
             continue
         counted = replay.count(paths, rule).to_dict()
-        out.append({"goal": cell.goal, "candidates": cell.n, "form": cell.form, "effect": effect(paths[0].facts),
-                    "gain": None if cell.goal == "cheapest_within_margin" else cell.gain,
+        rises = [p.facts.quality[p.facts.best] - p.facts.quality[p.facts.base] for p in paths if p.facts.best]
+        worth = [e for e in (effect(p.facts) for p in paths) if e is not None]
+        margin = cell.goal == "cheapest_within_margin"
+        out.append({"goal": cell.goal, "candidates": cell.n, "form": cell.form,
+                    "gain": None if margin or not rises else round(sum(rises) / len(rises), 4),
+                    "effect": round(sum(worth) / len(worth), 4) if worth else None,
+                    "planted": None if margin else cell.gain,
                     "blocks": cell.blocks or DEFAULT_BLOCKS, "runs": (cell.blocks or DEFAULT_BLOCKS) * cell.n,
                     "paths": counted["paths"], "found": counted["found_rate"],
                     "false_adopt": counted["false_adopt"], "runs_mean": counted["runs_mean"],

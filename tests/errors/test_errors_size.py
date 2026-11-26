@@ -92,3 +92,25 @@ def test_the_effect_is_said_in_the_goal_s_terms():
     assert 0.1 < size.effect(truths.facts(cell, truths.truth_of(cell, 0))) < 0.5  # fewer dollars per accepted result
     assert size.effect(truths.facts(truths.Cell("best_under_cost", "equal", 2),
                                     truths.truth_of(truths.Cell("best_under_cost", "equal", 2), 0))) is None
+
+
+def test_size_rows_are_labelled_by_what_the_seeds_planted(tmp_path):
+    """Under dollars per accepted result the planted gain is in quality before the pass mark; the share of runs
+    accepted rises by a different amount on each seed. A row says the mean rise and the mean saving."""
+    from loopmath.errors import study, truths
+    from loopmath.errors.record import Path
+
+    cell = truths.Cell("cost_per_accepted", "one_best", 2, "accepted", gain=0.1)
+    seeds, shares, cuts = (20_000, 20_001, 20_002), [], []
+    for seed in seeds:
+        facts = truths.facts(cell, truths.truth_of(cell, seed))
+        shares.append(facts.quality["c1"] - facts.quality["c0"])
+        cuts.append(size.effect(facts))
+        look = {"nth": 1, "planned": 8, "made": 60, "scored": 60, "usd": 60.0, "end": True, "base_ok": True,
+                "all_ok": True, "none": 0.0, "c": {"c1": [0.999, True, -0.999]}}
+        study._write(tmp_path, Path(cell, seed, facts, [look], 60, 60.0))
+    assert len({round(x, 3) for x in shares}) == 3 and min(shares) > 0.1
+    row = size.size_table(tmp_path, [(cell, seeds)])[0]
+    assert row["gain"] == pytest.approx(sum(shares) / 3, abs=1e-4)
+    assert row["effect"] == pytest.approx(sum(cuts) / 3, abs=1e-4)
+    assert row["planted"] == 0.1
