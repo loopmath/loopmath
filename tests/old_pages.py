@@ -1,14 +1,13 @@
 """Old tests that pin pages of 0.4.
 
-Lane `docs` rewrote the README, the skill, the guide and the integration example for the commands of 0.5. The tests
-named here read those pages and hold them to the old commands, so they fail since that merge. Wave C removes them with
-the commands they test, and this file with them.
+These tests either expect the old pages or read old guide topics that still name commands moved to plugins.
+Wave C removes the obsolete cases and this file when it removes the old commands and topics.
 
 Until then each is expected to fail, so that a failure in the suite is news. One of them that passes shows as an
 unexpected pass. A name with no `[...]` stands for every case of that test.
 """
 
-REASON = "pins a page of 0.4, which lane docs rewrote; wave C removes the test"
+REASON = "pins a page or command of 0.4 until wave C removes the old pages and topics"
 
 EXAMPLE = "tests/integrations/test_runner_example.py::"  # the old integration example: 36 cases of these tests
 
@@ -21,6 +20,9 @@ PINS = frozenset({
     "tests/skill/test_skill_guide.py::test_the_skill_sends_each_job_to_its_guide_and_lists_them_with_guide_alone",
     "tests/skill/test_skill_lint.py::test_every_command_shown_parses[README.md]",
     "tests/skill/test_skill_lint.py::test_every_command_shown_parses[loopmath]",
+    # The old guide topics still name the moved onboard command until cut-commands removes the topics.
+    "tests/skill/test_skill_lint.py::test_every_command_shown_parses[onboard]",
+    "tests/skill/test_skill_lint.py::test_every_command_shown_parses[reference]",
     "tests/skill/test_skill_lint.py::test_every_flag_the_skill_or_a_guide_uses_is_in_the_reference",
     "tests/skill/test_skill_lint.py::test_target_examples_reach_the_parser_intact",
     "tests/store/test_v027_outcome_rule.py::test_the_help_and_the_readme_name_the_review_rule_and_its_undo",

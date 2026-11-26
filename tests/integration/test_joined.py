@@ -819,7 +819,9 @@ def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(
 
 REPO = Path(__file__).resolve().parents[2]
 OWN = ("adapters", "harness", "ocp-old", "research")  # loopmath's own plugins (`plugins/README.md`)
-LEAVES = ("loopmath.harness", "loopmath.adapters", "loopmath.graph", "loopmath.onboard", "loopmath.e0")
+# Core readers still use parts of harness, graph, onboard and e0. These old plugin imports must be gone.
+LEAVES = ("loopmath.harness.tune", "loopmath.adapters", "loopmath.graph.labeler",
+          "loopmath.onboard.commands", "loopmath.e0.estimate")
 CUT = pytest.mark.capability(stage=3, station="cut-plugins")
 
 # One loop in a process of its own, which then says what it loaded and what it could still import.
@@ -832,12 +834,20 @@ from loopmath.kit.thin.seam import build
 
 played = run.play(Scenario(), lambda scratch: build({}, scratch), Path(sys.argv[1]))
 leaves = sys.argv[2:]
+core_packages = {".".join(name.split(".")[:2]) for name in leaves}
+loaded = set(sys.modules)  # looking up a dotted name can import its parent package
+
+def present(name):
+    parent = importlib.util.find_spec(name.rsplit(".", 1)[0])
+    return (parent is not None and parent.submodule_search_locations is not None
+            and importlib.util.find_spec(name) is not None)
+
 print(json.dumps({
     "verdict": played.verdict, "skipped": played.skipped, "rows": played.rows,
     "problems": [str(problem) for problem in played.problems],
-    "loaded": sorted(m for m in sys.modules if any(m == name or m.startswith(name + ".") for name in leaves)),
-    "there": [name for name in leaves if importlib.util.find_spec(name) is not None],
-    "plugins": sorted(m for m in sys.modules if m.startswith("loopmath_"))}))
+    "loaded": sorted(m for m in loaded if any(m == name or m.startswith(name + ".") for name in core_packages)),
+    "there": [name for name in leaves if present(name)],
+    "plugins": sorted(m for m in loaded if m.startswith("loopmath_"))}))
 """
 
 
