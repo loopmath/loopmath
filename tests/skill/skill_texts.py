@@ -14,7 +14,6 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from loopmath import cli
 from loopmath.skill import guide
 from loopmath.skill import install as inst
 
@@ -26,8 +25,8 @@ PLACEHOLDER = re.compile(r"[A-Z][A-Z_]*(\.\.\.)?")
 
 
 def texts() -> dict[str, str]:
-    """The packaged skill by its name, then each `loopmath guide` topic by its name (the reference last)."""
-    return {**{name: inst.skill_text(name) for name in inst.SKILLS}, **{t: guide.text(t) for t in guide.TOPICS}}
+    """The packaged skill by its name, then each `loopmath guide` topic by its name."""
+    return {**{name: inst.skill_text(name) for name in inst.SKILLS}, **{t: guide.guide_text(t) for t in guide.GUIDES}}
 
 
 def frontmatter(text: str) -> dict[str, str]:
@@ -39,25 +38,11 @@ def frontmatter(text: str) -> dict[str, str]:
     return out
 
 
-class _Built(Exception):
-    pass
-
-
 def parser() -> argparse.ArgumentParser:
-    """The real top-level parser, as `cli.main` builds it."""
-    real = argparse.ArgumentParser.parse_args
+    """The real top-level parser of the command line (`loopmath.cmd`), with no plugin."""
+    from loopmath.cmd.entry import parser as whole
 
-    def grab(self, *a, **k):
-        raise _Built(self)
-
-    argparse.ArgumentParser.parse_args = grab
-    try:
-        cli.main(["--help"])
-    except _Built as got:
-        return got.args[0]
-    finally:
-        argparse.ArgumentParser.parse_args = real
-    raise AssertionError("cli.main did not build a parser")
+    return whole()
 
 
 def subcommands(p: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
