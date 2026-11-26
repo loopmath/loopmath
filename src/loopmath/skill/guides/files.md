@@ -47,7 +47,7 @@ Schema `loopmath.next/1`.
 | `action` | `run`, `wait` or `stop` |
 | `runs` | with `run`: the runs to make, below |
 | `wait` | with `wait`: `reason`, and `blocking`, the runs it waits on |
-| `stop` | with `stop`: `verdict`, `candidate`, `goal`, `sure`, `line` (how sure it had to be), `claim` (which tasks it holds for), `grounds`, `checked`, `not_checked` |
+| `stop` | with `stop`: `verdict`, `candidate`, `goal`, `sure`, `line` (how sure it had to be), `looks` (the looks its line was read with, `{nth, planned}`; null when the policy states none), `claim` (which tasks it holds for), `grounds`, `checked`, `not_checked` |
 | `value`, `price_usd` | what the runs listed are worth, and what they cost, each `{usd, why}` |
 | `rests_on` | for each candidate, `own_runs`, `priced_runs`, `not_asked_runs`, `pooled_with`, `prior_only`; and counts of runs that did not count |
 | `spent` | `runs_usd`, `judging_usd`, and `unknown`, the runs with no dollars |
