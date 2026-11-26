@@ -14,6 +14,7 @@ import io
 import re
 import shlex
 from pathlib import Path
+from typing import Any
 
 from loopmath.cmd.entry import GROUPS, parser
 from loopmath.skill import guide
@@ -68,13 +69,11 @@ def texts() -> dict[str, str]:
     return out
 
 
-def plugin_parser(*names: str) -> argparse.ArgumentParser:
-    """The whole parser with plugins of loopmath's own attached, loaded from plugins/ in the repository."""
+def _plugins(names: tuple[str, ...]) -> Any:
+    """The `plugins` factory of an application that loads plugins of loopmath's own from plugins/ in the repository."""
     import sys
     from importlib.metadata import EntryPoint
 
-    from loopmath.app import build
-    from loopmath.cmd.self.plugins import attach
     from loopmath.plugin import load_plugins
 
     for need in (need for name in names for need in NEEDS.get(name, (name,))):
@@ -82,10 +81,45 @@ def plugin_parser(*names: str) -> argparse.ArgumentParser:
         if src not in sys.path:
             sys.path.append(src)
     points = [EntryPoint(name, f"loopmath_{name.replace('-', '_')}:join", "loopmath.plugins") for name in names]
+    return lambda: load_plugins(points)
+
+
+def plugin_parser(*names: str) -> argparse.ArgumentParser:
+    """The whole parser with plugins of loopmath's own attached, loaded from plugins/ in the repository."""
+    from loopmath.app import build
+    from loopmath.cmd.self.plugins import attach
+
     made = parser()
-    warnings = attach(made, build({"plugins": lambda: load_plugins(points)}))
+    warnings = attach(made, build({"plugins": _plugins(names)}))
     assert not warnings, warnings
     return made
+
+
+def run_page(lines: list[str], home: Path, *plugins: str) -> list[tuple[str, int, str]]:
+    """Run `loopmath` lines of a page in order, as a user runs them: in the current folder, each on its own
+    application with those plugins attached and the log under `home`. (line, exit code, what it printed) for each."""
+    from loopmath.app import build
+    from loopmath.cmd.entry import main
+
+    out = []
+    for line in lines:
+        words = shlex.split(line, comments=True)
+        assert words[0] == "loopmath", line
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            try:
+                code = main(words[1:], build({"plugins": _plugins(plugins)}, home=home))
+            except SystemExit as stop:
+                code = stop.code
+        out.append((line, code, printed.getvalue()))
+    return out
+
+
+def block_after(text: str, marker: str, language: str = "sh") -> str:
+    """The first fenced block in `language` after `marker` in `text`."""
+    found = re.compile(rf"^```{language}\n(.*?)^```", re.S | re.M).search(text, text.index(marker))
+    assert found, (marker, language)
+    return found.group(1)
 
 
 def parser_for(name: str) -> argparse.ArgumentParser:
@@ -184,4 +218,4 @@ def skipped(top: argparse.ArgumentParser | None = None) -> list[tuple[str, str]]
 
 __all__ = ["GROUPS", "ROOT", "DOCS", "HISTORICAL", "NOT_OURS", "PLUGIN_PAGES", "VERSION", "texts", "commands",
            "problems", "skipped", "subcommands", "waiting", "historical", "changelog_section", "parser", "parser_for",
-           "plugin_parser"]
+           "plugin_parser", "walk", "run_page", "block_after"]

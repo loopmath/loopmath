@@ -449,14 +449,49 @@ its vendor namespace and provenance.
 
 `loopmath adapters adapt harness2`, `loopmath adapters adapt harness-runs` and `loopmath adapters adapt plugin-eval` are run importers, not ADE adapters: they write one OCP v0.3 run per rollout (a task, a configuration, a score signal and a cost), where an adapter writes one OCP v0.2 document per selection. So are `loopmath adapters adapt openevolve` and `loopmath adapters adapt shinkaevolve` ([OpenEvolve and ShinkaEvolve](#openevolve-and-shinkaevolve)). `adapters adapt` routes the five names before the adapter lookup, and `list_adapters()` does not list them. `--model` is taken by plugin-eval (the model the suite ran on) and openevolve (the model for children whose usage names none) only; any other importer refuses it (exit 2).
 
+Each source below is a whole example with a rows file of its own: a second import into the same `--rows` file replaces the rows of the first. Runs recorded before their experiment is defined wait in the log until it is, so each example defines the experiment first.
+
+**harness2.** The rows name the experiment `h2-<16 hex>` that the summary prints.
+
 ```sh
-loopmath adapters adapt harness2 ~/harness2/runs --out ocp/ --rows rows.jsonl    # one <run id>.ocp.json per rollout, and the same runs as rows
-loopmath adapters adapt plugin-eval result.json --out ocp/ --rows rows.jsonl     # a claude plugin eval result (docs/plugin-eval.md)
-loopmath adapters adapt harness-runs runs.jsonl --out ocp/                       # any tool's loopmath.harness-runs/0.1 rows, as OCP runs
-loopmath record add rows.jsonl                                                   # the runs into the log; the same rows again change nothing
+loopmath adapters adapt harness2 ~/harness2/runs --out ocp/ --rows harness2.jsonl    # one <run id>.ocp.json per rollout, and the same runs as rows
+loopmath experiment define --file harness2-experiment.json
+loopmath record add harness2.jsonl                                                    # the same rows again change nothing
+loopmath describe
 ```
 
-A file of `loopmath.harness-runs/0.1` rows is what `loopmath record add` takes, so a tool that writes rows needs no importer to reach the log. The runs of the rows wait in the log until their experiment is defined (`loopmath experiment define --file FILE`; `loopmath guide check` gives the steps). For a plugin eval the importer writes that file beside the rows, as [Does my plugin pay?](plugin-eval.md) shows.
+`harness2-experiment.json` gives that id, the tasks of the rows, the three arms, and harness2's judge (`judge` in the namespace's `config.json`), whose score the rows carry as `judge`:
+
+```json
+{"id": "h2-7c04625ce4afeba9",
+ "tasks": {"ids": ["finance/task1", "finance/task2"]},
+ "candidates": [{"name": "base", "base": true}, {"name": "candidate"}, {"name": "adopted"}],
+ "goal": {"kind": "best_under_cost", "score": "judge"},
+ "scoring": [{"name": "judge", "scale": "fraction"}],
+ "judges": [{"id": "judge-model-x", "score": "judge"}]}
+```
+
+**A plugin eval result.** The importer writes the experiment file beside the rows: [Does my plugin pay?](plugin-eval.md) has the commands.
+
+**Rows another tool wrote.** A file of `loopmath.harness-runs/0.1` rows that name their experiment is what `loopmath record add` takes, with no importer. `adapters adapt harness-runs` only turns such rows into OCP runs.
+
+```sh
+loopmath experiment define --file experiment.json
+loopmath record add runs.jsonl
+loopmath describe
+loopmath adapters adapt harness-runs runs.jsonl --out ocp/                            # the same runs as OCP runs, if you want them
+```
+
+For the plugin evals example of `spec/harness-runs.md` (`spec/examples/harness-runs/plugin-evals.jsonl`), whose rows a test runner accepts or rejects, `experiment.json` is (`loopmath guide check` explains each member):
+
+```json
+{"id": "lint-plugin-eval-1",
+ "tasks": {"ids": ["lint-fix-12", "lint-fix-31", "rename-api-4"]},
+ "candidates": [{"name": "without", "base": true}, {"name": "with-lint-plugin"}],
+ "goal": {"kind": "cost_per_accepted", "score": "tests", "accept_at": 1},
+ "scoring": [{"name": "tests", "scale": "fraction"}],
+ "judges": [{"id": "pytest", "score": "tests"}]}
+```
 
 Each exits 0 when written, 1 when refused (nothing is written; an empty input is refused too) and 2 for a usage error or a missing input. An output that cannot be written (for example `--rows` under a file) also exits 1, with `"ok": false` under `--json`, but the run files counted in `written` are left in `--out`: read `written`. The summary names the experiments and each model whose runs stay unpriced (`loopmath self prices` checks the price table). Without `--json` and without `--out`, the documents go to stdout as JSON lines and the summary to stderr; with `--out`, the summary goes to stdout. With `--json`, stdout holds one JSON object, the summary, with the documents under `documents` when there is no `--out`. A refusal under `--json` is one JSON object on stdout with `"ok": false`, the error and the exit code. A row error names `<file>:<line>`; a harness2 row error names the rollout.
 
@@ -630,10 +665,11 @@ The ext members the run importers write:
 `loopmath adapters adapt openevolve` and `loopmath adapters adapt shinkaevolve` (experimental) turn an evolution run's program database into `loopmath.harness-runs/0.1` rows, one `mutator` stage per step, so a fit can say which model to give the mutator. Both were written from reading the tools' code at a pinned commit ([OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) at `34427bae`, [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve) at `8adc053a`); they read files only and never import or run either tool. No code, diff, prompt, reply or feedback reaches a row: ext holds ids, numbers and loopmath's own labels.
 
 ```sh
-loopmath adapters adapt openevolve path/to/openevolve_output --rows rows.jsonl   # or a checkpoint folder, or evolution_trace.jsonl
-loopmath adapters adapt shinkaevolve path/to/results_TIME --rows rows.jsonl      # or its programs.sqlite
-loopmath record add rows.jsonl
+loopmath adapters adapt openevolve path/to/openevolve_output --rows openevolve.jsonl   # or a checkpoint folder, or evolution_trace.jsonl
+loopmath adapters adapt shinkaevolve path/to/results_TIME --rows shinkaevolve.jsonl    # or its programs.sqlite
 ```
+
+These rows are an export only. They name an experiment but no `arm`, the candidate that ran, so `loopmath record add` refuses every one of them (exit 1).
 
 In loopmath 0.4, `fit` and then `recommend --role mutator` gave each model's dollars per improvement, and the pick. loopmath 0.5 has no command for that yet; `recommend --role` below says what it read.
 
