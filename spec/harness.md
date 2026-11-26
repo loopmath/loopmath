@@ -88,7 +88,7 @@ Nested `CLAUDE.md` and `AGENTS.md` files below the root are not read in 0.1. Nei
 ## 6. Python API
 
 ```python
-from loopmath import harness
+from loopmath import harness_record as harness
 harness.SCHEMA                     # "loopmath.harness/0.1"
 harness.EXT_KEY                    # "dev.loopmath.harness"
 harness.digest(path, layout="auto") -> str                       # "sha256:<hex>"
@@ -101,6 +101,8 @@ harness.run_record(doc) -> dict | None                           # the record on
 `record_from_tree` reads files and never runs anything. It never follows a symlink and never reads outside `path`.
 
 ## 7. Recording from the CLI
+
+These flags are loopmath 0.4's. In 0.5, `route finish` takes no `--harness`, and a row names its tree in `harness` (`harness-runs.md`).
 
 - `loopmath run record ... --harness PATH|auto|none` and `loopmath run finish ... --harness PATH|auto|none` write the record.
   - `PATH` is a tree.

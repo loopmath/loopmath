@@ -160,7 +160,7 @@ loopmath adapters adapt harness-runs runs.jsonl --out ocp/     # one <run id>.oc
 loopmath run import ocp/ --finish                      # store them; the same documents again change nothing
 ```
 
-- Without `--out`, the documents go to stdout as JSON lines and the summary to stderr. `--json` prints the import summary as one `loopmath.adapt.runs/1` object on stdout; without `--out` the documents are inside it, under `documents`, so stdout holds that one object.
+- Without `--out` or `--json`, the documents go to stdout as JSON lines and the summary to stderr; with `--out`, the summary goes to stdout. `--json` prints the import summary as one `loopmath.adapt.runs/1` object on stdout; without `--out` the documents are inside it, under `documents`, so stdout holds that one object.
   - The summary has `ok`, the counts, `experiments` (each named experiment with its number of runs) and `unpriced_models` (each model with runs left unpriced, the number and the reason).
   - A refusal under `--json` prints one object on stdout, `{"schema": "loopmath.adapt.runs/1", "ok": false, "importer": ..., "error": ..., "exit": n}`, and the error line on stderr.
 - `--experiment ID` fills the `experiment` of rows that have none. `--type` and `--repo` fill missing task fields. A `--type` that is not a loopmath task type, or an `--experiment` that is a path, exits 2.
