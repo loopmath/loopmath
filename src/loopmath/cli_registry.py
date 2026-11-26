@@ -560,19 +560,6 @@ def _add_recording(sub) -> None:
     q.set_defaults(func=_lazy("loopmath.store.commands:config_unset"))
 
 
-LABELER_KINDS = ("claude", "codex", "command")
-
-
-def labeler_spec(value: str) -> str:
-    """`--labeler`: `claude:<model>`, `codex:<model>`, `command:<cmd>` or `none`."""
-    kind, sep, rest = value.partition(":")
-    if value == "none" or (sep and kind in LABELER_KINDS and rest.strip()):
-        return value
-    raise argparse.ArgumentTypeError(
-        f"expected claude:<model>, codex:<model>, command:<cmd> or none, not {value!r}"
-    )
-
-
 # ---------------------------------------------------------------- learning
 def _add_learning(sub) -> None:
     p = sub.add_parser("fit", help="refit the belief from the prior bundle and your runs",
@@ -588,19 +575,6 @@ def _add_learning(sub) -> None:
     _common(p)
     p.set_defaults(func=_lazy("loopmath.belief.commands:fit"))
 
-    p = sub.add_parser("onboard", help="turn your Claude Code and Codex history into runs and a first fit",
-                       description="Reads your Claude Code and Codex history (read only), groups sessions, has the labeller you choose "
-                                   "name each task type, records one habit run per group, saves your usual workflow per task type "
-                                   "and repo, and runs a first fit. Reading the history uses up to 8 worker processes "
-                                   "(one per CPU); set LOOPMATH_WORKERS=1 to keep it in one process.")
-    p.add_argument("--since", default="90d", metavar="D", help="how far back to read: 90d, 12w, 36h or a date (default 90d)")
-    p.add_argument("--labeler", default=None, type=labeler_spec, metavar="claude:MODEL|codex:MODEL|command:CMD|none",
-                   help="what labels task types: a model through your own claude or codex CLI, your own command, or none; there is no default, and your choice is saved as config onboard.labeler")
-    p.add_argument("--yes", action="store_true", help="go ahead without asking, after showing the expected labelling cost")
-    p.add_argument("--dry-run", action="store_true", help="show what it would do: no labelling calls, no runs or fit written")
-    _common(p)
-    p.set_defaults(func=_lazy("loopmath.onboard.commands:onboard"))
-
     p = sub.add_parser("share", help="write the shareable part of your store to a file",
                        description="Keeps task types, features, workflows, settings, tokens, dollars and outcomes; "
                                    "repos, tasks and runs only as salted hashes; no titles, paths, commands, session ids or commits.")
@@ -612,16 +586,6 @@ def _add_learning(sub) -> None:
 
     p = sub.add_parser("prior", help="the shipped prior bundle: show, import-shared, remove-shared")
     ps = p.add_subparsers(dest="prior_command", required=True, metavar="{show,import-shared,remove-shared}")
-    # Hidden, as `plan` is: no help= keeps `build` out of `loopmath prior --help`; it stays callable by name.
-    q = ps.add_parser("build", description="Rebuild the packaged prior bundle from the sweep, E0 and RQ1 inputs. "
-                                           "It needs research data folders that do not ship with the package.")
-    q.add_argument("--out", default=None, metavar="DIR", help="where to write the bundle (required)")
-    q.add_argument("--sweep-dir", action="append", default=None, metavar="PATH", help="sweep results, one folder per batch; repeatable (default: LOOPMATH_SWEEP_DIR, one folder)")
-    q.add_argument("--e0-corpus", default=None, metavar="PATH", help="E0 corpus (default: LOOPMATH_E0_CORPUS)")
-    q.add_argument("--rq1-dir", default=None, metavar="PATH", help="RQ1 OCP documents (default: LOOPMATH_PRIOR_RQ1)")
-    q.add_argument("--lanes-dir", default=None, metavar="PATH", help="build lane rows (default: LOOPMATH_PRIOR_LANES)")
-    _common(q)
-    q.set_defaults(func=_lazy("loopmath.priors.commands:build"))
     q = ps.add_parser("show", help="what the packaged prior bundle holds and where it came from")
     _common(q)
     q.set_defaults(func=_lazy("loopmath.priors.commands:show"))
@@ -712,18 +676,12 @@ def _add_viewing(sub) -> None:
     q.add_argument("name", nargs="?", default="loopmath", metavar="NAME", help="loopmath, the one skill")
     q.set_defaults(func=_lazy("loopmath.skill.commands:show"))
 
-    p = sub.add_parser("ocp", help="validate or migrate OCP documents")
+    p = sub.add_parser("ocp", help="validate OCP documents")
     os_ = p.add_subparsers(dest="ocp_command", required=True)
     q = os_.add_parser("validate", help="check OCP documents against the schema and conformance rules (exit 1 on an error, 2 on a missing file)")
     q.add_argument("files", nargs="+", metavar="FILE")
     _common(q)
     q.set_defaults(func=_lazy("loopmath.ocp.commands:validate"))
-    q = os_.add_parser("migrate", help="convert OCP v0.1 and v0.2 documents and contract v3 run files to v0.3, or with --to 0.4 to v0.4 (inputs are never changed)")
-    q.add_argument("files", nargs="+", metavar="FILE")
-    q.add_argument("--out", default=None, metavar="DIR", help="write each result to DIR as NAME.ocp.json; a result with errors is never written (needed for several files unless --json)")
-    q.add_argument("--to", default="0.3", choices=("0.3", "0.4"), help="the OCP version to write (default 0.3; 0.4 also takes v0.3 and v0.4 inputs)")
-    _common(q)
-    q.set_defaults(func=_lazy("loopmath.ocp.commands:migrate"))
 
 
 HIDDEN = frozenset({"plan", "analyze-e0", "scan", "research"})  # callable, but not listed by `loopmath --help`
@@ -952,239 +910,6 @@ def _add_tasks(sub) -> None:
     q.set_defaults(func=_lazy("loopmath.tasks.commands:tasks_pick"))
 
 
-HARNESS_DESCRIPTION = """Experimental: tune a Claude Code harness on your own task. Editor sessions propose edits to the
-repo's CLAUDE.md, skills and agents; a screening design of task runs measures each edit against your score;
-the kept edits are delivered only when they beat the base. Every config field has a flag."""
-
-HARNESS_FLOW = """flow:
-  loopmath harness init                    write loopmath-harness.toml
-  loopmath harness plan                    sessions, cost point and range, time, preflight; no model call
-  loopmath harness run --detach --yes      start a tune once its spend is agreed
-  loopmath harness watch ID                follow it to the end
-  loopmath harness show ID                 what was delivered, and why
-  loopmath harness apply ID                write the delivered harness into the repo; commits nothing
-
-exit codes: 0 delivered, 1 error, 2 usage, 3 refused by budget or preflight, 4 not enough signal (the base is
-delivered), 5 stopped, 6 paused (resume continues)"""
-
-HARNESS_VERBS = ("init", "plan", "run", "status", "watch", "stop", "resume", "show", "apply", "list", "config",
-                 "schema", "skill", "mod", "herdr")
-
-
-HARNESS_FLAGS = "loopmath.harness.tune.commands:add_config_flags"
-
-
-def _late_flags(base: type) -> type:
-    """A parser class whose `flags=` target (a `_lazy` string) adds its flags the first time the parser parses or
-    prints help, so the config flags, generated from the tune's field table, load only for those verbs."""
-
-    class LateFlags(base):
-        def __init__(self, *a, flags: str | None = None, **kw):
-            super().__init__(*a, **kw)
-            self._late = flags
-
-        def _load(self) -> None:
-            target, self._late = self._late, None
-            if target:
-                _lazy(target)(self)
-
-        def parse_known_args(self, args=None, namespace=None):
-            self._load()
-            return super().parse_known_args(args, namespace)
-
-        def format_help(self):
-            self._load()
-            return super().format_help()
-
-        def format_usage(self):
-            self._load()
-            return super().format_usage()
-
-    return LateFlags
-
-
-def _add_harness(sub) -> None:
-    target = "loopmath.harness.tune.commands:"
-    p = sub.add_parser("harness", help="experimental: tune a Claude Code harness: init, plan, run, watch, show, "
-                       "apply", description=HARNESS_DESCRIPTION, epilog=HARNESS_FLOW,
-                       formatter_class=argparse.RawDescriptionHelpFormatter)
-    hs = p.add_subparsers(dest="harness_command", required=True, metavar="{" + ",".join(HARNESS_VERBS) + "}",
-                          parser_class=_late_flags(type(p)))
-
-    def ident(q, nargs="?", text="the tune: its id, the end of its id, or its folder (default: the newest)"):
-        q.add_argument("id", nargs=nargs, default=None, metavar="ID", help=text)
-
-    q = hs.add_parser("init", flags=HARNESS_FLAGS,
-                      help="write loopmath-harness.toml with the defaults, one comment per field",
-                      description="Write the config file: the defaults and any flags, one comment per field.")
-    q.add_argument("--out", default=None, metavar="PATH", help="where to write it (default ./loopmath-harness.toml)")
-    q.add_argument("--force", action="store_true", help="overwrite an existing file")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "init_verb"))
-
-    q = hs.add_parser("plan", flags=HARNESS_FLAGS,
-                      help="the dry run: stages, sessions, cost point and range, time, preflight",
-                      description="The dry run, with no model call: the resolved stages and their order, session "
-                                  "counts by component, the cost point and range, the worst-case time, the "
-                                  "design's residual df, the signal and budget warnings, and the preflight checks.")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "plan_verb"))
-
-    q = hs.add_parser("run", flags=HARNESS_FLAGS,
-                      help="start a tune and print its id (spends model calls)",
-                      description="Start a tune. It prints the plan and asks on a terminal; without one it "
-                                  "refuses unless --yes. With --detach the engine runs as its own session and the "
-                                  "command returns at once.")
-    q.add_argument("--detach", action="store_true", help="return at once; the engine runs on in its own session")
-    q.add_argument("--yes", action="store_true", help="the spend is agreed: do not ask")
-    q.add_argument("--parts", default=None, help=argparse.SUPPRESS)
-    _common(q)
-    q.set_defaults(func=_lazy(target + "run_verb"))
-
-    q = hs.add_parser("status", help="a snapshot: stage, sessions, spend against the caps, last events",
-                      description="A snapshot of a tune, folded from its event stream.")
-    ident(q)
-    q.add_argument("--line", action="store_true", help="one line, as the Claude Code mod's band shows it")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "status_verb"))
-
-    q = hs.add_parser("watch", help="follow a tune's events until it ends",
-                      description="Follow a tune's events.jsonl until tune.end (or a pause with no engine). The "
-                                  "exit code is the tune's.")
-    ident(q)
-    q.add_argument("--from", dest="from_seq", type=int, default=1, metavar="SEQ", help="start at this seq")
-    q.add_argument("--pretty", action="store_true", help="readable lines (the default without --json)")
-    q.add_argument("--poll", type=float, default=0.5, help=argparse.SUPPRESS)
-    q.add_argument("--grace", type=float, default=10.0, help=argparse.SUPPRESS)
-    _common(q, json_flag=False)
-    q.add_argument("--json", action="store_true", help="the raw events, one JSON object per line")
-    q.set_defaults(func=_lazy(target + "watch_verb"))
-
-    q = hs.add_parser("stop", help="ask a tune to stop: no new session starts",
-                      description="Write the stop file. The engine finishes the running sessions, or with --now "
-                                  "kills them by recorded pid, then ends stopped.")
-    ident(q)
-    q.add_argument("--now", action="store_true", help="kill the running sessions by recorded pid")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "stop_verb"))
-
-    q = hs.add_parser("resume", help="continue a paused or interrupted tune (spends model calls)",
-                      description="Continue a tune from its state.json. A session with no end record runs again "
-                                  "from a fresh worktree.")
-    ident(q, nargs=None, text="the tune: its id, the end of its id, or its folder")
-    q.add_argument("--detach", action="store_true", help="return at once; the engine runs on in its own session")
-    q.add_argument("--parts", default=None, help=argparse.SUPPRESS)
-    _common(q)
-    q.set_defaults(func=_lazy(target + "resume_verb"))
-
-    q = hs.add_parser("show", help="the delivered harness and why; the effects table; spend by component",
-                      description="What a tune delivered and why, with the effects table.")
-    ident(q)
-    q.add_argument("--diff", action="store_true", help="the delivered harness against the base")
-    q.add_argument("--effects", action="store_true", help="the effects table")
-    q.add_argument("--ledger", action="store_true", help="spend by role and model, beside Claude Code's own figure")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "show_verb"))
-
-    q = hs.add_parser("apply", help="write the delivered harness into the repo; commits nothing",
-                      description="Write the delivered harness files into the repo's working tree (the hooks key "
-                                  "only of .claude/settings.json). Refuses when those paths have uncommitted "
-                                  "changes. Commits nothing.")
-    ident(q)
-    q.add_argument("--to", default=None, metavar="REPO", help="this working tree (default: the tune's repo)")
-    q.add_argument("--work", action="store_true", help="also apply the delivered run's diff")
-    q.add_argument("--dry-run", action="store_true", help="say what would be written, and write nothing")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "apply_verb"))
-
-    q = hs.add_parser("list", help="tunes, newest first", description="The tunes in the store, newest first.")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "list_verb"))
-
-    q = hs.add_parser("config", help="read or edit loopmath-harness.toml in place, keeping comments",
-                      description="Read or edit the config file in place. Comments, unknown keys and the order "
-                                  "stay; every value is checked against its field.")
-    cs = q.add_subparsers(dest="harness_config_command", required=True, metavar="{get,set,unset}")
-    c = cs.add_parser("get", help="a value, or the whole config with --all",
-                      description="A value (file, else default), or the whole effective config.")
-    c.add_argument("key", nargs="?", default=None, metavar="KEY", help="a dotted key, such as budget.usd")
-    c.add_argument("--all", action="store_true", help="the whole effective config, and its errors")
-    c.add_argument("--config", default=None, metavar="PATH", help="the config file")
-    _common(c)
-    c.set_defaults(func=_lazy(target + "config_get_verb"))
-    c = cs.add_parser("set", help="set one key", description="Set one key in the file, keeping comments.")
-    c.add_argument("key", metavar="KEY", help="a dotted key: TABLE.KEY or editors.N.KEY")
-    c.add_argument("value", metavar="VALUE", help="the value, read as TOML when it parses, else as text")
-    c.add_argument("--config", default=None, metavar="PATH", help="the config file")
-    _common(c)
-    c.set_defaults(func=_lazy(target + "config_set_verb"))
-    c = cs.add_parser("unset", help="remove one key (its default applies) or one editor block (editors.N)",
-                      description="Remove one key from the file, or one editor block with editors.N.")
-    c.add_argument("key", metavar="KEY", help="a dotted key, or editors.N")
-    c.add_argument("--config", default=None, metavar="PATH", help="the config file")
-    _common(c)
-    c.set_defaults(func=_lazy(target + "config_unset_verb"))
-
-    q = hs.add_parser("schema", help="the config's JSON Schema", description="The config's fields; with --json "
-                      "its JSON Schema, which the Claude Code mod draws its configure pane from.")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "schema_verb"))
-
-    q = hs.add_parser("skill", help="the agent skill doc for driving this CLI",
-                      description="The skill doc for an agent that drives `loopmath harness`.")
-    q.add_argument("--format", default="md", choices=["md", "json"], help="markdown (default) or the same as data")
-    _common(q)
-    q.set_defaults(func=_lazy(target + "skill_verb"))
-
-    q = hs.add_parser("mod", help="the Claude Code mod: install, uninstall, path, validate",
-                      description="The Claude Code mod (/harness). install and uninstall print each claude "
-                                  "command and ask before running it.")
-    ms = q.add_subparsers(dest="harness_mod_command", required=True, metavar="{install,uninstall,path,validate}")
-    for name, text in (("install", "copy the mod out of the package and add it to Claude Code"),
-                       ("uninstall", "remove the mod from Claude Code")):
-        m = ms.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
-        m.add_argument("--scope", default="user", choices=["user", "project"], help="Claude Code's scope "
-                       "(default user)")
-        m.add_argument("--print", dest="print_only", action="store_true", help="print the commands and run nothing")
-        m.add_argument("--yes", action="store_true", help="run them without asking")
-        _common(m)
-        m.set_defaults(func=_lazy(target + "mod_verb"))
-    m = ms.add_parser("path", help="the mod folder", description="The packaged mod folder, and the installed copy.")
-    _common(m)
-    m.set_defaults(func=_lazy(target + "mod_verb"))
-    m = ms.add_parser("validate", help="claude plugin validate --strict on the mod, in a throwaway config folder",
-                      description="Run `claude plugin validate --strict` on the packaged mod under a throwaway "
-                                  "CLAUDE_CONFIG_DIR.")
-    m.add_argument("--test", action="store_true", help="also run `claude plugin test` on it")
-    _common(m)
-    m.set_defaults(func=_lazy(target + "mod_verb"))
-
-    q = hs.add_parser("herdr", help="the herdr plugin: link, unlink, path",
-                      description="The herdr plugin (watch, status and stop actions). link and unlink print the "
-                                  "herdr command and ask before running it.")
-    hs2 = q.add_subparsers(dest="harness_herdr_command", required=True, metavar="{link,unlink,path}")
-    for name, text in (("link", "link the packaged plugin into herdr"), ("unlink", "unlink it")):
-        m = hs2.add_parser(name, help=text, description=text[0].upper() + text[1:] + ".")
-        m.add_argument("--print", dest="print_only", action="store_true", help="print the command and run nothing")
-        m.add_argument("--yes", action="store_true", help="run it without asking")
-        _common(m)
-        m.set_defaults(func=_lazy(target + "herdr_verb"))
-    m = hs2.add_parser("path", help="the plugin folder", description="The packaged herdr plugin folder.")
-    _common(m)
-    m.set_defaults(func=_lazy(target + "herdr_verb"))
-
-    # internal verbs: no help, so they stay out of the listing
-    q = hs.add_parser("_drive")
-    q.add_argument("spec")
-    q.set_defaults(func=_lazy(target + "drive_verb"), json=False)
-    q = hs.add_parser("_session")
-    q.add_argument("tune")
-    q.add_argument("label")
-    q.add_argument("--pane", default="")
-    q.add_argument("--parts", default=None)
-    q.set_defaults(func=_lazy(target + "session_verb"), json=False)
-
-
 FLOW_VERBS = ("init", "import", "export", "show", "plan", "next", "record", "score", "status", "check")
 FLOW_SAVING = ("Saving writes the TOML view in a standard form, so comments and shorthand spellings are not kept, "
                "and gates that need check features are saved as checks; the flow itself does not change.")
@@ -1308,7 +1033,6 @@ def register(sub) -> None:
     _add_gate(sub)
     _add_rows(sub)
     _add_tasks(sub)
-    _add_harness(sub)
     _add_flow(sub)
     importlib.import_module("loopmath.eval.commands").add(sub)  # `eval` (0.4.4, experimental)
 

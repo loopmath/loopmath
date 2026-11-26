@@ -3,8 +3,8 @@
 - `loopmath config unset KEY` removes one key from config.toml and keeps every other line, beside a table header
   with a comment too; the README names it.
 - `fit` with a config.toml it cannot read says that outcomes use the built-in q, as `runs` and `share` do.
-- The omp adapter writes its ext under `dev.loopmath.adapter.omp`, the namespace OCP v0.3 names, not the one
-  from before the rename.
+- The omp adapter's namespace left with the adapters plugin, and its test with it
+  (plugins/adapters/tests/test_adapter_omp.py).
 - `skill uninstall --scope project` leaves no empty folder behind; a folder with anything else in it stays, and
   so do the user scope's folders.
 - `run record --help`, the README, the record-run skill and the agent reference say, beside the window rule, how a
@@ -19,8 +19,6 @@ from pathlib import Path
 
 import pytest
 
-from loopmath.adapters import Selection
-from loopmath.adapters.omp import OMPAdapter
 from loopmath.belief.outcome import TIER_Q
 from loopmath.cli import main as cli_main
 from loopmath.skill import install as inst
@@ -29,17 +27,6 @@ from tests.belief import simdata
 from tests.store.store_helpers import cli
 
 ROOT = Path(__file__).resolve().parent.parent
-OMP_FIXTURE = ROOT / "tests" / "fixtures" / "adapters" / "omp"
-
-
-def _keys(obj):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            yield k
-            yield from _keys(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from _keys(v)
 
 
 def test_config_unset_removes_one_key_and_keeps_the_rest(tmp_path, capsys):
@@ -111,13 +98,6 @@ def test_fit_with_a_readable_config_says_nothing_new(tmp_path, capsys):
     code, out, err = cli(capsys, home, "fit", "--no-prior", "--json")
     assert code == 0, err
     assert "built-in q" not in err and "built-in q" not in json.dumps(out)
-
-
-def test_the_omp_adapter_writes_the_current_namespace():
-    doc = OMPAdapter().emit(Selection(stores=(OMP_FIXTURE,)))
-    keys = set(_keys(doc))
-    assert not [k for k in keys if k.startswith("dev.dagr.")]
-    assert "dev.loopmath.adapter.omp" in doc["run"]["ext"]
 
 
 @pytest.fixture

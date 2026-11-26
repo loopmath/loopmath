@@ -1,4 +1,4 @@
-"""`loopmath ocp validate` and `loopmath ocp migrate` (spec 02 section 7)."""
+"""`loopmath ocp validate` (spec 02 section 7). `ocp migrate` left with plugin ocp-old, and its tests with it."""
 
 from __future__ import annotations
 
@@ -62,56 +62,6 @@ def test_validate_terminal_output_is_short(capsys, tmp_path):
     assert len(out.splitlines()) <= 25 and "more (use --json for all)" in out
 
 
-def test_migrate_to_stdout(capsys):
-    code, out, err = run(capsys, "ocp", "migrate", str(MIGRATE_GOLDEN / "labeled-v02.ocp.json"))
-    assert code == 0 and err == ""
-    migrated = json.loads(out)
-    assert migrated["ocp"] == "0.3" and migrated["run"]["task"]["id"] == "tsk_widget_since"
-
-
-def test_migrate_out_dir_writes_one_file_per_input(capsys, tmp_path):
-    inputs = [MIGRATE_GOLDEN / "contract-v3.run.json", MIGRATE_GOLDEN / "minimal-v01.ocp.json"]
-    code, out, _ = run(capsys, "ocp", "migrate", *map(str, inputs), "--out", str(tmp_path / "out"))
-    assert code == 0 and out.count("PASS") == 2
-    written = sorted(p.name for p in (tmp_path / "out").iterdir())
-    assert written == ["contract-v3.run.ocp.json", "minimal-v01.ocp.json"]
-    code, _, _ = run(capsys, "ocp", "validate", *[str(tmp_path / "out" / n) for n in written])
-    assert code == 0
-
-
-def test_migrate_never_overwrites_an_input(capsys, tmp_path):
-    source = tmp_path / "run.ocp.json"
-    source.write_text((MIGRATE_GOLDEN / "minimal-v01.ocp.json").read_text())
-    before = source.read_text()
-    code, _, err = run(capsys, "ocp", "migrate", str(source), "--out", str(tmp_path))
-    assert code == 1 and "overwrite" in err
-    assert source.read_text() == before
-
-
-def test_migrate_several_files_need_out_or_json(capsys):
-    inputs = [str(MIGRATE_GOLDEN / "minimal-v01.ocp.json"), str(MIGRATE_GOLDEN / "swarm-v02.ocp.json")]
-    code, _, err = run(capsys, "ocp", "migrate", *inputs)
-    assert code == 1 and "--out" in err
-    code, out, _ = run(capsys, "ocp", "migrate", "--json", *inputs)
-    payload = json.loads(out)
-    assert code == 0 and payload["schema"] == "loopmath.ocp.migrate/1"
-    assert [f["from"] for f in payload["files"]] == ["0.1", "0.2"]
-    assert all(f["doc"]["ocp"] == "0.3" for f in payload["files"])
-
-
-def test_migrate_reports_unreadable_and_missing_inputs(capsys, tmp_path):
-    bad = tmp_path / "bad.json"
-    bad.write_text("{not json")
-    future = tmp_path / "future.json"
-    future.write_text(json.dumps({"ocp": "0.9"}))
-    code, out, _ = run(capsys, "ocp", "migrate", "--json", str(bad), str(future))
-    payload = json.loads(out)
-    assert code == 1 and [f["ok"] for f in payload["files"]] == [False, False]
-    assert "cannot read JSON" in payload["files"][0]["error"] and "0.9" in payload["files"][1]["error"]
-    code, _, _ = run(capsys, "ocp", "migrate", "--json", str(tmp_path / "missing.json"))
-    assert code == 2
-
-
 def test_validate_says_what_a_file_without_a_version_is(capsys, tmp_path):
     """Dogfood: a contract run file, a manifest, broken JSON and a folder never print 'ocp None'."""
     (tmp_path / "MANIFEST.json").write_text(json.dumps({"runs": 3}))
@@ -124,24 +74,6 @@ def test_validate_says_what_a_file_without_a_version_is(capsys, tmp_path):
     assert status[2] == "not JSON; 1 error, 0 warnings)"
     assert out.count("no 'ocp' version field") == 2
     assert out.count("this is a contract run file: 'loopmath ocp migrate' converts it") == 1
-
-
-def test_migrate_says_when_a_file_is_not_ocp(capsys, tmp_path):
-    path = tmp_path / "MANIFEST.json"
-    path.write_text(json.dumps({"runs": 3}))
-    code, _, err = run(capsys, "ocp", "migrate", str(path))
-    assert code == 1 and "None" not in err
-    assert "not an OCP document (no 'ocp' version field) or a contract run file" in err
-
-
-def test_migrate_names_both_inputs_that_would_share_an_output(capsys, tmp_path):
-    inputs = [tmp_path / name / "swarm-a.ocp.json" for name in ("night", "viz")]
-    for path in inputs:
-        path.parent.mkdir()
-        path.write_text((EXAMPLES / "swarm-v02.ocp.json").read_text())
-    code, _, err = run(capsys, "ocp", "migrate", "--out", str(tmp_path / "out"), *map(str, inputs))
-    assert code == 1 and f"{inputs[0]} and {inputs[1]} would both be written to" in err
-    assert not (tmp_path / "out").exists()
 
 
 def test_console_entry_point_runs_validate():

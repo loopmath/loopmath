@@ -7,10 +7,9 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
-from .dataset_core import ROLE_WORDS
 from .ocp import sanitize
 from .ocp_support import _COST_FIELDS
-from .schema import EDGE_KINDS, Graph, GraphEdge, GraphNode
+from .schema import EDGE_KINDS, ROLE_WORDS, Graph, GraphEdge, GraphNode
 from .token_completeness import TOKEN_STREAMS
 
 

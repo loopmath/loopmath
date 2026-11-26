@@ -14,8 +14,8 @@ the run-record rows consumed by ``loopmath analyze``.
 from __future__ import annotations
 
 # Keep the original module namespace available to importers while the
-# implementation lives in cohesive reader modules.
-from .ocp_analysis import coverage_from_records, merge_graphs
+# implementation lives in cohesive reader modules. The graph merge and the grade coverage of analysis rows left
+# with the adapters plugin (loopmath_adapters.ocp_analysis), whose commands alone use them.
 from .ocp_common import (
     OCPError,
     Path,
@@ -58,7 +58,7 @@ from .ocp_convert import (
 def _install_rebinding_bridge() -> None:
     from types import ModuleType
 
-    from . import ocp_analysis, ocp_common, ocp_convert
+    from . import ocp_common, ocp_convert
 
     routes = (
         (
@@ -109,20 +109,6 @@ def _install_rebinding_bridge() -> None:
                 }
             ),
         ),
-        (
-            ocp_analysis,
-            frozenset(
-                {
-                    "Artifact",
-                    "Graph",
-                    "GraphEdge",
-                    "GraphNode",
-                    "OCPError",
-                    "copy",
-                    "summarize",
-                }
-            ),
-        ),
     )
     targets = {
         name: tuple(module for module, names in routes if name in names)
@@ -144,10 +130,8 @@ del _install_rebinding_bridge
 
 __all__ = [
     "OCPError",
-    "coverage_from_records",
     "from_ocp",
     "load_ocp",
-    "merge_graphs",
     "read_document",
     "records_from_ocp",
 ]

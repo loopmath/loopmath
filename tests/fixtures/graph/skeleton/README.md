@@ -1,6 +1,6 @@
 # Skeleton fixture: one hand-written synthetic swarm
 
-Minimal JSONL transcripts for `tests/test_graph_extract.py` and `tests/test_graph_render.py`.
+Minimal JSONL transcripts for `tests/test_graph_extract.py` and `plugins/adapters/tests/test_graph_render.py`.
 Nothing here is copied from a real session; paths such as `/ws/alpha/plan.md` are strings
 inside the transcripts and are never touched on disk. `tests/test_graph_extract.py` builds
 the run records that point at these files and documents the scenario in its module docstring.

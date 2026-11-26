@@ -94,12 +94,3 @@ def test_share_out_format_follows_the_name_and_both_import(store, tmp_path, caps
     code, _, err = _run(["prior", "import-shared", str(out), "--home", str(ours)], capsys)
     assert code == 0, err
     assert len(list(import_.shared_runs(ours))) == 3
-
-
-def test_prior_build_needs_out_and_never_writes_the_package(capsys, monkeypatch, tmp_path):
-    import loopmath.priors.build as build
-
-    before = sorted(p.name for p in build.BUNDLE_DIR.iterdir())
-    code, _, err = _run(["prior", "build"], capsys)
-    assert code == 1 and "prior build needs --out DIR" in err
-    assert sorted(p.name for p in build.BUNDLE_DIR.iterdir()) == before

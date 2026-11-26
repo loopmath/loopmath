@@ -1,4 +1,2 @@
-"""Onboarding: history to logged observations, batch task labelling, usual workflows.
-"""
-
-from __future__ import annotations
+"""What is left of onboarding in loopmath: the log parse cache and its size in `history`, for `loopmath skill doctor`.
+Onboarding itself left with the adapters plugin (`loopmath_adapters.onboard`, `loopmath adapters onboard`)."""

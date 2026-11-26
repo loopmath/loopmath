@@ -4,13 +4,12 @@ The cross-version proof (this tree against the previous release on a fresh store
 copy of a real store, every `recommend --json` and `posterior --json` leaf) is a release
 driver run outside the suite; its commands and results are in the report. The tests here
 hold the two properties that make that proof true by construction: nothing on the model path
-imports `loopmath.gate`, and `gate` never writes to a store. Four modules outside the gate import it,
+imports `loopmath.gate`, and `gate` never writes to a store. Three modules of the core outside the gate import it,
 each by named lines inside functions. `loopmath.integrations.dspy` has two such lines and
 `loopmath.integrations.runner` one, and nothing in the package imports an integration, except the CLI
 registry's lazy handler string for `rows next`, so only that command or a caller's own `import` reaches one.
-`loopmath.harness.tune.engine` has one, for its `gate` delivery rule. Nothing outside `harness/tune/`
-imports the tune package, except the CLI registry's lazy handler strings, so only the `harness`
-command or a caller's own `import` reaches it. `loopmath.describe.second_look` has one, of the winner
+The tune of plugin `harness` has one, for its `gate` delivery rule, and the plugin's own tests hold it; nothing in
+the core imports the tune. `loopmath.describe.second_look` has one, of the winner
 model's math only (`Data` and `fit`), for its cross check of a leader (plan 03, section 3.5, item 5). It
 imports no decision of the gate and gives no verdict (D4).
 """
@@ -55,13 +54,10 @@ INTEGRATION_IMPORTS = {
     ("integrations/runner.py", "from ..gate import GatePolicy, decide"),
 }
 
-# The tune engine's `gate` delivery rule calls the gate from inside `gate_decide`. The tune package is reached
-# only through the registry's lazy `harness` handlers or a caller's own import
-# (test_nothing_outside_the_tune_package_imports_it), and the import is inside a function
-# (test_the_function_imports_of_the_gate_are_inside_a_function), so it stays off the model path. Exact line.
-TUNE_IMPORTS = {
-    ("harness/tune/engine.py", "from ...gate import GatePolicy, decide"),
-}
+# The tune left the core for plugin `harness` (lane cut-plugins), so nothing here imports the tune
+# (test_nothing_outside_the_tune_package_imports_it). Its engine's one import of the gate, inside `gate_decide`, is
+# held there: plugins/harness/tests/test_harness_tune_imports.py.
+TUNE_IMPORTS: set[tuple[str, str]] = set()
 
 # Describe's second look shows a leader's gain as the winner model shrinks it, as a cross check and never a verdict
 # (D4). It imports the model's math and nothing else of the gate: `Data` and `fit` from `gate/winner_model.py`, once,
@@ -74,12 +70,16 @@ DESCRIBE_IMPORTS = {
 DESCRIBE_HOMES = {"describe/second_look.py": "_shrunk"}  # the one function each file may import the gate's math in
 GATE_MATH = (("Data", None), ("fit", None))
 
+# The plugins' packages: the tune is in `loopmath_harness` now, and the core imports no plugin (review round 1).
+PLUGINS = r"loopmath_(harness|adapters|research|ocp_old)\b"
 IMPORTS_TUNE = re.compile(
     r"^\s*(from\s+loopmath\.harness\.tune\b|import\s+loopmath\.harness\.tune\b"
     r"|from\s+loopmath\.harness\s+import\s+.*\btune\b|from\s+\.+(harness\.)?tune\b"
-    r"|from\s+\.+(harness)?\s+import\s+.*\btune\b)"
+    r"|from\s+\.+(harness)?\s+import\s+.*\btune\b"
+    rf"|from\s+{PLUGINS}|import\s+{PLUGINS})"
     r"|import_module\(\s*[\"']loopmath\.harness\.tune\b"
     r"|_lazy\(\s*[\"']loopmath\.harness\.tune\b"
+    rf"|import_module\(\s*[\"']{PLUGINS}|_lazy\(\s*[\"']{PLUGINS}"
 )
 
 
@@ -219,21 +219,40 @@ def test_the_describe_check_holds_the_one_import_to_its_function():
         assert _describe_import_problems(text, "_shrunk"), what
 
 
+def _tune_import_offenders(rel: str, text: str) -> list[str]:
+    """The lines of core module `rel` that import the tune or a plugin."""
+    offenders = []
+    for line in text.splitlines():
+        if not IMPORTS_TUNE.search(line):
+            continue
+        # The registry names the harness commands' handlers as lazy strings only.
+        if (rel == "cli_registry.py" and '_lazy("loopmath.harness.tune.' in line
+                and not re.match(r"\s*(from|import)\s", line)):
+            continue
+        offenders.append(f"{rel}: {line.strip()}")
+    return offenders
+
+
 def test_nothing_outside_the_tune_package_imports_it():
     offenders = []
     for p in SRC.rglob("*.py"):
         rel = p.relative_to(SRC).as_posix()
         if rel.startswith("harness/tune/"):
             continue
-        for line in p.read_text(encoding="utf-8").splitlines():
-            if not IMPORTS_TUNE.search(line):
-                continue
-            # The registry names the harness commands' handlers as lazy strings only.
-            if (rel == "cli_registry.py" and '_lazy("loopmath.harness.tune.' in line
-                    and not re.match(r"\s*(from|import)\s", line)):
-                continue
-            offenders.append(f"{rel}: {line.strip()}")
+        offenders += _tune_import_offenders(rel, p.read_text(encoding="utf-8"))
     assert offenders == []
+
+
+@pytest.mark.parametrize("line", [
+    "from loopmath_harness.tune import engine",  # the review's probe (round 1)
+    "import loopmath_adapters.graph",
+    "    from loopmath_research import fit",
+    'mod = import_module("loopmath_ocp_old.verbs")',
+])
+def test_a_core_module_that_imports_a_plugin_fails_the_guard(line):
+    """The tune and the other moved code live in plugins now; the core imports none of them."""
+    text = (SRC / "app.py").read_text(encoding="utf-8") + "\n" + line + "\n"
+    assert _tune_import_offenders("app.py", text) == [f"app.py: {line.strip()}"]
 
 
 def test_the_tune_pattern_sees_each_import_form():
@@ -241,9 +260,15 @@ def test_the_tune_pattern_sees_each_import_form():
                  "from loopmath.harness import digest, tune", "from .tune import engine",
                  "from ..harness.tune.engine import start", "from . import tune", "from ..harness import tune",
                  'mod = import_module("loopmath.harness.tune.commands")',
-                 '    "harness": _lazy("loopmath.harness.tune.commands:run"),'):
+                 '    "harness": _lazy("loopmath.harness.tune.commands:run"),',
+                 "from loopmath_harness.tune import engine", "import loopmath_harness.tune.engine",
+                 "from loopmath_harness import verbs", "import loopmath_adapters", "from loopmath_adapters.graph import x",
+                 "    from loopmath_research.e0 import io", "import loopmath_ocp_old.verbs as v",
+                 'import_module("loopmath_research.fit")', '_lazy("loopmath_adapters.handlers:graph_verb")'):
         assert IMPORTS_TUNE.search(line), line
-    for line in ("from .tuner import x", "from loopmath.harness_runs import rows", "tune=args.tune,"):
+    for line in ("from .tuner import x", "from loopmath.harness_runs import rows", "tune=args.tune,",
+                 "Onboarding itself left with the adapters plugin (`loopmath_adapters.onboard`)",
+                 "from loopmath_harnessed import x", "import loopmath_researcher"):
         assert not IMPORTS_TUNE.search(line), line
 
 

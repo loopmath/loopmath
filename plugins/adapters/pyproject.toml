@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopmath-adapters"
+version = "0.1"
+description = "loopmath's readers of other tools' logs: ADE adapters, run importers, local log analysis, the workflow graph's commands and onboarding"
+requires-python = ">=3.11"
+# analyze's cost surface uses the E0 estimators, which are in the research plugin.
+dependencies = ["loopmath", "loopmath-research"]
+
+[project.entry-points."loopmath.plugins"]
+adapters = "loopmath_adapters:join"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+

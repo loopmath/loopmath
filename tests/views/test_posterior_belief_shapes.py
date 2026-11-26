@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import re
 
-from loopmath.views import common
 from loopmath.views import posterior as P
 from tests.views._posterior_helpers import FakeState, belief_nodes, needs_node, run_page
 
@@ -153,12 +152,6 @@ def test_bundle_fit_order_of_efforts_heads_and_source_rows(tmp_path):
     table = out["data"].split("Rows per source and head")[1].split("</table>")[0]
     assert re.findall(r"<th[^>]*>([^<]*)</th>", table) == ["Head", "sweep", "e0", "rq1"]
     assert "<td>Tokens</td>" in table and ">2063<" in table
-
-
-def test_page_effort_order_is_the_fit_order():
-    from loopmath.fit_pricing import EFFORT_ORDER
-
-    assert "var EFFORTS = ['" + "', '".join(EFFORT_ORDER) + "'];" in common.asset("estimates.js")
 
 
 def test_loop_text_names_a_piece_that_retries_itself():

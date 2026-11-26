@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopmath-ocp-old"
+version = "0.1"
+description = "OCP 0.1 and 0.2 for loopmath: migrate old documents to 0.3 or 0.4"
+requires-python = ">=3.11"
+dependencies = ["loopmath"]
+
+[project.entry-points."loopmath.plugins"]
+ocp-old = "loopmath_ocp_old:join"
+
+[tool.setuptools.packages.find]
+where = ["src"]

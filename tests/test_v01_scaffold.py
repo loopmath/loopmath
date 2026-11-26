@@ -49,7 +49,6 @@ def test_every_handler_target_imports():
     ["outcome", "--run", "run_x", "--signal", "quality=", "--kind", "score", "--scale", "fraction"],
     ["outcome", "--slate", "slt_x", "--prefer", "tie", "--judge", "referee", "--blinded"],
     ["fit", "--background"],
-    ["onboard", "--dry-run"],
     ["share", "--preview"],
     ["runs", "--html"],
     ["posterior", "--level", "model", "--head", "score:heldout_perf"],
@@ -63,12 +62,6 @@ def test_every_handler_target_imports():
 def test_registered_commands_parse(argv):
     args = _parser().parse_args(argv)
     assert callable(args.func)
-
-
-def test_research_verbs_moved():
-    pytest.importorskip("loopmath.fit")
-    with pytest.raises(SystemExit):
-        cli.main(["research", "--help"])
 
 
 def test_task_types_json(capsys):

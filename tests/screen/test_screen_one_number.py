@@ -4,10 +4,8 @@ The cross-version proof (this tree against the previous release on a fresh store
 every `recommend --json` and `posterior --json` leaf) is a release driver run outside the suite; its commands and
 results are in the report. The tests here hold the properties that make that proof true by construction: only the
 registry and the `--screen` branch of `run start` and `run record` reach the screen, a run started or recorded
-without `--screen` never imports it, and reading a screen writes nothing. One other importer is allowed:
-`loopmath.harness.tune` (its `design`, `effects` and `edits` modules), by four named lines inside functions.
-Nothing outside `harness/tune/` imports the tune package except the CLI registry's lazy handler strings
-(tests/gate/test_gate_one_number.py), so only the `harness` command or a caller's own `import` reaches it.
+without `--screen` never imports it, and reading a screen writes nothing. The tune of plugin `harness` imports the screen
+by four named lines inside functions, which the plugin's own tests hold; nothing in the core imports the tune.
 The flow plan (`flows/plan.py`) is allowed too, by one named line inside the function that lays out its screen
 with the fold-over design. So is the generator of a screen's candidates (`generate/fold.py`), by one named line inside
 a function. So is the import of 0.4.6 data (`selfcmd/old_experiments.py`), by one named line inside the function that
@@ -41,17 +39,9 @@ ALLOWED = {
     "store/commands.py": re.compile(r"from \.\.screen import record as screens$"),
 }
 
-# The tune package builds its designs, its head view and its edit folders on the screen's own code, from inside
-# functions. It is reached only through the registry's lazy `harness` handlers or a caller's own import
-# (test_nothing_outside_the_tune_package_imports_it in tests/gate/test_gate_one_number.py), and each import is
-# inside a function (test_the_tune_imports_of_the_screen_are_inside_functions), so they stay off the run path.
-# Exact lines: a new or widened import still fails.
-TUNE_IMPORTS = {
-    ("harness/tune/design.py", "from ...screen.design import _plackett_burman"),
-    ("harness/tune/design.py", "from ...screen.design import fold_over"),
-    ("harness/tune/effects.py", "from ...screen import model"),
-    ("harness/tune/edits.py", "from ...screen import edits as screen_edits"),
-}
+# The tune left the core for plugin `harness` (lane cut-plugins). Its four imports of the screen, each inside a
+# function, are held there: plugins/harness/tests/test_harness_tune_imports.py.
+TUNE_IMPORTS: set[tuple[str, str]] = set()
 # The flow plan lays out its screen with the fold-over design, from inside that one function, so importing the
 # plan does not load the screen. Exact line, as above.
 FLOW_IMPORTS = {

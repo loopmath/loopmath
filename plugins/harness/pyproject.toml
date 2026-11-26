@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopmath-harness"
+version = "0.1"
+description = "Tune a Claude Code harness on your own task, as loopmath harness"
+requires-python = ">=3.11"
+dependencies = ["loopmath"]
+
+[project.entry-points."loopmath.plugins"]
+harness = "loopmath_harness:join"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+loopmath_harness = [
+    "mod/loopmath-harness/README.md",
+    "mod/loopmath-harness/.gitignore",
+    "mod/loopmath-harness/.claude-plugin/*.json",
+    "mod/loopmath-harness/hooks/*.json",
+    "mod/loopmath-harness/hooks/*.ts",
+    "mod/loopmath-harness/hooks/*.tsx",
+    "mod/loopmath-harness/types/*.d.ts",
+    "herdr/loopmath-harness/*.toml",
+]
