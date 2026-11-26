@@ -19,7 +19,7 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
@@ -27,7 +27,7 @@ from ..contracts import cost
 from ..contracts.lines import line_id
 from ..harness_runs import rows
 from ..store import runs as R
-from ..store.ids import new_id, parse_ts, utc_iso
+from ..store.ids import new_id, parse_ts
 
 OPEN, FINISHED, LOCKS = ("route", "open"), ("route", "finished"), ("route", "locks")
 OCP = "0.4"  # the version of the run documents route writes (D20)
@@ -96,12 +96,18 @@ def run_lock(home: Any, run: str, timeout: float = LOCK_TIMEOUT_S) -> Iterator[N
 
 
 def end_of(given: str | None) -> str:
-    """The end of a run: the time given, else now, in UTC at the precision `utc_iso` writes. The end, the signals given
-    at finish and the finish event all take this one string. ValueError for a time that is not one."""
+    """The end of a run: the time given, else now, in UTC at its full precision (`utc_full`). The end, the signals
+    given at finish and the finish event all take this one string. ValueError for a time that is not one."""
     at = datetime.now().astimezone() if given is None else parse_ts(given)
     if at is None:
         raise ValueError(f"--ended-at: {given!r} is not a time")
-    return utc_iso(at)
+    return utc_full(at)
+
+
+def utc_full(at: datetime) -> str:
+    """A time in UTC with a `Z`, its fraction kept to the microsecond (all a datetime holds), whole seconds when it has
+    none. `store.ids.utc_iso` cuts to the millisecond, which can put a later verdict before an earlier one."""
+    return at.astimezone(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
 
 
 def _write(path: Path, doc: Mapping[str, Any], *, new: bool) -> None:
@@ -214,8 +220,9 @@ def is_closed(doc: Mapping[str, Any]) -> bool:
 
 def settle(doc: dict[str, Any], now: str) -> None:
     """What was left, settled as the carried finish settles it (`store.finish._settle_leftovers`): an attempt still
-    working or queued is settled unverified, an ended attempt with no end gets `now`, and a piece still working or
-    queued takes the state of its last attempt, or is canceled when it has none."""
+    working or queued is settled unverified, an ended attempt with no end gets the end its cost holds
+    (`dev.loopmath.logmatch` `ended_at`), else `now`, and a piece still working or queued takes the state of its last
+    attempt, or is canceled when it has none."""
     for a in doc.get("attempts") or []:
         if not isinstance(a, dict):
             continue
@@ -224,7 +231,8 @@ def settle(doc: dict[str, Any], now: str) -> None:
             a.setdefault("outcome", {"result": "settled_unverified", "evidence": "asserted",
                                      "reason": "not settled by the orchestrator before finish"})
         if not a.get("ended_at") and a.get("status") in R.ATTEMPT_DONE:
-            a["ended_at"] = now
+            ext = ((a.get("cost") or {}).get("ext") or {}).get("dev.loopmath.logmatch") or {}
+            a["ended_at"] = ext.get("ended_at") if isinstance(ext, dict) and ext.get("ended_at") else now
     for n in doc.get("nodes") or []:
         if isinstance(n, dict) and n.get("state") in ("working", "queued"):
             atts = [a for a in doc.get("attempts") or [] if isinstance(a, dict) and a.get("node") == n.get("id")]
@@ -247,7 +255,7 @@ def close(doc: dict[str, Any], *, status: str, ended_at: str, usd: float | None,
         raise ValueError(f"the run started at {run.get('started_at')}, after {ended_at}")
     if usd is not None and not (math.isfinite(usd) and usd >= 0):
         raise ValueError("--usd is a number >= 0")
-    end = utc_iso(ended)
+    end = utc_full(ended)
     settle(doc, end)
     for s in signals:
         R.merge_signals(doc, [s])

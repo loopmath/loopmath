@@ -28,8 +28,9 @@ def run(args: Any, app: Any) -> int:
     """Close the run, write its line, and say what it was."""
     from ...belief.rules import resolve_rule_or_default
     from ...contracts import cost
-    from ...output import EXIT_NOT_FOUND, EXIT_USER, fmt_usd
+    from ...output import EXIT_LOCKED, EXIT_NOT_FOUND, EXIT_USER, fmt_usd
     from ...route import live
+    from ...store.lock import StoreLocked
     from ..common import Stop, emit
 
     import math
@@ -57,6 +58,8 @@ def run(args: Any, app: Any) -> int:
         done = live.finish(app, ident, status=args.status, ended_at=at, usd=args.usd, signals=signals)
     except live.NotOpen as exc:
         raise Stop(exc.args[0], EXIT_NOT_FOUND) from None
+    except StoreLocked as exc:  # a RuntimeError, so before those: lock contention is exit 4 (contracts 3.14)
+        raise Stop(str(exc), EXIT_LOCKED, "try again") from None
     except (ValueError, RuntimeError) as exc:
         raise Stop(str(exc), EXIT_USER) from None
     except OSError as exc:

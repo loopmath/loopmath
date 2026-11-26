@@ -74,8 +74,8 @@ def run(args: Any, app: Any) -> int:
         cap, period = cap_of(app)
     except ConfigError as exc:
         raise Stop(str(exc), EXIT_USER) from None
-    pipeline.refresh(app)
-    state = spend.state(app.store, app.home, cap, period)
+    table = pipeline.refresh(app)  # the active price table
+    state = spend.state(app.store, app.home, cap, period, prices=table)
     s = state["spent"]
     lines = [("budget: no cap set (loopmath route budget --usd X --period week|month|none)" if cap is None else
               f"budget: {fmt_usd(cap)} per {period}" if period != "none" else f"budget: {fmt_usd(cap)} in total")]

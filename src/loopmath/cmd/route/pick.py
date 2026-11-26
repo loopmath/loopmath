@@ -75,7 +75,7 @@ def make(args: Any, app: Any) -> tuple[dict[str, Any], Any]:
     # The belief and the history are read again when the store moves while they are read, as `pipeline` makes an
     # answer again, so the answer's `as_of` names the state its evidence is of (D9).
     for _ in range(pipeline.TRIES):
-        pipeline.refresh(app)
+        table = pipeline.refresh(app)  # the active price table
         as_of = answers.plain_as_of(app.store.as_of)
         history = LogHistory(app.store, app.home)
         try:
@@ -84,7 +84,8 @@ def make(args: Any, app: Any) -> tuple[dict[str, Any], Any]:
             rule = rc.rule_from_args(args, conf)
             cap = conf.float("budget.usd")
             spent = 0.0 if cap is None else spending.spend(app.store, app.home,
-                                                           conf.get("budget.period", "month") or "month")["usd"]
+                                                           conf.get("budget.period", "month") or "month",
+                                                           prices=table)["usd"]
             settings = rc.settings_from(conf, args, spent, cap)
             models = rc.model_list(args.models)
         except rc.NotFound as exc:

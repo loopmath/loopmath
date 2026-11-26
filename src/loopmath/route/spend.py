@@ -20,8 +20,8 @@ from .history import LogHistory
 class Spent:
     """The reads `store.budget.spend` makes of a store, over the log and the open runs."""
 
-    def __init__(self, store: Any, home: Path | None) -> None:
-        self.history = LogHistory(store, home)
+    def __init__(self, store: Any, home: Path | None, prices: Any = None) -> None:
+        self.history = LogHistory(store, home, prices)
         self.home = home
 
     def runs(self) -> list[dict[str, Any]]:
@@ -47,15 +47,16 @@ class Spent:
         return []
 
 
-def spend(store: Any, home: Path | None, period: str, now: datetime | None = None) -> dict[str, Any]:
-    """`store.budget.spend` over the log."""
-    return carried.spend(Spent(store, home), period, now)
+def spend(store: Any, home: Path | None, period: str, now: datetime | None = None,
+          prices: Any = None) -> dict[str, Any]:
+    """`store.budget.spend` over the log, a run with unknown dollars priced at `prices`, the active table."""
+    return carried.spend(Spent(store, home, prices), period, now)
 
 
 def state(store: Any, home: Path | None, cap: float | None, period: str,
-          now: datetime | None = None) -> dict[str, Any]:
+          now: datetime | None = None, prices: Any = None) -> dict[str, Any]:
     """{cap_usd, period, spent, remaining_usd, reached}, as `store.budget.budget_state` gives it."""
-    s = spend(store, home, period, now)
+    s = spend(store, home, period, now, prices)
     remaining = None if cap is None else round(cap - s["usd"], 6)
     return {"cap_usd": cap, "period": period, "spent": s, "remaining_usd": remaining,
             "reached": cap is not None and s["usd"] >= cap}
