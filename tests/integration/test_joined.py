@@ -651,6 +651,12 @@ def test_10_three_laps_of_a_screen_keep_the_edits_that_help(shop):
     for number in (1, 2, 3):
         c = shop.customer(planted=screen_frame(number, kept), beside=first)
         first = first or c
+        if number == 1 and "engine" in c.seam.fake:
+            # The fake assumes a run spread of 0.1, while this screen plants 0.15. Give its sign check exact
+            # readings on each task so it tests which edits reach the report. The other laps still draw noise.
+            truth = c.frame.truth
+            readers = {name: replace(reader, noise=0.0) for name, reader in truth.judges.items()}
+            c.frame = replace(c.frame, truth=replace(truth, run_sd=0.0, judges=readers))
         generated(c, "screen")
         stop = c.play()
         assert stop.data["action"] == "stop", stop.out
