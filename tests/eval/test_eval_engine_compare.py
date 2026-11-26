@@ -21,8 +21,8 @@ seconds; the last ones run the harness with real fits on small studies.
   holds the truth with probability 0.90, so every class must cover near 0.90 and show no bias. One
   design is unanchored, so its location is the judges' mean bias.
 - The worker budgets: workers together stay inside the run's cores, CPU minutes and fits.
-- The harness with `eval fit` itself, PyMC first, on two small studies; and the Laplace engine once
-  `fit.fit_design` takes an engine.
+- The harness with the real fit (`fit.run`, the fit `score fit` runs), PyMC first, on two small studies;
+  and the Laplace engine once `fit.fit_design` takes an engine.
 - With LOOPMATH_EVAL_BENCH_OUT naming the folder of a finished large run, the gate's spec items there.
 
 Every study here is simulated.
@@ -1068,18 +1068,27 @@ def test_workers_share_the_runs_cores_cpu_minutes_and_fits(tmp_path, monkeypatch
             bench_py.main(base + bad)
 
 
-def test_time_refuses_more_chains_than_cores_when_eval_fit_has_no_cores_option(tmp_path):
-    """`eval fit` runs its chains side by side; without a `--cores` option there, `time --chains 4` would use
-    4 cores, so it is refused before any fit."""
+def test_time_refuses_more_chains_than_cores_before_any_fit(tmp_path, monkeypatch):
+    """`time` runs `fit.run`, which runs its chains side by side and lets the sampler pick its cores, so
+    `time --chains 4` would use 4 cores: it is refused before anything is written. It is refused the same
+    when `fit.run` mentions `cores` (here a wrapper that only reports it): the sampler picks its cores anyway."""
     got = bench("time", "--engines", "pymc", "--specs", "one-component", "--inputs", 4, "--chains", 4,
                 "--out", tmp_path / "out", check=False)
-    help_text = subprocess.run([sys.executable, "-m", "loopmath", "eval", "fit", "--help"], capture_output=True,
-                               text=True, env=dict(os.environ, LOOPMATH_NO_UPDATE_CHECK="1",
-                                                   PYTHONPATH=str(REPO / "src"))).stdout
-    if "--cores" in help_text:
-        pytest.skip("eval fit takes --cores here, so the chains may exceed the cores")
     assert got.returncode != 0 and "--cores" in got.stderr, got.stderr[-1000:]
-    assert not (tmp_path / "out" / "timing").exists()
+    assert not (tmp_path / "out").exists()
+    original = FIT.run
+
+    def reports_cores(args):
+        print("budget", args.cores if hasattr(args, "cores") else None)
+        return original(args)
+
+    monkeypatch.setattr(FIT, "run", reports_cores)
+    bench_py = bench_module()
+    monkeypatch.setattr(bench_py, "time_one", lambda *a, **k: pytest.fail("a fit started with 4 chains on 2 cores"))
+    with pytest.raises(SystemExit, match="--cores"):
+        bench_py.main(["time", "--engines", "pymc", "--specs", "one-component", "--inputs", "4", "--chains", "4",
+                       "--out", str(tmp_path / "wrapped")])
+    assert not (tmp_path / "wrapped").exists()
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1111,7 +1120,7 @@ SMALL = ("--specs", "one-component", "--inputs", 12, "--draws", 200, "--keep-dra
 
 def test_harness_with_pymc_on_two_small_studies(tmp_path):
     """`recover` writes one record per study, a second run keeps them and fits nothing, a run with other
-    options is refused, `stats` reads them, and `time` times `eval fit` as its own process."""
+    options is refused, `stats` reads them, and `time` times the fit `score fit` runs as its own process."""
     need_engine("pymc")
     out = tmp_path / "bench"
     bench("recover", "--engine", "pymc", "--studies", 2, "--out", out, *SMALL)
@@ -1144,6 +1153,8 @@ def test_harness_with_pymc_on_two_small_studies(tmp_path):
     line = json.loads(timed.stdout.strip().splitlines()[-1])
     assert line["exit_code"] == 0 and line["wall_seconds"] > 0 and line["engine_seconds"] > 0
     assert 0 < line["cores_measured"] <= 2.0 * (1 + RS.CORES_SLACK)
+    record = json.loads(next((out / "timing" / "pymc").rglob("timing-*.json")).read_text(encoding="utf-8"))
+    assert "fit.run(" in record["argv"][1] and json.loads(record["argv"][2])["engine"] == "pymc"
 
 
 def test_harness_with_the_laplace_engine_beside_pymc(tmp_path):
