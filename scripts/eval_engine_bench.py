@@ -43,7 +43,7 @@ read a binary or levels component repeatedly, 200 studies each, whatever records
 `--coverage-specs` narrow it only with `--scope-note` saying who approved that. `compare` puts two engines side by side on the studies both fitted.
 
 `time` checks before it starts that a fit cannot use more than `--cores` (default 2) cores: `fit.run`
-runs its chains side by side, so while it reads no cores option the chains may not exceed `--cores`.
+runs its chains side by side and is given no cores limit, so the chains may not exceed `--cores`.
 A timing record keeps the cores measured (CPU over wall seconds) and the threads per process, and every
 attempt counts: the gate reads failed and unconverged attempts as failures.
 
@@ -151,14 +151,6 @@ def fit_engine_kwargs(engine: str) -> dict:
 FIT_CHILD = ("import argparse, json, sys\n"
              "from loopmath.eval import fit\n"
              "sys.exit(fit.run(argparse.Namespace(**json.loads(sys.argv[1]))))\n")
-
-
-def fit_takes_cores() -> bool:
-    """True when `fit.run` reads a `cores` option from its arguments. In 0.5 it does not: it runs its
-    chains side by side, so `time` keeps the chains within `--cores`."""
-    from loopmath.eval import fit as FIT
-
-    return "cores" in FIT.run.__code__.co_names
 
 
 def child_env() -> dict:
@@ -390,10 +382,9 @@ def time_fits(args: argparse.Namespace) -> int:
             raise SystemExit(f"the fit in this checkout has no engine {engine}: it takes {', '.join(FIT.ENGINES)}")
     if args.cores < 1 or args.cores > RS.GATE_CORES:
         raise SystemExit(f"--cores {args.cores}: the gate times a fit on at most {RS.GATE_CORES:g} cores")
-    args.pass_cores = fit_takes_cores()
-    if not args.pass_cores and args.chains > args.cores:
-        raise SystemExit(f"the fit here (`fit.run`) reads no cores and runs its {args.chains} chains side by side; "
-                         f"use --chains at most --cores ({args.cores})")
+    if args.chains > args.cores:   # fit.run is given no cores limit: the sampler picks its own
+        raise SystemExit(f"the fit (`fit.run`) runs its {args.chains} chains side by side and is given no cores "
+                         f"limit; use --chains at most --cores ({args.cores})")
     for spec in args.specs:
         folder = ensure_study(out, spec, args.inputs, args.seed)
         for engine in args.engines:
@@ -407,13 +398,10 @@ def time_fits(args: argparse.Namespace) -> int:
 
 def run_options(folder: Path, fit_json: Path, engine: str, args: argparse.Namespace) -> dict:
     """The arguments of `fit.run` for one timed fit: the options `score fit` gives it, on the simulated study."""
-    options = {"study": str(folder), "rubric": str(folder / "rubric.json"), "judges": str(folder / "judges.json"),
-               "seed": args.seed, "structure": None, "halo": "factor", "cuts": "fixed", "terms": None,
-               "draws": args.draws, "chains": args.chains, "keep_draws": args.keep_draws, "components": None,
-               "check_only": False, "allow_simulated": True, "out": str(fit_json), "engine": engine, "json": False}
-    if args.pass_cores:
-        options["cores"] = args.cores
-    return options
+    return {"study": str(folder), "rubric": str(folder / "rubric.json"), "judges": str(folder / "judges.json"),
+            "seed": args.seed, "structure": None, "halo": "factor", "cuts": "fixed", "terms": None,
+            "draws": args.draws, "chains": args.chains, "keep_draws": args.keep_draws, "components": None,
+            "check_only": False, "allow_simulated": True, "out": str(fit_json), "engine": engine, "json": False}
 
 
 def time_one(out: Path, folder: Path, engine: str, spec: str, args: argparse.Namespace, rep: int) -> dict:

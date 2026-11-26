@@ -1068,15 +1068,27 @@ def test_workers_share_the_runs_cores_cpu_minutes_and_fits(tmp_path, monkeypatch
             bench_py.main(base + bad)
 
 
-def test_time_refuses_more_chains_than_cores_when_the_fit_reads_no_cores_option(tmp_path):
-    """`time` runs `fit.run`, which runs its chains side by side; while it reads no `cores` option,
-    `time --chains 4` would use 4 cores, so it is refused before any fit."""
+def test_time_refuses_more_chains_than_cores_before_any_fit(tmp_path, monkeypatch):
+    """`time` runs `fit.run`, which runs its chains side by side and lets the sampler pick its cores, so
+    `time --chains 4` would use 4 cores: it is refused before anything is written. It is refused the same
+    when `fit.run` mentions `cores` (here a wrapper that only reports it): the sampler picks its cores anyway."""
     got = bench("time", "--engines", "pymc", "--specs", "one-component", "--inputs", 4, "--chains", 4,
                 "--out", tmp_path / "out", check=False)
-    if "cores" in FIT.run.__code__.co_names:
-        pytest.skip("fit.run reads a cores option here, so the chains may exceed the cores")
     assert got.returncode != 0 and "--cores" in got.stderr, got.stderr[-1000:]
-    assert not (tmp_path / "out" / "timing").exists()
+    assert not (tmp_path / "out").exists()
+    original = FIT.run
+
+    def reports_cores(args):
+        print("budget", args.cores if hasattr(args, "cores") else None)
+        return original(args)
+
+    monkeypatch.setattr(FIT, "run", reports_cores)
+    bench_py = bench_module()
+    monkeypatch.setattr(bench_py, "time_one", lambda *a, **k: pytest.fail("a fit started with 4 chains on 2 cores"))
+    with pytest.raises(SystemExit, match="--cores"):
+        bench_py.main(["time", "--engines", "pymc", "--specs", "one-component", "--inputs", "4", "--chains", "4",
+                       "--out", str(tmp_path / "wrapped")])
+    assert not (tmp_path / "wrapped").exists()
 
 
 # ---------------------------------------------------------------------------------------------------
