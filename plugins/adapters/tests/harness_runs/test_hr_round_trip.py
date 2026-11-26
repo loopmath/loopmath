@@ -1,6 +1,7 @@
-"""End to end: harness2 runs folder -> `adapt harness2` -> the fit's rows (`belief.fit.collect_rows`) and
-`compare.paired` on the base and adopted rollouts of the adapter's own documents; and a rows file -> `adapt
-harness-runs --rows` -> `record add` -> `compare.paired` on the stored runs.
+"""End to end: harness2 runs folder -> `adapt harness2` -> each document attached to the log and `record add` of a
+run line naming it -> the store -> the fit (`belief.fit.assemble`) and `compare.paired` on the stored base and
+adopted rollouts; and a rows file -> `adapt harness-runs --rows` -> `record add` -> `compare.paired` on the stored
+runs.
 """
 
 from __future__ import annotations
@@ -8,10 +9,10 @@ from __future__ import annotations
 import json
 import math
 import sys
-from collections import Counter
 from pathlib import Path
 
 import pytest
+from scipy.special import expit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import h2fixture as F  # noqa: E402
@@ -19,7 +20,8 @@ import h2fixture as F  # noqa: E402
 from adapters_cli import main  # noqa: E402
 from loopmath import compare, harness_runs as HR  # noqa: E402
 from loopmath.app import build  # noqa: E402
-from loopmath.belief.fit import collect_rows  # noqa: E402
+from loopmath.belief.compose import interval  # noqa: E402
+from loopmath.belief.fit import assemble  # noqa: E402
 from loopmath.contracts import pipeline  # noqa: E402
 
 TASKS = ("finance/task1", "finance/task2", "legal/task3", "legal/task4")
@@ -32,29 +34,47 @@ def imported(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
     built = F.build(tmp_path / "runs", tasks=TASKS, variants={"judge-failed"})
-    out = tmp_path / "ocp"
+    out, home, lines = tmp_path / "ocp", tmp_path / "store", tmp_path / "attached.jsonl"
     capsys.readouterr()
     assert main(["adapt", "harness2", str(built.root), "--out", str(out), "--accept-at", "1.0"]) == 0
     capsys.readouterr()
-    docs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob("*.ocp.json"))]
-    return built, docs
+    log = build(home=home).log   # each document attached, and a run line that names it
+    lines.write_text("".join(json.dumps({"schema": HR.SCHEMA, "id": d["run"]["id"], "task_id": d["run"]["task"]["id"],
+                                         "status": "done", "document": {"sha256": log.attach(p.read_bytes())}}) + "\n"
+                             for p in sorted(out.glob("*.ocp.json")) for d in [json.loads(p.read_text("utf-8"))]),
+                     encoding="utf-8")
+    assert main(["record", "add", str(lines), "--json", "--home", str(home)]) == 0
+    assert json.loads(capsys.readouterr().out)["written"] == 56
+    app = build(home=home)
+    pipeline.refresh(app)
+    return built, app.store.runs(None)
 
 
 def test_fit_and_posterior_read_the_imported_runs(imported):
     """56 rollouts: every one is a user run with a cost row; the 15 judged with a score (8 bases and 7
     adopted, one judge failed) are the only rows of the score and success heads."""
     built, docs = imported
-    got = collect_rows([("user", d) for d in docs])   # the store's documents reach the fit as ("user", doc)
-    heads, score_info, runs_by_source, user_labels = got[0], got[1], got[3], got[7]
-    assert len(built.rollouts) == 56
-    assert runs_by_source["user"] == 56
-    assert user_labels == {"benchmark": 56}
-    assert dict(Counter(heads["cost"].sources))["user"] == 56
+    fit = assemble([("user", d) for d in docs], fit_id="fit_round_trip", no_prior=True)   # the store's runs, as `fit`
+    meta = fit.meta
+    assert len(docs) == len(built.rollouts) == 56
+    assert meta["runs_by_source"]["user"] == 56
+    assert meta["user_labels"] == {"benchmark": 56}
+    heads = meta["heads"]
+    assert heads["cost"]["rows_by_source"]["user"] == 56
     scored = [r for r in built.rollouts if r.score is not None]
     assert len(scored) == 15
-    assert dict(Counter(heads["score:judge"].sources)) == {"user": 15} and len(set(heads["score:judge"].runs)) == 15
-    assert dict(Counter(heads["success"].sources))["user"] == 15
-    assert {k: score_info["judge"][k] for k in ("scale", "better")} == {"scale": "fraction", "better": "higher"}
+    assert heads["score:judge"]["rows_by_source"] == {"user": 15} and heads["score:judge"]["n_runs"] == 15
+    assert heads["success"]["rows_by_source"]["user"] == 15
+    assert meta["n_runs"]["user"] == 56
+    assert {k: meta["scores"]["judge"][k] for k in ("scale", "better")} == {"scale": "fraction", "better": "higher"}
+    state = fit.state()   # the judge score is a fraction, so its effect is reported in percentage points
+    hs = state.heads["score:judge"]
+    effect, display = state._effect(hs, hs.draws[0])
+    pp = 100.0 * (expit(hs.center + hs.scale * hs.draws[0]) - expit(hs.center))
+    assert (display.mean, display.lo, display.hi) == pytest.approx(interval(pp))
+    assert (display.mean, display.lo, display.hi) != pytest.approx((effect.mean, effect.lo, effect.hi))
+    shown = state.node_summary(head="score:judge")
+    assert shown and all(-100.0 <= n.display.lo <= n.display.hi <= 100.0 for n in shown)
 
 
 def _interval(value: dict, name: str) -> None:
