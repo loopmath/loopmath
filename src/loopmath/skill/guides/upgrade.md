@@ -44,20 +44,23 @@ loopmath self skill install
 | `check-change status`, `frontier next`, `screen next`, `rows next`, `flow next`, `gate` | `next` |
 | `frontier record`, `flow record`, `rows check` | `record add`, `record check` |
 | `outcome`, `flow score`, `eval scores add` | `score add` |
-| `frontier report`, `posterior`, `runs`, `report` | `describe` |
+| `frontier report`, `posterior`, `report` | `describe` |
+| `runs` | `ui runs`, a page of the runs in the log; `describe` for what loopmath believes |
 | `eval scores import`, `eval scores export`, `eval scores check` | `score study import`, `score study export`, `score study check` |
 | `eval fit`, `eval judges`, `eval rubric check`, `eval steps`, `eval simulate` | `score fit`, `score judges`, `score rubric check`, `score steps`, `score simulate` |
 | `eval value` | `score trust` |
 | `prior show`, `prior import-shared`, `prior remove-shared`, `share` | `prior show`, `prior import`, `prior remove`, `prior export` |
-| `recommend`, `run start`, `run record`, `budget`, `workflows list`, `task-types` | `route pick`, `route start`, `route finish`, `route budget`, `route workflows`, `route task-types` |
+| `recommend`, `run start`, `run finish`, `budget`, `workflows list`, `task-types` | `route pick`, `route start`, `route finish`, `route budget`, `route workflows`, `route task-types` |
+| `run record` | `record add`, with the finished run as a row: `route finish` only closes a run that `route start` opened |
 | `recommend --role` | none yet: 0.5 has no command that prices the models of one role |
 | `fit` | `self refit` |
 | `guide` | `guide`, with new topics |
-| `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them, with `--type` and `--repo` in each row; the rows have no field for `--accept-at`, so `--rows` refuses it: keep the OCP output (`--out DIR`) for that. `adapters adapt plugin-eval` takes both, since it applies the threshold to each grade, and writes the experiment of its rows beside them |
+| `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them, with `--type` and `--repo` in each row; the rows have no field for `--accept-at`, so `--rows` refuses it: keep the OCP output (`--out DIR`) for that. `adapters adapt plugin-eval` takes both, since it applies the threshold to each grade, and writes the experiment of its rows beside them. The rows of `adapters adapt openevolve` and `adapters adapt shinkaevolve` name no arm, the candidate that ran, so `record add` refuses them: they are an export only |
 | `ocp validate` | `python3 -m loopmath.ocp.conformance FILE` |
 | `analyze`, `graph`, `adapt`, `onboard` | the adapters plugin: `adapters analyze`, `adapters graph`, `adapters adapt`, `adapters onboard` |
 | `ocp migrate` | the ocp-old plugin: `ocp-old migrate` |
-| `harness` | the harness plugin: `loopmath self plugins list` |
+| `analyze-e0`, `prior build`, `verify-receipts` | the research plugin: `research analyze-e0`, `research prior-build`, `research verify-receipts` |
+| `harness` | the harness plugin, with the same verbs: `harness <verb>`; `loopmath self plugins list` lists them |
 
 ## What is new
 

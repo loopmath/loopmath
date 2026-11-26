@@ -142,7 +142,7 @@ summary, and the viewer's declared attempt-field omission list is empty.
 
 For example:
 
-```console
+```sh
 loopmath adapters graph --ocp run.ocp.json --format html --out out/run.html --quiet
 ```
 

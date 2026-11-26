@@ -19,7 +19,7 @@ import shlex
 import pytest
 
 from doc_texts import (DOCS, NOT_OURS, PLUGIN_PAGES, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical,
-                       parser, parser_for, plugin_parser, problems, skipped, subcommands, texts, waiting)
+                       parser, parser_for, plugin_parser, problems, skipped, subcommands, texts, waiting, walk)
 from loopmath.skill import guide
 
 TEXTS = texts()
@@ -74,27 +74,50 @@ def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():
 MOVED = {"analyze": "adapters analyze", "graph": "adapters graph", "adapt": "adapters adapt",
          "onboard": "adapters onboard", "ocp migrate": "ocp-old migrate",
          "ocp validate": "python3 -m loopmath.ocp.conformance", "run import": "record add", "eval fit": "score fit",
-         "fit": "self refit"}
+         "fit": "self refit", "runs": "ui runs", "run record": "record add", "run finish": "route finish",
+         "analyze-e0": "research analyze-e0", "prior build": "research prior-build",
+         "verify-receipts": "research verify-receipts", "harness": "harness <verb>"}
+
+
+def _held(span: str, top) -> list[str]:
+    """What is wrong with a span the upgrade guide gives as a 0.5 command. `GROUP <verb>` names a group of verbs, and
+    a `python3 -m` line runs, on an OCP example where it names a file."""
+    import subprocess
+    import sys
+
+    if span.endswith(" <verb>"):
+        group = span[: -len(" <verb>")].split()
+        return [] if subcommands(walk(top, group)[1]) and walk(top, group)[0] == group else [f"{span}: not a group"]
+    if span.startswith("python3 -m "):
+        words = [str(ROOT / "spec/examples/v0.3/solo.ocp.json") if word == "FILE" else word for word in span.split()[3:]]
+        done = subprocess.run([sys.executable, "-m", span.split()[2], *words], capture_output=True, text=True, cwd=ROOT)
+        return [] if words and done.returncode == 0 else [f"{span}: exit {done.returncode} {done.stderr[-200:]}"]
+    return problems("inline", span if span.startswith("loopmath ") else f"loopmath {span}", top)
 
 
 def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_names_parses():
-    import importlib.util
-
-    rows = [line.split("|")[1:3] for line in guide.guide_text("upgrade").splitlines() if line.startswith("| `")]
+    text = guide.guide_text("upgrade")
+    rows = [line.split("|")[1:3] for line in text.splitlines() if line.startswith("| `")]
     assert rows
     for old, new in MOVED.items():
         cells = [right for left, right in rows if f"`{old}`" in left]
         assert cells and all(new in cell for cell in cells), (old, cells)
-    top = plugin_parser("adapters", "ocp-old", "harness")
-    for left, right in rows:
-        for span in re.findall(r"`([^`]+)`", right):
-            if span.startswith("-"):
-                continue  # an option, named with its command
-            if span.startswith("python3 -m "):
-                assert importlib.util.find_spec(span.split()[2]) is not None, span
-                continue
-            command = span if span.startswith("loopmath ") else f"loopmath {span}"
-            assert not problems("inline", command, top), (left, span, problems("inline", command, top))
+    top = plugin_parser("adapters", "ocp-old", "harness", "research")
+    spans = [span for _, right in rows for span in re.findall(r"`([^`]+)`", right)]
+    # after the table, a span that starts with a command of loopmath, such as `next --check`, is one to run too
+    after = text[text.index("## What is new"):]
+    spans += [span for span in re.findall(r"`([^`]+)`", after) if span.split()[0] in subcommands(top)]
+    assert "next --check" in spans and "python3 -m loopmath.ocp.conformance FILE" in spans
+    for span in spans:
+        if not span.startswith("-"):  # an option, named with its command
+            assert not _held(span, top), _held(span, top)
+
+
+def test_the_upgrade_check_finds_what_is_wrong():
+    top = plugin_parser("adapters", "ocp-old", "harness", "research")
+    assert _held("python3 -m loopmath.ocp.conformance", top)  # the file is required
+    assert _held("next --no-such-option", top) and _held("nope <verb>", top)
+    assert not _held("harness <verb>", top) and not _held("research prior-build", top)
 
 
 def test_the_release_page_shows_each_command_the_release_check_runs_as_it_runs_it():
