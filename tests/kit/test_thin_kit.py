@@ -311,6 +311,23 @@ def test_a_new_price_table_doubles_every_rate(tmp_path):
     assert prices.digest(prices.load()) != prices.digest(prices.load(app.prices))
 
 
+def test_a_free_unasked_run_keeps_the_planned_price_at_zero(tmp_path):
+    from loopmath.kit.thin.faults import FAULTS
+
+    c = customer(Scenario(dollars="free", fault="unasked_run", truth="no_gain"), tmp_path)
+    assert c.define().code == 0 and c.lap().data["action"] == "run"
+    answer = FAULTS["unasked_run"].inject(c).after.data
+    assert answer["action"] == "run" and answer["price_usd"]["usd"] == 0
+    positive = {**answer, "price_usd": {**answer["price_usd"], "usd": 1.0}}
+    assert checks.price(c, answer, strays=1) == []
+    assert checks.price(c, positive, strays=1)
+
+    row = {**c.entries()[0]["row"], "id": "paid-extra", "cost": {"usd": 1.0}}
+    assert c.seam.add([row]).code == 0
+    assert checks.price(c, answer, strays=2)
+    assert checks.price(c, positive, strays=2) == []
+
+
 # The kit on the application
 
 def test_the_quick_tier_passes(tmp_path):
