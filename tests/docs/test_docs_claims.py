@@ -31,6 +31,7 @@ from loopmath.skill import guide
 ROOT = Path(__file__).resolve().parents[2]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 INTEGRATION = (ROOT / "docs" / "integration.md").read_text(encoding="utf-8")
+CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 AT, END = "2026-11-25T10:00:00-08:00", "2026-11-25T10:02:00-08:00"
 
 
@@ -295,6 +296,7 @@ def test_taking_work_shares_it_only_among_runners_that_read_one_log(tmp_path):
     assert "every runner puts the same writable folder first in `--log`" in page("check").lower()
     assert "every runner puts the same writable folder first in `--log`" in page("files")
     assert "every runner puts the same writable folder first, with `--log DIR`" in flat(INTEGRATION)
+    assert "`--take` hands runs to one runner only, among runners that write to one log folder" in flat(CHANGELOG)
     assert "With `--take`, when it took runs, the schema is `loopmath.take/1`" in page("files")
     one, two = tmp_path / "one", tmp_path / "two"
     define(one, experiment())
