@@ -328,12 +328,14 @@ def test_the_writer_in_the_config_holds_wherever_the_folders_are(tmp_path, shell
 
 def test_a_config_file_that_cannot_be_used_stops_every_command_but_those_that_mend_it(tmp_path, shell):
     """`[log] writer` must be a name. With a number there, a command stops and names the file; `self config` goes
-    on, puts a name there, and the next command runs."""
+    on, puts a name there, and the next command runs. The guide reads no config, so it answers whatever the file
+    holds: it is what an agent turns to when something is wrong."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.toml").write_text("[log]\nwriter = 7\n")
     shell("next", "--experiment", "tone-1", code=1)
     assert "config.toml" in shell.err and "writer" in shell.err
+    assert "check" in shell("guide") and shell.err == ""
     assert "w1" in shell("self", "config", "set", "log.writer", "w1")
     shell("next", "--experiment", "tone-1", code=2)
     assert "there is no experiment" in shell.err
@@ -341,6 +343,7 @@ def test_a_config_file_that_cannot_be_used_stops_every_command_but_those_that_me
     for argv in (("self", "config", "set", "log.writer", "w1"), ("next", "--experiment", "tone-1")):
         shell(*argv, code=1)
         assert "config.toml" in shell.err and "Traceback" not in shell.err
+    assert "check" in shell("guide") and "# Live work" in shell("guide", "live") and shell.err == ""
 
 
 def test_the_caches_follow_the_root_folder_while_a_command_runs_and_no_longer(tmp_path, shell, monkeypatch):

@@ -123,7 +123,9 @@ def main(argv: Sequence[str] | None = None, app: Any = None) -> int:
         use_home(None)  # a process that runs more commands starts each with no root folder of the one before
 
 
-MENDS = ("self config", "self doctor")  # the commands that say what is wrong with a config file, or mend it
+# The commands that go on with a config file that cannot be used: those that say what is wrong with it or mend it,
+# and the guide, which reads no config and is what an agent turns to when something is wrong.
+MENDS = ("self config", "self doctor", "guide")
 
 
 def _guard(args: argparse.Namespace, app: Any) -> int:

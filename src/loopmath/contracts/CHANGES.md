@@ -203,3 +203,14 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   (`engines.main_fit.MainLiveBelief`); the fake has none. (`test_a_state_behind_it_answers_as_the_belief_does`)
 - `route` left the list of groups that are not built. (`test_groups`)
 - Not done: the schema `loopmath.pick/1` is not named here. Only `route` reads picks from the log.
+
+### Docs
+
+- `guide` left the list of groups that are not built. No group is on it now. (`test_groups`,
+  `test_the_module_runs`)
+- `guide` goes on with a config file that cannot be used, as `self config` and `self doctor` do: it reads no config
+  and no log, and it is what an agent turns to when something is wrong. The lane asked for it (its request 2).
+  (`test_a_config_file_that_cannot_be_used_stops_every_command_but_those_that_mend_it`)
+- Not done: `self doctor` still stops on a config file that is not TOML or that holds a wrong type, and names the
+  file and the place. The test above already holds that for every command but the guide.
+
