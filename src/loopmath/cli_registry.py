@@ -712,18 +712,12 @@ def _add_viewing(sub) -> None:
     q.add_argument("name", nargs="?", default="loopmath", metavar="NAME", help="loopmath, the one skill")
     q.set_defaults(func=_lazy("loopmath.skill.commands:show"))
 
-    p = sub.add_parser("ocp", help="validate or migrate OCP documents")
+    p = sub.add_parser("ocp", help="validate OCP documents")
     os_ = p.add_subparsers(dest="ocp_command", required=True)
     q = os_.add_parser("validate", help="check OCP documents against the schema and conformance rules (exit 1 on an error, 2 on a missing file)")
     q.add_argument("files", nargs="+", metavar="FILE")
     _common(q)
     q.set_defaults(func=_lazy("loopmath.ocp.commands:validate"))
-    q = os_.add_parser("migrate", help="convert OCP v0.1 and v0.2 documents and contract v3 run files to v0.3, or with --to 0.4 to v0.4 (inputs are never changed)")
-    q.add_argument("files", nargs="+", metavar="FILE")
-    q.add_argument("--out", default=None, metavar="DIR", help="write each result to DIR as NAME.ocp.json; a result with errors is never written (needed for several files unless --json)")
-    q.add_argument("--to", default="0.3", choices=("0.3", "0.4"), help="the OCP version to write (default 0.3; 0.4 also takes v0.3 and v0.4 inputs)")
-    _common(q)
-    q.set_defaults(func=_lazy("loopmath.ocp.commands:migrate"))
 
 
 HIDDEN = frozenset({"plan", "analyze-e0", "scan", "research"})  # callable, but not listed by `loopmath --help`
