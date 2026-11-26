@@ -2,18 +2,33 @@
 math are in `tests/decide/test_decide_math.py`."""
 
 import copy
+import hashlib
 import json
+import math
 import pathlib
 import shutil
 
 import numpy as np
 import pytest
 
+from loopmath import price
 from loopmath.frontier import blocks, commands as C, record as R
 from loopmath.store.commands import UserError
 from loopmath.store.home import Store
 
 DATA = pathlib.Path(__file__).parent / "data" / "kg-random-0-4-5"
+# The price table shipped with loopmath when the fixture was written: the bytes of src/loopmath/prices.toml at
+# commit 7e75f22 (0.4.3), unchanged through v0.4.5. The fixture's frontier names it "shipped" with this digest.
+PRICES = DATA / "prices.toml"
+PRICES_SHA256 = "d2dd2f26b642ec94df55416a3b5155830d0ffd0054427ddeb95966edac7743f0"
+# The fixture's report was written on another runtime. Measured 2026-11-26 on Python 3.14.7, NumPy 2.5.2, arm64,
+# with the table above: v0.4.5 replayed and this code give the same values; every trial and every other report value
+# equals the fixture, and the seven floats in NEAR (setting, field, index) differ from it by 1 to 25 ulps of the
+# fixture's value, the most at settings[2].pass_interval[0]. Only those seven get a tolerance, REPORT_ULPS, four
+# times the largest gap; every other value stays exact.
+REPORT_ULPS = 100
+NEAR = ((0, "pass_interval", 0), (0, "pass_rate", None), (2, "cost_interval", 0), (2, "cost_interval", 1),
+        (2, "pass_interval", 0), (2, "pass_interval", 1), (2, "pass_rate", None))
 SETTINGS = [dict(name="opus-high", model="claude-opus-4-7", effort="high"),
             dict(name="haiku-low", model="claude-haiku-5-5", effort="low"),
             dict(name="fake-high", model="fake-1", effort="high")]
@@ -178,7 +193,29 @@ def _restore_fixture(tmp_path):
     return store, expected
 
 
-def test_kg_random_frontier_from_0_4_5_resumes_bit_for_bit(tmp_path):
+def _use_fixture_prices(monkeypatch):
+    """Read "shipped" as the fixture's own price table, so a later change to the package table cannot move the
+    resume. The frontier's own digest check still runs, on these bytes."""
+    assert hashlib.sha256(PRICES.read_bytes()).hexdigest() == PRICES_SHA256
+    monkeypatch.setattr(price, "DEFAULT_PRICES", PRICES)
+    digest = C._prices_digest
+    monkeypatch.setattr(C, "_prices_digest", lambda prices: digest(PRICES if prices == "shipped" else prices))
+
+
+def _settle_near(view, report):
+    """Check each float in NEAR within REPORT_ULPS units in the last place of the fixture's value, then give it the
+    fixture's value, so that the exact comparison of the whole report that follows covers everything else."""
+    for s, field, j in NEAR:
+        got, want, key = view["settings"][s], report["settings"][s], field
+        if j is not None:
+            got, want, key = got[field], want[field], j
+        assert type(got[key]) is float and type(want[key]) is float, (s, field, j)
+        assert abs(got[key] - want[key]) <= REPORT_ULPS * math.ulp(want[key]), (s, field, j, got[key], want[key])
+        got[key] = want[key]
+
+
+def test_kg_random_frontier_from_0_4_5_resumes_with_exact_trials_and_report_floats_within_ulps(tmp_path, monkeypatch):
+    _use_fixture_prices(monkeypatch)
     store, expected = _restore_fixture(tmp_path)
     frontier = expected["frontier"]
     assert expected["version"] == "0.4.5"
@@ -194,6 +231,7 @@ def test_kg_random_frontier_from_0_4_5_resumes_bit_for_bit(tmp_path):
             i += 1
     assert i == len(expected["after"])
     view = json.loads(json.dumps(C.report(store, frontier)))
+    _settle_near(view, expected["report"])
     for key, want in expected["report"].items():
         assert view[key] == want, key
     assert view["strategy"] == "kg+random" and view["note"] == C.NEWER_STRATEGY_NOTE
