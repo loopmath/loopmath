@@ -19,6 +19,7 @@ from ..contracts import state as st
 from .strategy import Block, Seen, begun, mark, missing
 
 SHARE = 2  # the search gets this much of the budget for one part of the last runs
+LOOKS = goals.Looks(1, 1)  # with last runs the verdict is asked once, when the search is over: the policy's one look
 
 
 class Last:
@@ -59,7 +60,7 @@ class Last:
         if not self.pairs:
             return 0, 0.0
         short = [pair for pair in self.pairs if self._lacks(pair)]
-        sure = goals.wants_held_back(seen.engine, seen.experiment, seen.state) if short else None
+        sure = goals.wants_held_back(seen.engine, seen.experiment, seen.state, looks=LOOKS) if short else None
         pair = next((p for p in self.pairs if p[-1] == sure), (short or self.pairs)[0])
         need = self._lacks(pair)
         for name in (n for n in seen.lack if n in seen.late and n not in pair):
