@@ -283,7 +283,7 @@ def test_the_summary_names_the_unpriced_models(tmp_path, capsys):
     assert "acme-model-9" in got["unpriced_models"][0]["reason"]
     code, out, err = _run(capsys, "adapt", "harness-runs", str(path), "--out", str(tmp_path / "o"))
     line = next(x for x in out.splitlines() if x.startswith("  unpriced:"))
-    assert "2 acme-model-9 (" in line and "1 with no model (" in line and "loopmath prices" in line, line
+    assert "2 acme-model-9 (" in line and "1 with no model (" in line and "`loopmath self prices`" in line, line
 
 
 def test_harness2_unpriced_rollouts_name_their_model(tmp_path, capsys):
