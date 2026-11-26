@@ -1,6 +1,8 @@
 # Reading rubric scores from judges and people (experimental)
 <!-- historical: this page is about loopmath 0.4, and it goes, and the guide topic judges takes its place. The docs check of 0.5 skips it. -->
 
+> **About loopmath 0.4.** The commands on this page, `eval` among them, are 0.4's. In 0.5, `loopmath guide judges` takes this page's place, and `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
 `loopmath eval` is experimental in 0.4.5: it works and has tests, but it has been checked on simulated studies
 only, not all of its recovery checks pass yet, and its files and output may change. The limits are listed at the
 end of this page; read them before you rely on a number.

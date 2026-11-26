@@ -1,7 +1,11 @@
 # Does my plugin pay? Reading `claude plugin eval` results
-<!-- historical: this page is about loopmath 0.4, and it leaves with the plugins. The docs check of 0.5 skips it. -->
+<!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
 
-`claude plugin eval` runs a plugin's eval suite: each case runs three times with the plugin and, by default, three times without it, every run is graded, and the result gives each case a score and a delta ([Claude Code docs](https://code.claude.com/docs/en/plugin-evals)). `adapt plugin-eval` reads that result so that loopmath can answer the question the delta leaves open: adopt the plugin, keep the baseline, or run more, with a range on the gain and, when you give each run's cost, on cost per accepted result.
+> **Needs the adapters plugin.** The importer is `loopmath adapters adapt plugin-eval`, a command of the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too). Once it is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
+>
+> The rest of the page was written for loopmath 0.4: `run import`, `check-change from-runs` and `gate` below are 0.4 commands. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
+`claude plugin eval` runs a plugin's eval suite: each case runs three times with the plugin and, by default, three times without it, every run is graded, and the result gives each case a score and a delta ([Claude Code docs](https://code.claude.com/docs/en/plugin-evals)). `adapters adapt plugin-eval` reads that result so that loopmath can answer the question the delta leaves open: adopt the plugin, keep the baseline, or run more, with a range on the gain and, when you give each run's cost, on cost per accepted result.
 
 The importer only reads the file. It never runs Claude Code and makes no model calls. Experimental: it is tested on results written from the docs, not yet on real output (see [The layout is provisional](#the-layout-is-provisional)).
 
@@ -9,15 +13,15 @@ The importer only reads the file. It never runs Claude Code and makes no model c
 
 ```
 claude plugin eval . --json result.json
-loopmath adapt plugin-eval result.json --out ocp --rows rows.jsonl
+loopmath adapters adapt plugin-eval result.json --out ocp --rows rows.jsonl
 loopmath run import ocp --finish
 loopmath check-change from-runs --base-label arm:without --cand-label arm:with
 loopmath gate --base arm:without --cand arm:with --runs rows.jsonl --rule accept --r-max 24
 ```
 
-The first is Claude Code's own. The input may also be the `results/<timestamp>/` folder that plugin eval writes, which holds `aggregate-result.json`. `adapt plugin-eval` writes one OCP run per eval run into `ocp/` and, with `--rows`, the same runs as `loopmath.harness-runs/0.1` rows. Its summary ends with the next commands filled in for your suite: `check-change from-runs` gives the verdict (`adopt`, `reject` or `more`) with 80% and 95% ranges, and `gate` gives the action and how many more pairs to run. `--json` prints the summary as one JSON object (`loopmath.adapt.runs/1`), with the result's own numbers under `plugin_eval`.
+The first is Claude Code's own. The input may also be the `results/<timestamp>/` folder that plugin eval writes, which holds `aggregate-result.json`. `adapters adapt plugin-eval` writes one OCP run per eval run into `ocp/` and, with `--rows`, the same runs as `loopmath.harness-runs/0.1` rows. Its summary ends with the next commands filled in for your suite: `check-change from-runs` gives the verdict (`adopt`, `reject` or `more`) with 80% and 95% ranges, and `gate` gives the action and how many more pairs to run. `--json` prints the summary as one JSON object (`loopmath.adapt.runs/1`), with the result's own numbers under `plugin_eval`.
 
-Exit codes: 0 written; 1 refused, with nothing written; 2 for a usage error or a missing file.
+Exit codes: 0 written; 1 refused, with nothing written; 2 for a usage error or a missing file. An output that cannot be written also exits 1, but the run files counted in `written` are left in the `--out` folder: read `written`.
 
 ## What becomes a run
 
@@ -46,7 +50,7 @@ plugin eval records one cost for the whole suite, `costUsd`, a list-price estima
 {"case": "fix-null-check", "arm": "without", "run": 1, "tokens": {"input": 42000, "cache_read": 180000, "cache_write": 6000, "output": 3100}, "model": "claude-sonnet-5-5"}
 ```
 
-`run` counts from 1, in file order. Tokens without `usd` are priced from the price table (`loopmath prices`). A line that names no run of the result, or a second line for the same run, refuses the import. Only the file you name is read.
+`run` counts from 1, in file order. Tokens without `usd` are priced from the price table (`loopmath self prices`). A line that names no run of the result, or a second line for the same run, refuses the import. Only the file you name is read.
 
 Where the numbers can come from, since the result has none per run (none of these is verified on real output):
 
@@ -55,7 +59,7 @@ Where the numbers can come from, since the result has none per run (none of thes
 - **Not OpenTelemetry, as documented.** A run inherits only an allowlist of your shell's environment (`PATH`, locale, proxy, provider and most `ANTHROPIC_*` and `CLAUDE_CODE_*` settings, and `EVAL_*`), and the allowlist names no `OTEL_*` variable.
 
 ```
-loopmath adapt plugin-eval result.json --out ocp --cost-from costs.jsonl --model claude-sonnet-5-5
+loopmath adapters adapt plugin-eval result.json --out ocp --cost-from costs.jsonl --model claude-sonnet-5-5
 ```
 
 ## How far the answer reaches

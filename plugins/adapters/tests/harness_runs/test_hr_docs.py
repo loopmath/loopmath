@@ -79,5 +79,6 @@ def test_every_written_member_path_is_documented(tmp_path):
 def test_the_run_importers_are_described():
     text = (ROOT / "docs" / "adapters.md").read_text(encoding="utf-8")
     assert "## Run importers" in text
-    for needle in ("loopmath adapt harness2", "loopmath adapt harness-runs", "spec/harness-runs.md", "rollout_usd"):
+    for needle in ("loopmath adapters adapt harness2", "loopmath adapters adapt harness-runs", "spec/harness-runs.md",
+                   "rollout_usd"):
         assert needle in text, needle

@@ -1,5 +1,7 @@
 # Tuning a Claude Code harness (experimental)
-<!-- historical: this page is about loopmath 0.4, and it leaves with the harness plugin. The docs check of 0.5 skips it. -->
+<!-- historical: this page is about loopmath 0.4, and it is now the page of the harness plugin. The docs check of 0.5 skips it. -->
+
+> **Needs the harness plugin.** `loopmath harness` is a command group of the harness plugin (package `loopmath-harness` in `plugins/harness/`). Once it is published, `loopmath self plugins add harness` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install it with `.venv/bin/python -m pip install -e plugins/harness`. `loopmath self plugins list` shows what is installed.
 
 `loopmath harness` is experimental in 0.4.0: it has tests on stub binaries and a recorded event stream, and its
 output may change. It follows the design measured in stream 1 of our harness2 study; this release has not been

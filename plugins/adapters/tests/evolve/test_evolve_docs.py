@@ -43,7 +43,8 @@ def test_every_member_path_the_exporters_write_is_documented(tmp_path):
 def test_the_section_names_the_commands_and_units():
     text = (ROOT / "docs" / "adapters.md").read_text(encoding="utf-8")
     assert "## OpenEvolve and ShinkaEvolve" in text
-    for needle in ("loopmath adapt openevolve", "loopmath adapt shinkaevolve", "recommend --role mutator",
+    for needle in ("loopmath adapters adapt openevolve", "loopmath adapters adapt shinkaevolve",
+                   "recommend --role mutator",
                    "--children-only", "stored child", "evaluated child", "usd_per_improvement", "--unit",
                    "label_q", "outcome.q.reported", "`piece`", "the one piece of the role"):
         assert needle in text, needle

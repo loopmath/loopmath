@@ -1,6 +1,8 @@
 # Screening harness edits (experimental)
 <!-- historical: this page is about loopmath 0.4, and it goes, and the guide topic improve takes its place. The docs check of 0.5 skips it. -->
 
+> **About loopmath 0.4.** The commands on this page, `screen` among them, are 0.4's. In 0.5, `loopmath guide improve` takes this page's place, and `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
 `loopmath screen` is experimental in 0.4.0: it works and has tests, but it has had one real run so far, and its
 output may change.
 

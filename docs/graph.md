@@ -1,5 +1,7 @@
 # The workflow graph
-<!-- historical: this page is about loopmath 0.4, and it leaves with the adapters plugin. The docs check of 0.5 skips it. -->
+<!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
+
+> **Needs the adapters plugin.** The commands are `loopmath adapters graph` and `loopmath adapters analyze`, from the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too), and so is the DOT renderer, `loopmath_adapters.graph.render.to_dot`. The extractor, `loopmath.graph`, stays in loopmath. Once the plugin is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 
 `loopmath.graph` turns the session logs loopmath already ingests into a graph of who did what for
 whom: which session started which, which file one session wrote and another read, and what
@@ -58,7 +60,9 @@ is independent of the other two, so a read of an unwritten path under a bad time
 appears in both `reads_without_writes` and `events_invalid_ts`.
 
 `Graph.to_dict()` gives the JSON form (`{"dagr_graph": 1, "meta", "nodes", "edges",
-"artifacts"}`), and `render.to_dot` gives Graphviz DOT.
+"artifacts"}`), and `loopmath_adapters.graph.render.to_dot` gives Graphviz DOT. On the command line, in a
+clone: `loopmath adapters graph --ocp spec/examples/swarm-v02.ocp.json --format dot`, or `--workspace W` for
+your own sessions.
 
 ## Evidence tiers
 
@@ -94,18 +98,20 @@ a node whose start time or lead is unknown has `phase: None` and `phase_tier: No
 
 ## The verb
 
-The CLI verb `loopmath graph [--workspace W] [--ocp FILE] --format ocp|json|dot|run|html
+The command `loopmath adapters graph [--workspace W] [--ocp FILE] --format ocp|json|dot|run|html
 [--out PATH] [--since DAYS|--all]` accepts repeatable native workspace and OCP v0.2
 sources. At least one `--workspace` or `--ocp` is required. An OCP-only invocation does
-not scan local harness logs. `loopmath analyze --ocp FILE` likewise reads only the supplied
+not scan local harness logs. `loopmath adapters analyze --ocp FILE` likewise reads only the supplied
 documents; combine it with an explicit `--logs PATH` to include native log records too.
 The graph is also reached from Python:
 
 ```python
 import json
 
-from loopmath import ingest, grade, price
-from loopmath.graph import extract, to_dot
+from loopmath import ingest, price
+from loopmath.graph import extract
+from loopmath_adapters import grade
+from loopmath_adapters.graph.render import to_dot
 
 records, _ = ingest.parse_all(None, limit=None, use_cache=True, progress=None, since_days=3)
 records, _ = grade.grade_all(records)
@@ -136,10 +142,8 @@ summary, and the viewer's declared attempt-field omission list is empty.
 For example:
 
 ```console
-loopmath graph --ocp run.ocp.json --format html --out out/run.html --quiet
+loopmath adapters graph --ocp run.ocp.json --format html --out out/run.html --quiet
 ```
-
-`loopmath view` remains a separate, unavailable verb. It is not an alias for this format.
 
 ## OCP v0.2 reader round trip
 
@@ -256,7 +260,8 @@ file-to-consumer connector takes the colour of the artifact edge it stands for, 
 producer-to-file connector is dark when any edge out of that file is verified. A file
 nobody consumed (drawn only with `artifacts="all"`) has no edge to take a tier from, so
 its connector is grey. By default only artifacts with at least one consumer are drawn
-(`to_dot(g, artifacts="all")` draws every written file, `"none"` skips them).
+(`to_dot(g, artifacts="all")`, with `to_dot` from `loopmath_adapters.graph.render`, draws every written file,
+`"none"` skips them).
 
 ## Known limits of the skeleton
 
@@ -327,8 +332,9 @@ session and read by two others, plus a read of it before it was written; a read 
 timestamp that does not parse; an external launcher in another workspace; a codex
 session nobody launched) and asserts every node, edge, tier and count, including the
 exclusion counters.
-`tests/test_graph_render.py` pins the DOT output. Run them with:
+`plugins/adapters/tests/test_graph_render.py` pins the DOT output. Run them with:
 
 ```
-.venv/bin/python -m pytest -q tests/test_graph_schema.py tests/test_graph_extract.py tests/test_graph_render.py
+.venv/bin/python -m pytest -q tests/test_graph_schema.py tests/test_graph_extract.py
+.venv/bin/python -m pytest -q plugins/adapters/tests/test_graph_render.py
 ```

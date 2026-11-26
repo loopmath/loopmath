@@ -1,13 +1,15 @@
 # The run log `loopmath.harness-runs/0.1`
 
-A plain format for "this harness ran this task, and here is what came out and what it cost". An auto-research loop, a plugin eval suite or a hand A/B writes one JSON line per rollout; `loopmath adapt harness-runs FILE` turns each line into an OCP v0.3 run, and `loopmath run import` stores them. loopmath's own harness2 importer writes the same rows, so a new tool joins without new code.
+> **Commands in loopmath 0.5.** A row is a run line of the 0.5 log ([`log.md`](log.md), section 2), and `loopmath record add FILE` appends rows to it. It takes each line on its own: a row that names an `experiment` needs an `arm`, and the lines it takes are written even when it refuses others and exits 1, so read `written` and `refused` in its answer (a second try counts the lines already written as `unchanged`). The importer that turns rows into OCP v0.3 runs is `loopmath adapters adapt harness-runs`, from the adapters plugin (`plugins/adapters/`, which needs `plugins/research/` too; from a clone of loopmath with loopmath in its `.venv`, as its README installs it, `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`). The other commands this page names (`run import`, `run start`, `rows check`, `rows next`, `gate`, `flow record`, `flow plan`) are 0.4's; `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
+A plain format for "this harness ran this task, and here is what came out and what it cost". An auto-research loop, a plugin eval suite or a hand A/B writes one JSON line per rollout; `loopmath adapters adapt harness-runs FILE` turns each line into an OCP v0.3 run, and `loopmath run import` stores them. loopmath's own harness2 importer writes the same rows, so a new tool joins without new code.
 
 The JSON Schema is [`harness-runs-0.1.schema.json`](harness-runs-0.1.schema.json) (draft 2020-12). Worked examples are in [`examples/harness-runs/`](examples/harness-runs/).
 
 ## 1. The file
 
 - JSON lines in UTF-8 without a byte order mark, one object per rollout. Lines end at a newline (`\n`) only: U+2028, U+2029 and U+0085 inside a string are text. Blank lines are skipped.
-- A reader refuses the whole file on its first bad line and names the line number (`runs.jsonl:4: task_id: a non-empty string is required`). It never imports part of a file.
+- `harness_runs.read`, the reader that `loopmath adapters adapt harness-runs` uses, refuses the whole file on its first bad line and names the line number (`runs.jsonl:4: task_id: a non-empty string is required`). It never imports part of a file. `loopmath record add` checks each line on its own instead (the note under the title).
 - Rows are independent: order does not matter, and appending is safe. `harness_runs.append` writes each line with one `os.write` on an `O_APPEND` file, so concurrent writers do not interleave. A write that stops short is cut back and raised, and a file whose last line has no newline is refused, so a torn line is never left or joined to. Every append holds the file's exclusive `flock` across the write, the fsync and any cut, so a cut never takes another writer's row; `harness_runs.locked(path)` holds that lock for a caller that reads, checks and appends as one step.
 
 ## 2. One row
@@ -154,11 +156,11 @@ A row's arm is its `arm`. A row with `flow` has its flow's arm (section 10): `fl
 ## 6. Import
 
 ```
-loopmath adapt harness-runs runs.jsonl --out ocp/     # one <run id>.ocp.json per row
+loopmath adapters adapt harness-runs runs.jsonl --out ocp/     # one <run id>.ocp.json per row
 loopmath run import ocp/ --finish                      # store them; the same documents again change nothing
 ```
 
-- Without `--out`, the documents go to stdout as JSON lines. `--json` prints the import summary as `loopmath.adapt.runs/1`: on stdout with `--out`, and on stderr without it, since stdout then carries the documents.
+- Without `--out`, the documents go to stdout as JSON lines and the summary to stderr. `--json` prints the import summary as one `loopmath.adapt.runs/1` object on stdout; without `--out` the documents are inside it, under `documents`, so stdout holds that one object.
   - The summary has `ok`, the counts, `experiments` (each named experiment with its number of runs) and `unpriced_models` (each model with runs left unpriced, the number and the reason).
   - A refusal under `--json` prints one object on stdout, `{"schema": "loopmath.adapt.runs/1", "ok": false, "importer": ..., "error": ..., "exit": n}`, and the error line on stderr.
 - `--experiment ID` fills the `experiment` of rows that have none. `--type` and `--repo` fill missing task fields. A `--type` that is not a loopmath task type, or an `--experiment` that is a path, exits 2.
@@ -177,11 +179,11 @@ loopmath run import ocp/ --finish                      # store them; the same do
   - The rest of the row is kept at `run.ext["dev.loopmath.adapter.harness-runs"]`.
   - The document's `privacy.profile` is `metadata_only` unless the run keeps text the row's writer chose: a string in an unknown row or stage field, in an `ext` namespace (the row's or a stage's) not under `dev.loopmath.`, or in an `outcome` field this spec does not define. Then it is `full`, and `retained_text` in the kept row lists where. loopmath cannot tell a label from a prompt, so it never promises that such text is not one.
 
-`loopmath adapt harness2 RUNS --out DIR` reads a harness2 runs folder into these rows first (`--rows FILE` keeps them), then imports them the same way; see `docs/adapters.md`.
+`loopmath adapters adapt harness2 RUNS --out DIR` reads a harness2 runs folder into these rows first (`--rows FILE` keeps them), then imports them the same way; see `docs/adapters.md`.
 
 ## 7. Worked examples
 
-Each file in [`examples/harness-runs/`](examples/harness-runs/) imports with `loopmath adapt harness-runs`.
+Each file in [`examples/harness-runs/`](examples/harness-runs/) imports with `loopmath adapters adapt harness-runs`.
 
 1. **`auto-research-loop.jsonl`: an auto-research loop.** One task, one experiment. Two base rollouts on the base tree, a candidate edit that was not adopted (its OpenCode cost covered only one step, so the tokens are priced and the reported subtotal kept as `partial_usd`), a candidate that died mid-step (`status: failed`, `complete: false`), and the adopted compose with its judge score. Trees are paths under `auto-research/`. The loop's own editing and selection spend is in `ext`, not in `cost`.
 2. **`plugin-evals.jsonl`: plugin evals.** Three tasks, each run once without a plugin and once with `lint@acme`, as replicate pairs `<task>#1` in one experiment. The harness records are inline, naming the factor `plugin:lint@acme`. Outcomes are `accepted` verdicts from the test suite, costs as the tool reported them.

@@ -93,7 +93,7 @@ Each run that `next` lists has an id to write on its row, so a score that comes 
 | `loopmath ui` | pages |
 | `loopmath self` | `status`, `config`, `doctor`, `drill`, `import`, `plugins`, `prices`, `rebuild`, `refit`, `skill`, `update` |
 
-Every command takes `--json` and then prints one JSON object whose `schema` names its shape. Exit 0 is done; 1 is a command that parsed but cannot be done, or a line that was refused; 2 is a command line that does not parse, or a name or file that is not there. `loopmath guide files` lists the rest.
+Every command in the table takes `--json` and then prints one JSON object whose `schema` names its shape. A plugin's commands print what the plugin says: `harness watch --json`, for one, prints one object per event, one per line, and `harness schema --json` prints a JSON Schema. Exit 0 is done; 1 is a command that parsed but cannot be done, or a line that was refused; 2 is a command line that does not parse, or a name or file that is not there. `loopmath guide files` lists the rest.
 
 ## The log and privacy
 
@@ -108,7 +108,7 @@ loopmath self import --from ~/.loopmath
 loopmath self skill install
 ```
 
-The import reads the root folder of 0.4 and writes what it holds to the log; it changes nothing there. `loopmath guide upgrade` maps each command of 0.4 to its place in 0.5.
+The import reads the root folder of 0.4 and writes what it holds to the log; it changes nothing there. `loopmath guide upgrade` maps each command of 0.4 to its place in 0.5. The commands of 0.4 that read other tools' logs, `adapt`, `graph`, `analyze` and `onboard`, are in the adapters plugin, under `adapters`, and `ocp migrate` is `ocp-old migrate` in the ocp-old plugin. `loopmath self plugins list` shows the plugins.
 
 ## More
 
@@ -117,6 +117,7 @@ The import reads the root folder of 0.4 and writes what it holds to the log; it 
 - [The row of a run](spec/harness-runs.md)
 - [OCP, the run format](spec/OCP.md), and the [versioning promise](spec/VERSIONING.md)
 - [Packaged model prices](src/loopmath/prices.toml)
+- [Plugins](plugins/README.md): loopmath's own four, and how to write one
 - [Changelog](CHANGELOG.md)
 
 ## License

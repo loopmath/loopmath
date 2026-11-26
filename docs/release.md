@@ -1,6 +1,8 @@
 # Release policy
 <!-- historical: this page is about loopmath 0.4, and it is rewritten for 0.5. The docs check of 0.5 skips it. -->
 
+> **About loopmath 0.4.** This is the release check of loopmath 0.4, and the commands it names are 0.4's. The page is rewritten for 0.5 together with `scripts/release-check.sh`. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
 The distribution published to the Python Package Index is named `loopmath`.
 Installing it provides the Python import package `loopmath` and the `loopmath` console
 command, plus `loop`, a short alias for the same command. If another `loop` is

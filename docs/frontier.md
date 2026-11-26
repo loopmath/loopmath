@@ -1,6 +1,8 @@
 # Finding a cost and pass-rate frontier (experimental)
 <!-- historical: this page is about loopmath 0.4, and it goes, and the guide topic frontier takes its place. The docs check of 0.5 skips it. -->
 
+> **About loopmath 0.4.** The commands on this page, `frontier` among them, are 0.4's. In 0.5, `loopmath guide frontier` takes this page's place, and `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+
 `loopmath frontier` looks for the settings (model and effort) that give the best pass rate for their cost on your
 own tasks. It works by ask and tell: `next` says which setting to run on which task, `record` takes each result
 back, and `report` shows each setting's pass rate, cost per run and P, the model's probability that it is on the
