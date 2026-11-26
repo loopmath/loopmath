@@ -5,6 +5,9 @@ recommend engine once, with the same helpers in the same order as `recommend.com
 number the page shows is the one `recommend` gives. The session keeps the belief, the task as the belief
 sees it, the rule and the recommendation in memory; `predict.py` answers edited configurations from them.
 Nothing is written to the store.
+
+`loopmath ui builder` gives the session a `Live`: the belief of what the log holds, with no fit to load, and the key
+and fit block that name that state of the log.
 """
 
 from __future__ import annotations
@@ -51,6 +54,66 @@ class Session:
     offered: list[str] = field(default_factory=list)  # `commands.offered_models`: the models the page offers
 
 
+@dataclass(frozen=True)
+class Live:
+    """A belief given to the session in place of a fit it loads: `key` stands for the fit's seed key in the id of a
+    made up task, so the same state asks the same question, and `fit` is the block the page shows. `recorded(type,
+    repo)` gives the configurations the runs behind the belief used, and `own_runs` counts those runs, in place of
+    what the store of today's runs says."""
+
+    belief: Any
+    key: str
+    fit: dict[str, Any]
+    home: Any = None  # the root folder of the application, where the config file is
+    recorded: Any = None  # (task type, repo) -> [Configuration]
+    own_runs: int | None = None
+
+
+class WithDraws:
+    """A live belief as the carried calculation reads a fit. It gives the reads of the contract's `LiveBelief`, and
+    the joint draws under the two names `recommend.engine` takes them by, `_predict_many` and `success_draws`, both
+    from `predict_with_draws`, so the bands, medians and rescue cost come from the belief's own draws. Nothing else
+    of the belief is reached: the search, which reads a fitted state's rows, does not run."""
+
+    def __init__(self, live: Any) -> None:
+        self.live = live
+
+    def predict(self, task: Any, config: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                factors: Any = ()) -> Any:
+        return self.live.predict(task, config, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def predict_many(self, task: Any, configs: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                     factors: Any = ()) -> list[Any]:
+        return self.live.predict_many(task, configs, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def predict_with_draws(self, task: Any, configs: Any, rule: Any = None, *, rescue_usd: float | None = None,
+                           factors: Any = ()) -> list[tuple[Any, dict]]:
+        return self.live.predict_with_draws(task, configs, rule, rescue_usd=rescue_usd, factors=factors)
+
+    def _predict_many(self, task: Any, configs: Any, rule: Any, rescue_usd: float | None,
+                      factors: Any = ()) -> list[tuple[Any, dict]]:
+        return self.predict_with_draws(task, list(configs), rule, rescue_usd=rescue_usd, factors=factors)
+
+    def success_draws(self, task: Any, configs: Any, rule: Any = None, *, factors: Any = ()) -> list[Any]:
+        return [d["g"] for _, d in self.predict_with_draws(task, list(configs), rule, factors=factors)]
+
+    def lookahead(self, task: Any, explore: Any, goal: Any, candidates: Any, rule: Any = None, *,
+                  rescue_usd: float | None = None) -> Any:
+        return self.live.lookahead(task, explore, goal, candidates, rule, rescue_usd=rescue_usd)
+
+    def conditioned(self, task: Any, config: Any, rule: Any = None, rescue_usd: float | None = None) -> "WithDraws":
+        return WithDraws(self.live.conditioned(task, config, rule, rescue_usd))
+
+    def support(self, task: Any) -> dict[str, int]:
+        return self.live.support(task)
+
+    def resolve_task(self, task: Any) -> tuple[Any, dict]:
+        return self.live.resolve_task(task)
+
+    def task_notes(self, task: Any) -> list[str]:
+        return self.live.task_notes(task)
+
+
 # ---------------------------------------------------------------- start
 def rec_task(stored: dict[str, Any], args: argparse.Namespace) -> tuple[Task, bool]:
     """A stored recommendation's task, with the task flags given on top. Its id counts as the user's only
@@ -64,12 +127,16 @@ def rec_task(stored: dict[str, Any], args: argparse.Namespace) -> tuple[Task, bo
     return C.task_from_dict(d, overrides=args), given
 
 
-def asked_task(task: Task, id_given: bool, belief: Any, rule: AcceptanceRule, configs: list) -> Task:
+def asked_task(task: Task, id_given: bool, belief: Any, rule: AcceptanceRule, configs: list,
+               key: str | None = None) -> Task:
     """The task as `recommend` asks the belief: the user's when they named it, else `commands.question_task`
     keyed as `recommend` keys it, by `commands.question_key(belief)` once `recommend` has it (0.2.1:
-    the fit's input seed key, so identical fits agree), else by the fit id as in 0.2.0."""
+    the fit's input seed key, so identical fits agree), else by the fit id as in 0.2.0. A `key` given is used
+    in their place: a live belief has no fit."""
     if id_given:
         return task
+    if key is not None:
+        return C.question_task(task, key, rule, configs)
     key_of = getattr(C, "question_key", None)
     return C.question_task(task, key_of(belief) if callable(key_of) else belief.fit_id, rule, configs)
 
@@ -81,13 +148,14 @@ def offered_kw(models: list[str]) -> dict[str, Any]:
     return {"offered": models} if "offered" in inspect.signature(engine.recommend).parameters else {}
 
 
-def build_session(args: argparse.Namespace) -> tuple[Session | None, int]:
-    """The session, or None and the exit code after the message `recommend` would print."""
-    home = home_dir(getattr(args, "home", None))
+def build_session(args: argparse.Namespace, live: Live | None = None) -> tuple[Session | None, int]:
+    """The session, or None and the exit code after the message `recommend` would print. With `live`, its belief is
+    used, no fit is loaded, and `--fit` and `--rec` are not read."""
+    home = live.home if live is not None and live.home is not None else home_dir(getattr(args, "home", None))
     now = storeread.now_local()
     stored = None
     try:
-        if getattr(args, "rec", None):
+        if live is None and getattr(args, "rec", None):
             stored = storeread.load_rec(home, args.rec)
             if stored is None:
                 raise C.NotFound(f"recommendation {args.rec} not found in {home / 'recs'}")
@@ -114,31 +182,38 @@ def build_session(args: argparse.Namespace) -> tuple[Session | None, int]:
         return None, fail(str(exc), EXIT_NOT_FOUND)
     except ValueError as exc:
         return None, fail(str(exc))
-    fit_id = getattr(args, "fit", None)
-    if stored is not None and not fit_id:  # the recommendation's own fit while it is kept, else the latest
-        fit_id = (stored.get("fit") or {}).get("id")
-        if fit_id and not (home / "fits" / str(fit_id)).is_dir():
-            print(f"warning: {args.rec} was made with fit {fit_id}, which is no longer kept; using the latest fit",
-                  file=sys.stderr)
-            fit_id = None
-    belief, code = C.load_belief(home, fit_id)
-    if belief is None:
-        return None, code
+    if live is not None:
+        belief, key = WithDraws(live.belief), live.key
+    else:
+        fit_id, key = getattr(args, "fit", None), None
+        if stored is not None and not fit_id:  # the recommendation's own fit while it is kept, else the latest
+            fit_id = (stored.get("fit") or {}).get("id")
+            if fit_id and not (home / "fits" / str(fit_id)).is_dir():
+                print(f"warning: {args.rec} was made with fit {fit_id}, which is no longer kept; using the latest fit",
+                      file=sys.stderr)
+                fit_id = None
+        belief, code = C.load_belief(home, fit_id)
+        if belief is None:
+            return None, code
     try:  # `recommend.commands.recommend`, step for step
         usual, usual_from = C.resolve_usual(home, conf, task, getattr(args, "usual", None), models)
-        recorded = [c for c, _ in storeread.recorded_configs(home, task.type, task.repo)[0]]
+        if live is not None and live.recorded is not None:
+            recorded = list(live.recorded(task.type, task.repo))
+        else:
+            recorded = [c for c, _ in storeread.recorded_configs(home, task.type, task.repo)[0]]
         if usual_from == "default" and recorded:
-            asked = asked_task(task, id_given, belief, rule, recorded)
+            asked = asked_task(task, id_given, belief, rule, recorded, key)
             best = C.reference_for(belief, asked, rule, recorded, models)
             if best is not None:
                 usual, usual_from = best, "recorded"
         user = [C.workflow_file_config(p, usual) for p in getattr(args, "workflow", None) or []]
         configs = C.candidate_configs(task, usual, conf, models, user + C.store_user_configs(home, usual), recorded)
-        asked = asked_task(task, id_given, belief, rule, [usual, *(c for c, _ in configs)])
+        asked = asked_task(task, id_given, belief, rule, [usual, *(c for c, _ in configs)], key)
         rec = engine.recommend(belief, asked, rule, usual=usual, usual_from=usual_from, configs=configs,
                                settings=settings, diff=C.diff_fn(), keep=[*(u.id for u in user),
                                                                         *(r.id for r in recorded)],
-                               own_runs=storeread.own_runs(home), **offered_kw(offered))
+                               own_runs=storeread.own_runs(home) if live is None or live.own_runs is None
+                               else live.own_runs, **offered_kw(offered))
         rec.task = task
         start = None
         if getattr(args, "start", None):
@@ -150,9 +225,10 @@ def build_session(args: argparse.Namespace) -> tuple[Session | None, int]:
         return None, fail(str(exc), EXIT_NOT_FOUND)
     except ValueError as exc:
         return None, fail(str(exc))
-    fit = {**C.fit_info(belief, now), "runs": int(getattr(belief, "n_runs", 0) or 0)}
-    return Session(belief, asked, rule, rec, fit, rec_id=getattr(args, "rec", None), start=start,
-                   home=home, offered=offered), EXIT_OK
+    fit = dict(live.fit) if live is not None else {**C.fit_info(belief, now),
+                                                    "runs": int(getattr(belief, "n_runs", 0) or 0)}
+    return Session(belief, asked, rule, rec, fit, rec_id=None if live is not None else getattr(args, "rec", None),
+                   start=start, home=home, offered=offered), EXIT_OK
 
 
 def rec_config(rec: Recommendation, cfg_id: str) -> Configuration | None:
@@ -296,9 +372,10 @@ def within_bands(bands: dict[str, Any], rescue: Any) -> dict[str, Any]:
 
 
 def numbers_of(rec: Recommendation, pred: Any) -> dict[str, Any]:
-    """`Recommendation.numbers()` with the `p_accepted_within` band."""
+    """`Recommendation.numbers()` with the `p_accepted_within` band and the belief's chance, as an edited prediction
+    has it, so the page never reads the chance from the middle of a band (with no rescue it has nothing else)."""
     n = rec.numbers(pred)
-    return {**n, "bands": within_bands(n["bands"], rec.rescue)}
+    return {**n, "bands": within_bands(n["bands"], rec.rescue), "chance": rec.chance(pred)}
 
 
 def candidate_entry(rec: Recommendation, c: Any) -> dict[str, Any]:

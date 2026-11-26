@@ -172,6 +172,41 @@ def write_page(path: Path, text: str, *, json_mode: bool = False) -> Path:
     return path
 
 
+def write_new_page(folder: Path, stem: str, text: str, *, json_mode: bool = False) -> Path:
+    """Write a page under a name no file has yet, `STEM.html`, else `STEM-2.html`, `STEM-3.html` and on, then print
+    the path as `write_page` does.
+
+    The finished page is linked into place, and a link fails when the name is taken, so two writers that chose one
+    name each keep their own page: the later one takes the next number. It never replaces a file.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + stem + ".", suffix=".tmp", dir=str(folder))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        mask = os.umask(0)
+        os.umask(mask)
+        os.chmod(tmp, 0o666 & ~mask)  # mkstemp makes 0600; a view is an ordinary file
+        n = 1
+        while True:
+            path = folder / (f"{stem}.html" if n == 1 else f"{stem}-{n}.html")
+            try:
+                os.link(tmp, path)
+                break
+            except FileExistsError:
+                n += 1
+    finally:
+        try:
+            os.unlink(tmp)  # the temp name only; the page keeps its own link
+        except OSError:
+            pass
+    print(str(path), file=sys.stderr if json_mode else sys.stdout)
+    return path
+
+
 def _default(value: Any) -> Any:
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):
