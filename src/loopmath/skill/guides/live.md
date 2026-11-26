@@ -44,7 +44,7 @@ loopmath route finish --run RUN --usd X --verified tests=pass --json
   - `--reported NAME=VERDICT` when no program checked it and someone reports it, such as the user who ran the tests by hand: `--reported tests=pass`.
   - `--score NAME=VALUE` when the rule has a score target, such as `--score heldout_perf=2412`.
 
-The verdicts that count are `pass` and `accept`, `fail` and `reject`. Without one the run's outcome is unknown, and the pick learns nothing of its success. That holds for a failed run too, so give the verdict of the check when it ran:
+The verdicts that count are `pass` and `accept`, `fail` and `reject`. Under a rule that requires verdicts, such as the default `tests`, a run without one has an unknown outcome, and the pick learns nothing of its success. Under a rule that requires only a score target (`requires` is empty and `score` is set), the score alone decides: at the target or better the run is accepted, else rejected, and without the score its outcome is unknown. Either way a failed run needs them too, so give the verdict of the check, or the score, when it ran:
 
 ```sh
 loopmath route finish --run RUN --usd X --status failed --verified tests=fail --json
@@ -58,7 +58,7 @@ It writes one run line to the log, with the run's document. A result that is kno
 loopmath route budget --json
 ```
 
-It says what live work spent, and what is left of a budget the user set.
+It adds up the known costs of every run in the log for the period of the budget (a month by default), experiment runs included, not live work alone, and says what is left of a budget the user set.
 
 ## Rules
 

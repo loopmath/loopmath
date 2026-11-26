@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -485,7 +486,9 @@ def test_a_finish_the_live_guide_shows_carries_dollars_and_an_outcome(tmp_path):
     text = page("live")
     assert "Leave it out only when the cost is not known: the run is still recorded, with its cost unknown" in text
     assert "The answer's `rule` lists in `requires` the verdicts it needs (`tests` by default)" in text
-    assert "Without one the run's outcome is unknown, and the pick learns nothing of its success" in text
+    assert "Under a rule that requires verdicts, such as the default `tests`, a run without one has an unknown " \
+        "outcome, and the pick learns nothing of its success" in text
+    assert "Without one the run's outcome is unknown" not in text
     assert "The choice `pair` opens two runs; finish each" in text
     home = tmp_path / "home"
     home.mkdir()
@@ -515,3 +518,39 @@ def test_a_finish_the_live_guide_shows_carries_dollars_and_an_outcome(tmp_path):
         assert done["status"] == (words[words.index("--status") + 1] if "--status" in words else "done")
     bare = lm(home, "route", "finish", "--run", started(key)[0], "--json")
     assert bare[0] == 0 and (json.loads(bare[1])["usd"], json.loads(bare[1])["outcome"]) == (None, "unknown")
+
+
+def test_under_a_score_target_the_score_alone_decides_a_live_run(tmp_path):
+    assert "Under a rule that requires only a score target (`requires` is empty and `score` is set), the score alone " \
+        "decides: at the target or better the run is accepted, else rejected, and without the score its outcome is " \
+        "unknown" in page("live")
+    home = tmp_path / "home"
+    home.mkdir()
+    answer = js(home, "route", "pick", "--type", "feature", "--repo", "acme/api", "--title", "Speed up the build",
+                "--target", "heldout_perf>=2400")
+    assert answer["rule"]["requires"] == [] and answer["rule"]["score"]["name"] == "heldout_perf"
+    key = next(choice["key"] for choice in answer["choices"] if choice.get("recommended"))
+    outcomes = {}
+    for value in ("2412", "2400", "2399", None):
+        ident = js(home, "route", "start", "--pick", answer["id"], "--choice", key)["runs"][0]["run"]
+        score = ["--score", f"heldout_perf={value}"] if value else []
+        outcomes[value] = js(home, "route", "finish", "--run", ident, "--usd", "0.42", *score)["outcome"]
+    assert outcomes == {"2412": "accepted", "2400": "accepted", "2399": "rejected", None: "unknown"}
+
+
+def test_the_live_budget_counts_every_run_of_the_period_experiment_runs_included(tmp_path):
+    text = page("live")
+    assert "It adds up the known costs of every run in the log for the period of the budget (a month by default), " \
+        "experiment runs included, not live work alone" in text
+    assert "It says what live work spent" not in text
+    home = tmp_path / "home"
+    home.mkdir()
+    assert lm(home, "route", "budget", "--usd", "10")[0] == 0
+    first = define(home, experiment())[0]
+    now = datetime.now().astimezone().replace(microsecond=0)  # in the period whenever the test runs
+    times = {"started_at": (now - timedelta(seconds=1)).isoformat(), "ended_at": now.isoformat()}
+    assert record(home, [row(first, {"score": 0.5}, usd=4.0, **times)])[0] == 0
+    assert js(home, "self", "status")["runs_of_no_experiment"] == 0  # no live run
+    budget = js(home, "route", "budget")
+    assert (budget["period"], budget["spent"]["usd"], budget["remaining_usd"]) == ("month", pytest.approx(4.0),
+                                                                                  pytest.approx(6.0))
