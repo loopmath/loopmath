@@ -2,7 +2,8 @@
 
 `--home B` with `LOOPMATH_HOME=A`: the corpus and the sweep come from B's config, as they would from A's without the
 flag (review round 1). Under --json a command that succeeds prints one object on standard output and nothing else:
-`ok`, and the folder or file it wrote."""
+`ok`, and the folder or file it wrote. Only the E0 case needs Matplotlib (the `e0` extra); it skips without it, and
+the rest run on the base dependencies (review round 2)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,6 @@ import shutil
 
 import pytest
 
-import loopmath_research.e0.cli_e0
 import loopmath_research.fit
 import loopmath_research.fit_assembly
 import loopmath_research.scoring
@@ -43,19 +43,21 @@ def two_homes(tmp_path, monkeypatch, corpus_dir):
         _home(tmp_path / f"home-{name}", e0_corpus=str(corpus), sweep_dir=str(tmp_path / f"sweep-{name}"))
         corpora[name] = corpus
     monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "home-A"))
-    # The fixture corpus is too small for the walkdown's last steps: it has no attempts of the prespecified DAG pair,
-    # whose line the report prints, and no eligible configuration to draw. The counts and the report stay real.
+    return tmp_path
+
+
+def test_analyze_e0_reads_the_corpus_of_the_home_it_is_given(two_homes, monkeypatch, capsys):
+    pytest.importorskip("matplotlib")  # the E0 command draws its figures with it
     import pandas as pd
 
-    cli_e0 = loopmath_research.e0.cli_e0
+    import loopmath_research.e0.cli_e0 as cli_e0
+
+    # The fixture corpus is too small for the walkdown's last steps: it has no attempts of the prespecified DAG pair,
+    # whose line the report prints, and no eligible configuration to draw. The counts and the report stay real.
     monkeypatch.setattr(cli_e0, "attempts_per_done_task",
                         lambda df, **kw: (pd.DataFrame(), {"label": "a vs b", "ratio": 1.0}))
     for figure in ("forest_figure", "pareto_figure", "rework_figure", "bootstrap_figure"):
         monkeypatch.setattr(cli_e0, figure, lambda *a, **kw: None)
-    return tmp_path
-
-
-def test_analyze_e0_reads_the_corpus_of_the_home_it_is_given(two_homes, capsys):
     out = two_homes / "out"
     code = main(["research", "analyze-e0", "--home", str(two_homes / "home-B"), "--out", str(out), "--min-n", "1",
                  "--boot", "30", "--json"])
