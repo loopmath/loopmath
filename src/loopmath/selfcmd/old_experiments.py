@@ -20,7 +20,6 @@ from ..contracts.times import START, instant, order
 from ..contracts.values import MAX_ID, is_amount, is_name, is_number
 from ..harness_runs.rows import SCHEMA
 from ..ocp.canonical import model_key
-from ..screen import design
 from .old_home import OldRun
 
 ACCEPTED = "accepted"  # the name of the pass or fail score of an experiment that had no score with a name
@@ -193,6 +192,8 @@ def _arm_parts(arm: Any) -> dict[str, Any]:
 
 def screen(rec: Mapping[str, Any], runs: Mapping[str, OldRun], config: Any) -> OldExperiment:
     """A screen: a candidate is a set of edits that one of its pairs has, and a part is an edit that is on or off."""
+    from ..screen import design
+
     ident = str(rec.get("screen"))
     edits = [e.get("name") for e in _objects(rec.get("edits"), "edits")]
     sets: list[dict[str, tuple[str, ...]]] = []
