@@ -44,9 +44,11 @@ loopmath score study import study1 --study judges-1 --allow-simulated
 
 ```sh
 loopmath score study check judges-1
-loopmath score fit judges-1
+loopmath score fit judges-1 --allow-simulated
 loopmath score judges judges-1
 ```
+
+`judges-1` is made up, so its fit needs `--allow-simulated`. Leave it out for a real study.
 
 - `score study check` says what the study can tell, and what is missing before a fit can tell it.
 - `score fit` fits the quality and judge model. It can take minutes; `--engine laplace` is faster and rougher. It prints whether the fit converged. Do not read a fit that did not.
@@ -69,12 +71,13 @@ Both read the value file the study came with. Give another with `--value FILE`.
 ## 4. What a person should score next
 
 ```sh
-loopmath score labels judges-1 --mode pilot --n 20 --out plan.json
+loopmath score labels judges-1 --mode active --n 20 --out plan.json
 loopmath score sheet blank --study judges-1 plan.json --out form.csv
 loopmath score sheet read --study judges-1 form.csv --plan plan.json
 ```
 
-- `score labels` ranks what a person should score or compare next, for the most it teaches per minute.
+- `score labels --mode active` ranks what a person should score or compare next, for the most it teaches per minute, and gives that figure in `scores.per_minute`. It reads the fit, and refuses one that did not converge. A few assignments are drawn at random (`kind` `uniform`), and a few repeat an earlier one (`kind` `repeat`, with no figure).
+- `--mode pilot`, the default, ranks nothing: it is a blind random sample, stratified by step, arm and judge score band, for the first labels. It too needs the fit.
 - `score sheet blank` writes the form of that plan. The form never names the candidate, so the person scores blind.
 - `score sheet read` takes the filled form back into the log.
 

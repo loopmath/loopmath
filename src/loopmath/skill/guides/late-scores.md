@@ -48,8 +48,8 @@ loopmath score add --run run_4f0097dadf1d --judge ana --by person --name quality
 
 ## 4. Repeats and corrections
 
-- **A second reading** of a run by the same judge, such as a second call of a model judge, is a new line with another `call`. Both are kept; the newest is used.
-- **A correction** is a new line with `replaces` set to the id of the reading it corrects. Nothing is ever edited.
+- **A second reading** of a run by the same judge, such as a second call of a model judge, is a new line with another `call`. The readings of different calls are pooled: each counts toward the run's quality. Within one call, rubric and criterion, a newer reading takes the place of the older.
+- **A correction** is a new score line on the same run with `replaces` set to the id of the reading it corrects; the reading it names is no longer used. A score that came on the row has the id `RUN#outcome/JUDGE/NAME`, such as `run_4f0097dadf1d#outcome/outcome/quality`, and `loopmath score show --experiment ID --json` lists the id of every reading. Never record a second row to correct a score: it counts the run, and its dollars, twice. Nothing is ever edited.
 - **Criteria:** a judge that scores criteria writes one line per criterion, with `criterion`. With no total from the judge, the total is the mean, weighted by `criteria` in the input.
 
 ```sh

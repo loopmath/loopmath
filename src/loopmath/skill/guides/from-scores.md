@@ -47,7 +47,7 @@ loopmath prior remove STATEMENT_ID
 
 ## 4. Shared runs of another organization
 
-A team can share what its runs say, with no text, names or paths in it, and another can start from that:
+A team can share what its runs say, and another can start from that. The file holds each run's outcome, score values, dollars and score names, and the model, effort and harness of each step, the workflow and its steps, and the task's type and features. Those labels go in as written when they are short identifiers (letters, digits and `_ . : + -`, at most 64 characters), and as a salted hash when they are not. Run ids, task ids, repositories and the organization are always salted hashes, salted with a secret made in the root folder at the first preview or export. Experiment names, candidate names and parts, titles, paths, commands, run times and free text are left out. A model or workflow name that is itself private travels as written.
 
 ```sh
 loopmath prior export --preview

@@ -68,8 +68,8 @@ loopmath experiment define --file experiment.json
 loopmath next --experiment prompt-v2 --json        # the runs to make, or wait, or stop with a verdict
 loopmath record add rows.jsonl                     # one row for each run your runner made
 loopmath score add scores.jsonl                    # scores that came later, when there are any
-loopmath next --experiment prompt-v2 --json        # again, until it says stop
-loopmath next act --did adopt --by ana --answer answer.json
+loopmath next --experiment prompt-v2 --json > answer.json   # again, until it says stop
+loopmath next act --did adopt --by ana --answer answer.json # when the user adopts
 loopmath describe --experiment prompt-v2
 ```
 
@@ -93,13 +93,13 @@ Each run that `next` lists has an id to write on its row, so a score that comes 
 | `loopmath ui` | pages |
 | `loopmath self` | `status`, `config`, `doctor`, `drill`, `import`, `plugins`, `prices`, `rebuild`, `refit`, `skill`, `update` |
 
-Every command takes `--json` and then prints one JSON object whose `schema` names its shape. Exit 0 is done, 1 a wrong command or line, 2 a name or file that is not there; `loopmath guide files` lists the rest.
+Every command takes `--json` and then prints one JSON object whose `schema` names its shape. Exit 0 is done; 1 is a command that parsed but cannot be done, or a line that was refused; 2 is a command line that does not parse, or a name or file that is not there. `loopmath guide files` lists the rest.
 
 ## The log and privacy
 
-The log is the record: a folder of JSON lines files, one for each machine that writes, under the root folder (`~/.loopmath`, or `LOOPMATH_HOME`, or `--home`). It holds what your runner recorded: rows, scores, decisions and experiments, and the documents attached to them. A line is never changed; a correction is a new line. Everything else under the root folder is made from the log, and `loopmath self rebuild` makes it again. Do not edit the log by hand.
+The log is the record: a folder of JSON lines files, one for each machine that writes, under the root folder (`~/.loopmath`, or `LOOPMATH_HOME`, or `--home`). It holds what your runner recorded: rows, scores, decisions and experiments, and the documents attached to them. A line is never changed; a correction is a new line. The store under the root folder is made from the log, and `loopmath self rebuild` makes it again. Settings in `config.toml` are not in the log, and a rebuild does not bring them back: keep a copy. Do not edit the log by hand.
 
-`loopmath prior export --preview` prints what a shared file of your runs would hold: no text, names or paths. Only `prior export --out FILE` writes it, and sending it is up to you.
+`loopmath prior export --preview` prints what a shared file of your runs would hold. Only `prior export --out FILE` writes it, and sending it is up to you. The file holds each run's outcome, score values, dollars and score names, and the model, effort and harness of each step, the workflow and its steps, and the task's type and features. Those labels go in as written when they are short identifiers (letters, digits and `_ . : + -`, at most 64 characters), and as a salted hash when they are not. Run ids, task ids, repositories and the organization are always salted hashes, salted with a secret made in the root folder at the first preview or export. Experiment names, candidate names and parts, titles, paths, commands, run times and free text are left out. A model or workflow name that is itself private travels as written.
 
 ## Moving from 0.4
 

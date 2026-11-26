@@ -40,8 +40,8 @@ It prints the answer as `next` does, and says it in the exit status:
 | 10 | the base is kept |
 | 11 | the search ended, and nothing is sure enough |
 | 12 | there are runs to make, or scores to wait for |
-| 1 | the command was wrong |
-| 2 | there is no such experiment or candidate |
+| 1 | the command parsed, but what it asks cannot be done |
+| 2 | the command line does not parse, such as `--candidate` with no name, or there is no such experiment or candidate |
 | 4 | the log kept changing while it read; try again |
 
 To ask about one candidate, name it. Then 0 means that candidate is adopted or is the best, and 10 means the base is kept or another candidate won:

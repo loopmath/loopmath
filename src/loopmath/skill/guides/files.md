@@ -20,8 +20,8 @@ For `loopmath experiment define --file FILE`. A member that is not known is refu
 |---|---|
 | `id` | the experiment's name, never a path |
 | `tasks` | `ids`, the tasks a run can be made on; `held_back`, tasks no candidate is tuned on; `ref`, what the set is called |
-| `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best` |
-| `goal` | `kind`: `best_under_cost` (with or without `cost_cap_usd`), `cheapest_within_margin` (with `margin`) or `cost_per_accepted` (with `accept_at`); and `score`, the score it reads. `margin` and `accept_at` are in the units of the score |
+| `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best`. A part a candidate does not list is the base's |
+| `goal` | `kind`: `best_under_cost` (with or without `cost_cap_usd`), `cheapest_within_margin` (with `margin`) or `cost_per_accepted` (with `accept_at`); and `score`, the score it reads. `margin` and `accept_at` are in the units of the score. A run is accepted at `accept_at` or better: at or above it when higher is better, at or below it when lower is better |
 | `scoring` | each score: `name`, `scale` (`fraction`, 0 to 1, or `linear` with a `range`), `better` (`higher`, the default, or `lower`) |
 | `judges` | each `{id, by, score}`, `by` being `model`, `person` or `program`. With none there is one, `outcome`: the score on the row |
 | `budget` | `usd`, `runs` or both; the first reached ends the experiment. With no `runs`, 30 for each candidate the file lists |
@@ -62,14 +62,14 @@ Each run in `runs`:
 |---|---|
 | `id` | the run's id. Write it as the row's `id` |
 | `experiment`, `task_id`, `arm`, `pair` | copy each into the row. `arm` is the candidate |
-| `parts` | the candidate's parts: what to run |
+| `parts` | the parts the candidate lists, and only those. A part it does not list is the base's: run the base's parts with these in their place |
 | `purpose` | `search`, `sharpen` or `held_back` |
 | `chosen` | `{by, p, predicted}`; copy it into the row |
 | `replaces` | the failed run this one takes the place of, else null; copy it into the row |
 | `judges` | the judges whose scores are wanted |
 | `person` | true when a person is among them |
 
-With `--take`, the schema is `loopmath.take/1`, and `runs` are the runs taken.
+With `--take`, when it took runs, the schema is `loopmath.take/1`, and `runs` are the runs taken. When it took none, the answer is a plain one, schema `loopmath.next/1`: `wait` when others hold every run there is to hand out, with the runs they took in `wait.blocking`, or `stop`. A take is a decision line in the log, so runners share work only when each reads the log folder the others write their takes to: one folder for all, or each other's folders with `--log`. Runners that cannot read each other's takes are handed the same runs.
 
 ## The row: one run
 
@@ -79,7 +79,7 @@ For `loopmath record add FILE`, with `-` for standard input. Schema `loopmath.ha
 |---|---|
 | `id` | the run's id from the answer. A run nobody asked for may have its own |
 | `experiment`, `task_id`, `arm`, `pair`, `chosen`, `replaces` | from the answer |
-| `status` | `done`, or `failed` for a run that gave no result |
+| `status` | `done`, or `failed` for a run that gave no result. A failed run gives no quality, its dollars count as spent, and `next` hands its key out again, at most 3 times |
 | `outcome` | the score, when the run gives it, in one of the forms below |
 | `cost` | `{"usd": N}`, what the run paid; `null` when not known |
 | `started_at`, `ended_at` | when it ran |
@@ -89,9 +89,9 @@ For `loopmath record add FILE`, with `-` for standard input. Schema `loopmath.ha
 `outcome` is one of:
 
 - `{"score": 0.62, "scale": "fraction"}`, with `name`, `judge` and `better` when they are not the goal's score, `outcome` and `higher`;
-- `{"scores": {"quality": 0.62, "speed": 0.4}}`, one value per score;
-- `{"accepted": true, "by": "ci"}`, a pass or fail, read as 1 or 0;
-- `{"judges": [{"id": "j1", "score": 0.7, "observed_at": "..."}]}`, one reading per judge.
+- `{"score": 0.62, "scale": "fraction", "scores": {"speed": 0.4}}`, other scores beside the main one. They are kept, and the goal reads only its own score. `scores` with no `score` is refused;
+- `{"accepted": true}`, a pass or fail, read as 1 or 0, by the judge `outcome`. `by` names another judge, and the experiment must list it, or the reading is not used;
+- `{"judges": [{"id": "j1", "score": 0.7, "observed_at": "..."}]}`, one reading per judge the experiment lists.
 
 ## The score line: one reading
 
@@ -105,13 +105,13 @@ For `loopmath score add FILE`, with `-` for standard input. Schema `loopmath.log
 | `by` | `model`, `person` or `program` |
 | `criterion` | one criterion of the score. With none, the reading is the total |
 | `sd` | the judge's own uncertainty, on the value's scale |
-| `call` | a second reading by the same judge has another `call` |
+| `call` | one request to the judge. A second request has another `call`; the readings of different calls are pooled |
 | `replaces` | the id of the reading this one corrects |
 | `cost` | `usd` the reading cost, or `minutes` a person took |
 | `rubric` | the rubric and its version |
 | `study` | a judge study's id. Such a reading is never evidence for an experiment |
 
-The newest reading for each run, judge, name and criterion is used. A judge's criteria make its total, weighted by `criteria`.
+Readings of different calls of a judge are pooled: each counts. Within one call, rubric and criterion, the newest reading is used. A reading named by another's `replaces` is not used, so a correction is a score line with `replaces`. A score on a row has the id `RUN#outcome/JUDGE/NAME`, such as `run_4f0097dadf1d#outcome/outcome/quality`; `loopmath score show --experiment ID --json` lists the id of every reading. A judge's criteria make its total, weighted by `criteria`.
 
 ## The decision line
 
@@ -137,8 +137,8 @@ Every command:
 | Exit | Means |
 |---|---|
 | 0 | done |
-| 1 | the command or a line was wrong; it says what. Lines that were not wrong are written |
-| 2 | no such experiment, candidate, topic or file |
+| 1 | the command line parsed, but what it asks cannot be done, or a line was refused; it says what. Lines that were not refused are written |
+| 2 | the command line does not parse (an unknown command or option, a missing value, two options that exclude each other), or there is no such experiment, candidate, topic or file |
 | 3 | not built in this version |
 | 4 | the log or the store kept changing; try again |
 | 5 | no fit can be made yet |

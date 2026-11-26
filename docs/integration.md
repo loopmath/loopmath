@@ -170,10 +170,11 @@ The format cannot tell a careful runner from a careless one. These rules can.
 4. **A candidate names one config.** Its parts cover everything that changes what a run does: models, prompts,
    tool lists, the build. A changed config is a new candidate, with a name of its own. A name never changes its
    parts.
-5. **A failure the config caused is a score, not a failed run.** Running out of a fixed allowance of turns,
-   time or money is such a failure: the run is `done`, with the lowest score. `failed` is for an outage the
-   config did not cause, such as a crash of the runner. `next` hands a failed run's key out again, at most 3
-   times.
+5. **Know what `failed` does.** A run with `status: failed` gives no quality: it is left out of the scores,
+   its dollars count as spent, and `next` hands its key out again, at most 3 times. So a config is judged only
+   on its runs that did not fail. This version sets no rule for a run that hits a limit of turns, time or
+   money: recorded as `failed` it does not count against the config, recorded as `done` with its score it
+   does. Settle it with the user before the first run, and record every such run the same way.
 6. **Record every run that was made.** A run nobody asked for is kept and counted as not asked for. Leaving out
    runs that went badly hides what the config does.
 
@@ -190,8 +191,19 @@ score line that names the run:
 
 Name the judges in the input file (`"judges": [{"id": "j1", "by": "model", "score": "quality"}]`), and record
 score lines with `loopmath score add FILE`. While scores are out, `next` may hand out more runs, or answer
-`wait` with the runs it waits on. A correction is a new score line with `replaces`. `loopmath guide late-scores`
-says the rest.
+`wait` with the runs it waits on. `loopmath guide late-scores` says the rest.
+
+A correction is a score line on the same run, with `replaces` naming the reading it corrects. A score that came
+on the row has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the example's first row from 0.625
+to 0.75:
+
+```json
+{"schema": "loopmath.log/0.1", "kind": "score", "id": "s-fix-run_16110ba45751", "run": "run_16110ba45751", "judge": "outcome", "name": "quality", "value": 0.75, "scale": "fraction", "at": "2026-11-03T09:00:00+00:00", "replaces": "run_16110ba45751#outcome/outcome/quality"}
+```
+
+The run then counts once, with 0.75, and its dollars once. `loopmath score show --experiment ID --json` lists
+the id of every reading. Never record a second row to correct a score: a row with a new id is another run, and
+counts the run and its dollars twice.
 
 ## Several runners
 
@@ -201,8 +213,11 @@ Two runners that ask `next` at the same time get the same runs. To share the wor
 loopmath next --experiment plan-first --take --by runner-1 --json
 ```
 
-A run that was taken is not handed out to another runner. Each machine writes a log file of its own; folders
-written on other machines are read beside the local one with `--log DIR`, given once for each folder.
+A run that was taken is not handed out to another runner. When others hold every run there is to hand out, the
+answer is a `wait` (schema `loopmath.next/1`), with the runs they took in `wait.blocking`. A take is a line in
+the log, so the runners must read one log: one folder for all of them, or each reading the folders the others
+write, with `--log DIR` once for each folder. Each runner writes only to its first folder. Runners whose logs do
+not meet are handed the same runs.
 
 ## What your runner must provide
 
@@ -210,7 +225,8 @@ written on other machines are read beside the local one with `--log DIR`, given 
   has ended, or there is a way to wait for it.
 - **Fixed task ids.** The same id is the same task, with the same inputs, on every run.
 - **Config as data.** A candidate's parts say everything that changes what a run does. Nothing that changes it
-  lives outside them.
+  lives outside them. A part a candidate does not list is the base's: the `parts` of a handed out run list only
+  the candidate's own, so the runner runs the base's parts with those in their place.
 - **A cost.** The dollars of each run, or "not known".
 - **A score.** For each run, from its tests, from judges or from a person, now or later.
 - **A place to keep the ticket.** The run that `next` handed out, or at least its id, travels with the run to
@@ -235,18 +251,26 @@ exits 1. Common refusals:
 | Refused, for example | Fix |
 |---|---|
 | `outcome.score: a fraction lies in [0, 1], got 7` | put the score on the experiment's scale, or name the scale and its `range` |
-| `run 'run_16110ba45751' is in the log with different content` | a new run, or a correction, gets an id of its own |
+| `run 'run_16110ba45751' is in the log with different content` | a new run gets an id of its own; a score correction is a score line with `replaces` |
 | `chosen.by: one of plan, draw, person, got 'me'` | copy `chosen` from the handed out run as it is |
 | `status: one of done, failed, got 'weird'` | `done`, or `failed` for a run that gave no result |
 | `cost.usd: a number >= 0 or null` | the dollars paid, or null |
 
-A row of an experiment, a candidate or a task that the log does not hold is written and noted; `record check`
-lists it, and it waits or does not count.
+Three kinds of row are written with a note, and `record check` lists them:
+
+- **A candidate the experiment does not list:** the run counts at once. It tells the belief about the tasks,
+  under a key of its own, and `next` counts it in `rests_on.undeclared`. It is never handed out and can never
+  win.
+- **A task the experiment does not list:** the run is kept and not used. The tasks are fixed for the life of an
+  experiment.
+- **An experiment the log does not hold:** the run waits, and counts once the experiment is defined.
 
 ## The verdict in a build pipeline
 
 `next --check` says the answer in its exit status: 0 when a candidate is adopted or is the best, 10 when the base
-is kept, 11 when nothing is sure enough, and 12 while there are runs to make or scores to wait for:
+is kept, 11 when nothing is sure enough, and 12 while there are runs to make or scores to wait for. Any other
+status is an error: 2 when the command line does not parse or the experiment or candidate is not there, 1 when
+it parsed but cannot be done:
 
 ```sh
 loopmath next --experiment plan-first --check --candidate cand
