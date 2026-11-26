@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import harness, harness_runs as HR
+from loopmath import harness_record as harness, harness_runs as HR
 from loopmath.ocp.conformance import validate_doc
 from loopmath.ocp.emit import validate_strict
 from loopmath.price import load_prices, price_run

@@ -684,7 +684,7 @@ def _finish_lines(res: dict[str, Any]) -> list[str]:
 
 def _harness_line(recorded: dict[str, Any]) -> str:
     """The record `--harness` wrote (`finish.record_harness`), and the tree it was read from."""
-    from ..harness import describe
+    from ..harness_record import describe
 
     return f"harness: recorded {describe(recorded)} from {recorded['tree']}"
 

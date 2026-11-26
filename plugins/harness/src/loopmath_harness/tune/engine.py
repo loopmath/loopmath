@@ -115,10 +115,10 @@ def read_stop(tune: TuneDir) -> dict | None:
 
 
 def harness_digest(path: Path) -> str:
-    """The harness digest of a folder (`loopmath.harness.digest`); a plain digest of its files when the tree
+    """The harness digest of a folder (`loopmath.harness_record.digest`); a plain digest of its files when the tree
     has no layout loopmath knows."""
     try:
-        from loopmath.harness import digest
+        from loopmath.harness_record import digest
 
         return digest(path)
     except Exception:

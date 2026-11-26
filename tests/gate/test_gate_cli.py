@@ -13,7 +13,7 @@ from loopmath.cli import main
 from tests.store.store_helpers import cli, finished_doc
 
 try:
-    from loopmath.harness import EXT_KEY
+    from loopmath.harness_record import EXT_KEY
 except ImportError:  # the harness record module is not merged on this branch yet
     EXT_KEY = "dev.loopmath.harness"
 

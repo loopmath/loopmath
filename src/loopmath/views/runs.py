@@ -441,7 +441,7 @@ def _one_run_lines(row: Mapping[str, Any], sel: Mapping[str, Any], limit: int) -
 
 def _harness_lines(doc: Mapping[str, Any]) -> list[str]:
     """The run's harness record (`spec/harness.md`) in one line; none without a record."""
-    from ..harness import describe, run_record
+    from ..harness_record import describe, run_record
 
     rec = run_record(dict(doc))
     return [f"harness    {describe(rec)}"] if rec is not None else []

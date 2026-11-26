@@ -160,7 +160,7 @@ def test_rows_without_times_import_with_no_execution_times(tmp_path, capsys):
 
 
 def test_run_import_stores_every_run_with_its_record(tmp_path, capsys):
-    from loopmath import harness
+    from loopmath import harness_record as harness
     from loopmath.store import Store
 
     b = F.build(tmp_path / "runs")

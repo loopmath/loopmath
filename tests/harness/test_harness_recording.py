@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "store"))
 from store_helpers import EXPLORE_CFG, REC_ID, cli, fake_settle, finished_doc, install_rec  # noqa: E402
 
-from loopmath import harness as H  # noqa: E402
+from loopmath import harness_record as H  # noqa: E402
 from loopmath.store import Store  # noqa: E402
 from loopmath.store import finish as finish_mod  # noqa: E402
 from loopmath.store import fitjob  # noqa: E402

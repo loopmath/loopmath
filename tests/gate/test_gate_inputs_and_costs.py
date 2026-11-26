@@ -17,7 +17,7 @@ needs_compare = pytest.mark.skipif(
 pytestmark = needs_compare
 
 try:
-    from loopmath.harness import EXT_KEY
+    from loopmath.harness_record import EXT_KEY
 except ImportError:  # the harness record module is not merged on this branch yet
     EXT_KEY = "dev.loopmath.harness"
 

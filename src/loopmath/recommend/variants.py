@@ -43,7 +43,7 @@ def _r6(d: dict) -> dict:
 
 def asked_variant(tree: Path, seen: list[dict]) -> dict:
     """The tree `--harness` named, as a variant: its record's digest and factors, and the runs the fit saw."""
-    from ..harness import record_from_tree
+    from ..harness_record import record_from_tree
 
     rec = record_from_tree(tree)
     same = [v for v in seen if v.get("digest") == rec["digest"]]

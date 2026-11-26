@@ -18,7 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import h2fixture as F  # noqa: E402
 
-from loopmath import harness, harness_runs as HR  # noqa: E402
+from loopmath import harness_record as harness, harness_runs as HR  # noqa: E402
 from adapters_cli import main  # noqa: E402
 from loopmath.store import Store  # noqa: E402
 

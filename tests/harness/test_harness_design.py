@@ -22,7 +22,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "belief"))
 import simdata  # noqa: E402
 
-from loopmath import harness as H  # noqa: E402
+from loopmath import harness_record as H  # noqa: E402
 from loopmath.belief import fit as F  # noqa: E402
 from loopmath.belief.design import cost_rest, factor_node, rows_for_run, split_factor_node, structure  # noqa: E402
 from loopmath.belief.forest import DEFAULT_SCALES, LEVEL_ALIASES, PARENT_LEVEL, scale_group  # noqa: E402

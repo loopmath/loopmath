@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from loopmath import harness
+from loopmath import harness_record as harness
 
 FORMAT = "harness2/method-2"
 METHOD_VERSION = 2          # harness2/config.py:26

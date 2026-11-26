@@ -58,7 +58,7 @@ def _record(row: dict[str, Any], base_dir: Path | None) -> dict[str, Any] | None
     value = row.get("harness")
     if value is None:
         return None
-    from .. import harness
+    from .. import harness_record as harness
 
     if isinstance(value, dict):
         return harness.normalize_record(value)
@@ -681,7 +681,7 @@ def to_ocp(row: dict[str, Any], *, base_dir: str | Path | None = None, accept_at
     ext = run.setdefault("ext", {})
     record = _record(row, Path(base_dir) if base_dir is not None else None)
     if record is not None:
-        from .. import harness
+        from .. import harness_record as harness
 
         ext[harness.EXT_KEY] = record
     if row.get("pair") or row.get("experiment"):
