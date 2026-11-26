@@ -23,6 +23,14 @@ CONFIDENCE = 0.95
 GOALS = ("best_under_cost", "cost_per_accepted")  # the goals the pair test has a mode for
 
 
+def has_mode(cell: Any) -> bool:
+    """Whether the pair test can be held beside the table on a cell: two candidates, a goal it has a mode for, and no
+    cost cap (it reads none)."""
+    from .truths import goal_spec
+
+    return cell.n == 2 and cell.goal in GOALS and "cost_cap_usd" not in goal_spec(cell)
+
+
 def kind_of(goal: str, form: str) -> str:
     """The pair test's kind for a goal and a form of quality: `cpar`, `binary` (its gain mode) or `score`."""
     if goal == "cost_per_accepted":

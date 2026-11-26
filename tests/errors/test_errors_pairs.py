@@ -36,3 +36,11 @@ def test_paths_played_again_with_pair_numbers_are_checked_against_the_first():
              _path(2, [{**look, "made": 6, "pair": {"p": 0.5, "adopt": False}}])]
     assert calibrate.same_runs(first, again) == 1
     assert not calibrate._with_pairs(first) and calibrate._with_pairs(again)
+
+
+def test_the_pair_test_is_held_beside_the_table_only_where_it_has_a_mode():
+    """It reads no cost cap: on candidates better and over the cap it would adopt, so the capped goal has no row."""
+    assert pairs.has_mode(Cell("best_under_cost", "equal", 2)) and pairs.has_mode(Cell("cost_per_accepted", "equal", 2))
+    assert not pairs.has_mode(Cell("best_under_cost", "over_cap", 2))
+    assert not pairs.has_mode(Cell("cheapest_within_margin", "at_margin", 2))
+    assert not pairs.has_mode(Cell("best_under_cost", "equal", 4))

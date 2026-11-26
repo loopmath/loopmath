@@ -168,7 +168,7 @@ def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int
                    "table": replay.count(paths, rule).to_dict(), "flat_095": replay.count(paths, flat).to_dict()}
             row["false_adopt_range"] = false_adopt_range(row["table"])
             out[name].append(row)
-            if cell.n != 2 or cell.goal not in pairs.GOALS:
+            if not pairs.has_mode(cell):
                 continue
             held: dict[str, Any] = {"name": cell.name, "mode": pairs.kind_of(cell.goal, cell.form)}
             if _with_pairs(paths):

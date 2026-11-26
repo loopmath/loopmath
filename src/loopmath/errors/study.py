@@ -61,15 +61,17 @@ def _one(factory: Factory, cell: Cell, seed: int, pairs: bool) -> dict[str, Any]
 def run(folder: FilePath, jobs: Sequence[tuple[Cell, Sequence[int]]], factory: Factory, workers: int = 1,
         pairs: bool = False, say: Callable[[str], None] | None = None) -> int:
     """Play every (cell, seed) of `jobs` not written yet, in `workers` processes, writing each path as it ends.
-    `pairs`: write the pair test's numbers at each look of the cells with two candidates under the goal of quality or
-    of dollars per accepted result.
+    `pairs`: write the pair test's numbers at each look of the cells it has a mode for (`pairs.has_mode`): two
+    candidates under the goal of quality with no cap, or of dollars per accepted result.
     Gives the number of paths played. `factory` must be importable by name (a function at the top of a module) so
     that the worker processes can reach it."""
+    from .pairs import has_mode  # the pair test, and with it compare, only where it is asked for
+
     say = say or (lambda text: print(text, file=sys.stderr, flush=True))
     todo = []
     for cell, seeds in jobs:
         have = done(folder, cell)
-        use_pairs = pairs and cell.n == 2 and cell.goal in ("best_under_cost", "cost_per_accepted")
+        use_pairs = pairs and has_mode(cell)
         todo += [(cell, s, use_pairs) for s in seeds if s not in have]
     began, played = time.time(), 0
     if workers <= 1:
