@@ -4,8 +4,7 @@
 loopmath's old command line, where the plugin's commands stood at the top, so `main` takes those words too:
 `analyze`, `graph`, `adapt` and `onboard` run the plugin's command of that name. `ocp-old migrate` runs the ocp-old
 plugin's command, which the chains from an adapter to the store need (adapt, migrate, import), with that plugin loaded
-from beside this one. Any other command is loopmath's own, and runs on its old command line as the tests ran it (the
-store's `run import`, `fit`, `recommend`)."""
+from beside this one. Any other command is loopmath's own (`record add`, `describe`), with the plugin loaded."""
 
 import os
 from importlib.metadata import EntryPoint
@@ -46,9 +45,9 @@ def main(argv):
         if str(REPO / "plugins" / "ocp-old" / "src") not in sys.path:
             sys.path.append(str(REPO / "plugins" / "ocp-old" / "src"))
         return cmd.main(argv, app([*POINTS, OCP_OLD]))
-    from loopmath.cli import main as old
+    from loopmath import cmd
 
-    return old(argv)
+    return cmd.main(argv, app())
 
 
 def parser():

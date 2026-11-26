@@ -65,10 +65,10 @@ def test_the_text_summary_names_the_plugin_the_suite_cost_and_the_next_commands(
     assert "plugin lint-helper 0.4.0" in stdout and "4 cases" in stdout and "12 pairs" in stdout
     assert "suite cost $1.84 (list price, with judge calls; not split over runs)" in stdout
     assert "cost unknown" in stdout and "--cost-from" in stdout
-    assert f"loopmath run import {tmp_path / 'ocp'} --finish" in stdout
-    lines = stdout.splitlines()
-    assert "loopmath check-change from-runs --base-label arm:without --cand-label arm:with" in lines   # its own cap
-    assert "loopmath gate --base arm:without --cand arm:with --rule accept --r-max 24" in lines   # the store's runs
+    lines = [line.strip() for line in stdout.splitlines()]
+    assert "# loopmath record add takes the runs as rows: --rows FILE writes them" in lines   # no rows file given
+    assert any(line.startswith("# to compare with against without: define an experiment") for line in lines), lines
+    assert not any(word in stdout for word in ("run import", "check-change", "loopmath gate "))   # the old commands
 
 
 def test_a_results_folder_finds_its_aggregate_result(suite, tmp_path, capsys):
@@ -119,34 +119,35 @@ def test_privacy_full_exits_2_writing_nothing_and_points_to_keep_text(suite, tmp
     assert "--keep-text" in err and "rows file" not in err
 
 
-def _next(capsys, tmp_path, built: F.Built, *flags: str) -> list[str]:
+def _pe(capsys, tmp_path, built: F.Built, *flags: str) -> dict:
     out = tmp_path / f"o-{built.root.name}-{len(flags)}"
     code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(built.path), "--out", str(out), "--json", *flags)
     assert code == 0, err
-    return json.loads(stdout)["plugin_eval"]["next"]
+    return json.loads(stdout)["plugin_eval"]
 
 
-def test_the_next_commands_give_the_gate_its_own_cap_and_both_the_rule(tmp_path, capsys):
+def test_the_next_commands_record_the_rows_and_the_printed_line_runs(tmp_path, capsys, monkeypatch):
     twin = F.write(tmp_path / "twin", F.twin_suite())
-    rows = str(tmp_path / "rows.jsonl")
-    nxt = _next(capsys, tmp_path, twin, "--rows", rows)
-    check = next(line for line in nxt if line.startswith("loopmath check-change from-runs "))
-    gate = next(line for line in nxt if line.startswith("loopmath gate "))
-    assert "--max-pairs" not in check and "--rule" not in check   # from-runs picks its cap; the runs' own rule
-    assert gate == f"loopmath gate --base arm:without --cand arm:with --runs {rows} --rule accept --r-max 6"
-    nxt = _next(capsys, tmp_path, twin, "--outcome", "score")
-    check = next(line for line in nxt if line.startswith("loopmath check-change from-runs "))
-    gate = next(line for line in nxt if line.startswith("loopmath gate "))
-    assert check.endswith("--rule score:plugin-eval") and "--rule score:plugin-eval --r-max 6" in gate
-    assert not any("calibrated" in line and "bound" in line and "gate" in line for line in nxt)   # the gate says
+    rows = tmp_path / "rows.jsonl"
+    pe = _pe(capsys, tmp_path, twin, "--rows", str(rows))
+    assert pe["next"][:2] == [f"loopmath record add {rows}", "loopmath describe"], pe["next"]
+    assert (pe["cap"]["max_pairs"], pe["cap"]["from"], pe["cap"]["pairs"]) == (6, "auto", pe["pairs"])
+    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "root"))
+    code, stdout, err = _run(capsys, *pe["next"][0].split()[1:], "--json")   # the record line as printed
+    assert code == 0, err
+    got = json.loads(stdout)
+    assert got["schema"] == "loopmath.append/1" and got["written"] == len(HR.read(rows)), got
+    assert _run(capsys, *pe["next"][1].split()[1:])[0] == 0
+    scored = _pe(capsys, tmp_path, twin, "--outcome", "score")
+    assert scored["cap"]["max_pairs"] == 6 and not any("gate" in line for line in scored["next"])
 
 
 def test_past_the_largest_calibrated_cap_the_next_block_says_so(tmp_path, capsys):
     many = F.document([F.case(f"c{i}", [F.run([F.grader("g", True)])] * 10, [F.run([F.grader("g", False)])] * 10)
                        for i in range(5)])
-    nxt = _next(capsys, tmp_path, F.write(tmp_path / "many", many))
-    assert any("--r-max 96" in line for line in nxt if line.startswith("loopmath gate ")), nxt   # 50 pairs
-    assert any("50 pairs" in line and "past the largest calibrated cap, 48" in line for line in nxt), nxt
+    pe = _pe(capsys, tmp_path, F.write(tmp_path / "many", many))
+    assert pe["cap"]["max_pairs"] == 96, pe["cap"]   # 50 pairs
+    assert any("50 pairs" in line and "past the largest calibrated cap, 48" in line for line in pe["next"]), pe
 
 
 def test_a_withheld_case_is_named_and_left_out_of_the_rows(suite, tmp_path, capsys):

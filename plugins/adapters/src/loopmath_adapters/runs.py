@@ -155,7 +155,7 @@ def _text(s: dict[str, Any]) -> str:
             lines += ["next:", *pe["next"]]
         return "\n".join(lines)
     if s["out"]:
-        lines.append(f"next: loopmath run import {s['out']} --finish")
+        lines.append("next: loopmath record add FILE takes the runs as rows (--rows FILE writes them)")
     return "\n".join(lines)
 
 
@@ -188,23 +188,22 @@ def _plugin_lines(pe: dict[str, Any]) -> list[str]:
 
 
 def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None) -> tuple[list[str], dict[str, Any] | None]:
-    """The commands after a plugin eval import, and the gate's cap: the cap from-runs picks for these pairs."""
-    from loopmath.compare.calibration import TABLE
-    from loopmath.compare.commands import auto_cap
+    """The commands after a plugin eval import, and compare's cap for its pairs (`compare.calibration.auto_cap`).
+    `loopmath record add` takes the rows into the log. They name no experiment, so the arms are compared once an
+    experiment with the two as its candidates is defined and its runs are recorded."""
+    from loopmath.compare.calibration import TABLE, auto_cap
 
-    lines = [f"loopmath run import {shlex.quote(str(out))} --finish"] if out is not None else []
+    if rows is not None:
+        lines = [f"loopmath record add {shlex.quote(str(rows))}", "loopmath describe"]
+    elif out is not None:
+        lines = ["# loopmath record add takes the runs as rows: --rows FILE writes them"]
+    else:
+        lines = []
     if not pe["compared"]:
         return lines, None
-    score = pe["outcome"] == "score"
-    lines.append("loopmath check-change from-runs --base-label arm:without --cand-label arm:with"
-                 + (" --rule score:plugin-eval" if score else ""))
     cap = auto_cap(pe["pairs"])
-    runs = f" --runs {shlex.quote(str(rows))}" if rows is not None else ""
-    lines.append(f"loopmath gate --base arm:without --cand arm:with{runs} --rule "
-                 f"{'score:plugin-eval' if score else 'accept'} --r-max {cap['max_pairs']}")
-    if score and pe["pairs"] > pe["compared"]:
-        lines.append(f"# gate pairs runs, not cases: its answer is about these cases; check-change from-runs "
-                     f"compares the {_counted(pe['compared'], 'case')}, one pair each")
+    lines.append("# to compare with against without: define an experiment whose candidates are without (the base) "
+                 "and with, and record its runs (loopmath guide check)")
     largest = max(int(c) for entry in TABLE.values() for by_cap in entry["thresholds"].values() for c in by_cap)
     if cap["max_pairs"] > largest:
         lines.append(f"# {_counted(pe['pairs'], 'pair')}: the cap is past the largest calibrated cap, {largest}, so "

@@ -1,7 +1,6 @@
-"""The one number rule for `adapt plugin-eval`: the reader sits off the fit, recommend and posterior path, so on
-a store with no plugin eval runs `recommend --json` and `posterior --json` are 0.3.1's by construction. The
-numbers themselves, on a fresh store and on a copy of a real store against 0.3.1, are checked outside the suite,
-as tests/harness_runs/test_hr_one_number_rule.py states for the run importers."""
+"""The one number rule for `adapt plugin-eval`: the reader sits off the model path, so the commands that read the
+log and fit (`describe`, `self refit`, `experiment list`) never import it. The numbers themselves are checked
+outside the suite, as tests/harness_runs/test_hr_one_number_rule.py states for the run importers."""
 
 from __future__ import annotations
 
@@ -18,13 +17,15 @@ PATH = os.pathsep.join([str(HERE), str(PLUGIN / "src")])  # and the plugin, so a
 PROBE = r"""
 import contextlib, io, json, sys
 EXTRA
-from loopmath.cli import main
+from loopmath import cmd
+from loopmath.app import build
+from loopmath.plugin import load_plugins
+app = build({"plugins": lambda: load_plugins([])})
 home = sys.argv[1]
 codes = []
-for argv in (["fit"], ["recommend", "--type", "bug_fix", "--repo", "acme/api", "--title", "Fix it"],
-             ["posterior", "--type", "bug_fix", "--repo", "acme/api"]):
+for argv in (["describe"], ["self", "refit"], ["experiment", "list"]):
     with contextlib.redirect_stdout(io.StringIO()):
-        codes.append(main([*argv, "--home", home, "--json"]))
+        codes.append(cmd.main([*argv, "--home", home, "--json"], app))
 print(json.dumps({"codes": codes, "modules": sorted(m for m in sys.modules if m.startswith("loopmath"))}))
 """
 

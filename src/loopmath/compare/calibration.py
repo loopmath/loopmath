@@ -89,3 +89,22 @@ def threshold(mode: str, *, confidence: float, floor: float, cap: int | None, n_
             "why": f"adopt threshold {thr:.3f} keeps false adopts at or under {float(use):g} for looks {span}, "
                    f"for the {len(entry['families'])} simulated null families in bound.families; held out: "
                    f"{held['rate']:.3f} at worst (95% {held['lo']:.3f} to {held['hi']:.3f}, {held['sims']} checks)"}
+
+
+def auto_cap(pairs: int) -> dict[str, Any]:
+    """The cap for runs that are all recorded already, when none is given: the runs exist, so the cap buys nothing.
+    It is the smallest calibrated cap above the pairs (so a batch still undecided reads `more`, not `the base
+    stays`), doubling past the table's largest, where compare states no false adopt bound and adopts only at the
+    strictest calibrated threshold. The adapters plugin's `adapt plugin-eval` reports it."""
+    caps = sorted({int(c) for entry in TABLE.values() for by_cap in entry["thresholds"].values() for c in by_cap})
+    cap = next((c for c in caps if c > pairs), None)
+    if cap is not None:
+        why = (f"the smallest calibrated cap above the {counted(pairs, 'pair')} recorded "
+               f"({', '.join(map(str, caps))})")
+        return {"max_pairs": cap, "from": "auto", "pairs": pairs, "why": why}
+    cap = caps[-1] if caps else 1
+    while cap <= pairs:
+        cap *= 2
+    why = (f"{counted(pairs, 'pair')} recorded, past the calibrated caps (largest {caps[-1] if caps else 0}): no "
+           f"false adopt bound is stated, and adopting needs the strictest calibrated threshold")
+    return {"max_pairs": cap, "from": "auto", "pairs": pairs, "why": why}

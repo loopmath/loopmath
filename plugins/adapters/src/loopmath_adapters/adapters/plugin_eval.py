@@ -540,8 +540,8 @@ def read(path: str | Path, *, experiment: str | None = None, cost_from: str | Pa
         shared = (f"{_counted(pairs, 'pair')} from {_counted(len(compared), 'compared case')}: the runs of one case "
                   f"share its task")
         if outcome == "score":
-            notes.append(f"{shared}, so check-change from-runs compares the cases, one pair each with each arm's mean "
-                         f"grade, for an answer about new cases; gate pairs the runs, so its answer is about these "
+            notes.append(f"{shared}, so a comparison by case takes one pair per case with each arm's mean grade, "
+                         f"for an answer about new cases; a comparison that pairs the runs answers about these "
                          f"cases; to learn about tasks like these, add cases rather than runs ({DOCS})")
         else:
             notes.append(f"{shared}, and acceptance rows are compared run by run: the answer is about these cases, "
