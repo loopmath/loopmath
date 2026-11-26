@@ -53,12 +53,13 @@ def test_the_page_shows_the_four_commands_and_the_cli_takes_their_flags(capsys):
     text = PAGE.read_text(encoding="utf-8")
     commands = [line.strip() for line in text.splitlines() if line.strip().startswith("loopmath ")]
     verbs = {tuple(shlex.split(c)[1:3]) for c in commands}
-    for want in (("adapt", "plugin-eval"), ("run", "import"), ("check-change", "from-runs")):
+    for want in (("adapters", "adapt"), ("run", "import"), ("check-change", "from-runs")):
         assert want in verbs, (want, verbs)
+    assert any(shlex.split(c)[1:4] == ["adapters", "adapt", "plugin-eval"] for c in commands)
     assert any(shlex.split(c)[1] == "gate" for c in commands)
     for c in commands:
         argv = shlex.split(c)[1:]
-        verb = argv[:1] if argv[0] in ("adapt", "gate") else argv[:2]
+        verb = argv[:1] if argv[0] == "gate" else argv[:2]
         capsys.readouterr()
         with pytest.raises(SystemExit) as stop:
             cli.main([*verb, "--help"])
