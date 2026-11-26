@@ -4,7 +4,8 @@
     python tests/errors/errors_study.py table --out FOLDER
     python tests/errors/errors_study.py size --out FOLDER
 
-`record` plays the paths of a plan into FOLDER (one file of JSON lines a cell) and goes on where it stopped. `table`
+`record` plays the paths of a plan (`calibrate`, `compare`, `check`, `power`) into FOLDER, one file of JSON lines a
+cell, and goes on where it stopped. `table`
 works out the lines from the calibration paths, checks them on fresh seeds, and prints the table and the counters as
 JSON. `size` prints the size table. The application is built here, because `loopmath.errors` may not import it:
 fake log and store (the study needs no files), the real policy, and the real engine or the exact one by cell.
@@ -23,7 +24,7 @@ from loopmath.errors.truths import Cell
 
 GOALS = (("best_under_cost", "equal", "line"), ("cheapest_within_margin", "at_margin", "line"),
          ("cost_per_accepted", "equal", "accepted"))
-CALIBRATE, CHECK = range(0, 400), range(10_000, 10_150)
+CALIBRATE, CHECK = range(0, 400), range(10_000, 10_100)
 
 
 def build_app(engine: str) -> Any:
@@ -42,26 +43,39 @@ def factory(cell: Cell) -> Callable[[], Any]:
 
 
 def calibration_cells() -> list[tuple[Cell, range]]:
-    """The null cells the lines are tuned on, with their seeds. Fewer seeds where a path is slow: an experiment of
-    30 candidates takes about 50 s on the exact engine, and several minutes on the real one."""
+    """The null cells the lines are tuned on, with their seeds. Two and four candidates on the real engine; eight and
+    thirty on the exact one, where an experiment takes a minute or more on the real engine."""
     out: list[tuple[Cell, range]] = []
     for goal, family, form in GOALS:
         out += [(Cell(goal, family, 2, form, blocks=b), CALIBRATE) for b in (4, 8, 16, None, 64)]
-        out += [(Cell(goal, family, 4, form, blocks=b), range(0, 150)) for b in (8, 16, None)]
-        out += [(Cell(goal, family, 8, form, blocks=None), range(0, 100))]
-        out += [(Cell(goal, family, 30, form, blocks=None, engine="exact"), range(0, 40))]
+        out += [(Cell(goal, family, 4, form, blocks=b), range(0, 100)) for b in (8, 16, None)]
+        out += [(Cell(goal, family, 8, form, blocks=None, engine="exact"), range(0, 100))]
+        out += [(Cell(goal, family, 30, form, blocks=None, engine="exact"), range(0, 20))]
+    return out
+
+
+def compare_cells() -> list[tuple[Cell, range]]:
+    """The exact engine where the real one tuned the table: is a line from the exact engine higher or lower?"""
+    out: list[tuple[Cell, range]] = []
+    for goal, family, form in GOALS:
+        out += [(Cell(goal, family, 2, form, blocks=None, engine="exact"), range(0, 200))]
+        out += [(Cell(goal, family, 4, form, blocks=None, engine="exact"), range(0, 100))]
     return out
 
 
 def check_cells() -> list[tuple[Cell, range]]:
-    """Fresh seeds of the calibration cells, and the other truths, to check the lines on."""
-    fresh = {2: CHECK, 4: range(10_000, 10_100), 8: range(10_000, 10_050), 30: range(10_000, 10_020)}
-    out = [(cell, fresh[cell.n]) for cell, _ in calibration_cells() if cell.blocks != 4]
-    out += [(Cell(g, f, 30, form, blocks=None), range(10_000, 10_004)) for g, f, form in GOALS]  # the real engine
-    out += [(Cell("best_under_cost", "parts", n, "line", blocks=None), range(10_000, 10_100)) for n in (4, 6)]
+    """Fresh seeds of the null cells, and the other truths, to check the table on."""
+    out: list[tuple[Cell, range]] = []
+    for goal, family, form in GOALS:
+        out += [(Cell(goal, family, 2, form, blocks=b), CHECK) for b in (8, 16, None)]
+        out += [(Cell(goal, family, 2, form, blocks=64), range(10_000, 10_060))]
+        out += [(Cell(goal, family, 4, form, blocks=None), range(10_000, 10_060))]
+        out += [(Cell(goal, family, 8, form, blocks=None), range(10_000, 10_020))]  # the real engine
+        out += [(Cell(goal, family, 8, form, blocks=None, engine="exact"), range(10_000, 10_040))]
+        out += [(Cell(goal, family, 30, form, blocks=None), range(10_000, 10_001))]  # the real engine, one each
+    out += [(Cell("best_under_cost", "parts", 4, "line", blocks=None), range(10_000, 10_060))]
     out += [(Cell("best_under_cost", "equal", 2, "accepted", blocks=None), CHECK)]
-    out += [(Cell(g, "no_dollars", n, form, blocks=None), range(10_000, 10_060)) for g, _, form in GOALS[1:]
-            for n in (2, 4)]
+    out += [(Cell(g, "no_dollars", 2, form, blocks=None), range(10_000, 10_040)) for g, _, form in GOALS[1:]]
     return out
 
 
@@ -72,16 +86,15 @@ def power_cells() -> list[tuple[Cell, range]]:
         gains = (0.05, 0.1) if goal != "cheapest_within_margin" else (0.1,)
         out += [(Cell(goal, "one_best", 2, form, gain=g, blocks=b), range(20_000, 20_100))
                 for b in (8, 16, None) for g in gains]
-        out += [(Cell(goal, "one_best", 4, form, gain=0.1, blocks=b), range(20_000, 20_100)) for b in (16, None)]
-        out += [(Cell(goal, "just_under", 4, form, blocks=None), range(20_000, 20_060))]
-        out += [(Cell(goal, "drawn", 2, form, blocks=None), range(20_000, 20_200))]
-        out += [(Cell(goal, "drawn", 4, form, blocks=None), range(20_000, 20_100))]
-        out += [(Cell(goal, "one_best", 8, form, blocks=None), range(20_000, 20_040))]
+        out += [(Cell(goal, "one_best", 4, form, gain=0.1, blocks=None), range(20_000, 20_060))]
+        out += [(Cell(goal, "one_best", 8, form, gain=0.1, blocks=None), range(20_000, 20_020))]
+        out += [(Cell(goal, "just_under", 4, form, blocks=None), range(20_000, 20_030))]
+        out += [(Cell(goal, "drawn", 2, form, blocks=None), range(20_000, 20_150))]
     return out
 
 
 PLANS: dict[str, Callable[[], list[tuple[Cell, range]]]] = {
-    "calibrate": calibration_cells, "check": check_cells, "power": power_cells}
+    "calibrate": calibration_cells, "compare": compare_cells, "check": check_cells, "power": power_cells}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     from loopmath.errors import calibrate, size
 
     if args.what == "table":
-        made = calibrate.study_table(args.out, calibration_cells(), check_cells(), power_cells())
+        made = calibrate.study_table(args.out, calibration_cells(), check_cells(), power_cells(), compare_cells())
         print(json.dumps(made, indent=1, sort_keys=True))
         return 0
     print(json.dumps(size.size_table(args.out, power_cells()), indent=1, sort_keys=True))

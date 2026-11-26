@@ -95,21 +95,28 @@ def yardstick(paths: Sequence[Path], rule: replay.Rule) -> dict[str, Any]:
             "both_adopt": sum(o.verdict == "adopt" and x == "adopt" for o, x in zip(got, pair))}
 
 
-def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int]]],
-                checks: Iterable[tuple[Cell, Sequence[int]]], power: Iterable[tuple[Cell, Sequence[int]]]
-                ) -> dict[str, Any]:
-    """The table of lines from the calibration cells written in `folder`, and what it gives on the checks."""
-    measured: list[dict[str, Any]] = []
-    for cell, seeds in calibration:
+def measure(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) -> list[dict[str, Any]]:
+    """The lowest lines of each cell written in `folder`, with how many paths and looks they rest on."""
+    out = []
+    for cell, seeds in cells:
         paths = study.read(folder, cell, seeds)
-        if not paths:
-            continue
-        measured.append({"cell": cell.to_dict(), "name": cell.name, "paths": len(paths), "looks": looks_of(paths),
-                         "lines": cell_lines(paths), "secs_mean": round(float(np.mean([p.secs for p in paths])), 2)})
+        if paths:
+            out.append({"cell": cell.to_dict(), "name": cell.name, "paths": len(paths), "looks": looks_of(paths),
+                        "lines": cell_lines(paths), "secs_mean": round(float(np.mean([p.secs for p in paths])), 2)})
+    return out
+
+
+def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int]]],
+                checks: Iterable[tuple[Cell, Sequence[int]]], power: Iterable[tuple[Cell, Sequence[int]]],
+                compare: Iterable[tuple[Cell, Sequence[int]]] = ()) -> dict[str, Any]:
+    """The table of lines from the calibration cells written in `folder`, and what it gives on the checks. The
+    `compare` cells are measured beside it and left out of the table."""
+    measured = measure(folder, calibration)
     lines = table.from_measured(measured)
     rule = table.rule(lines, alpha=table.ALPHA)
     flat = replay.flat(0.95)
-    out: dict[str, Any] = {"lines": lines, "measured": measured, "check": [], "power": [], "yardstick": []}
+    out: dict[str, Any] = {"lines": lines, "measured": measured, "compared": measure(folder, compare), "check": [],
+                           "power": [], "yardstick": []}
     for name, cells in (("check", checks), ("power", power)):
         for cell, seeds in cells:
             paths = study.read(folder, cell, seeds)
