@@ -93,7 +93,7 @@ Each run that `next` lists has an id to write on its row, so a score that comes 
 | `loopmath ui` | pages |
 | `loopmath self` | `status`, `config`, `doctor`, `drill`, `import`, `plugins`, `prices`, `rebuild`, `refit`, `skill`, `update` |
 
-Every command takes `--json` and then prints one JSON object whose `schema` names its shape. Exit 0 is done; 1 is a command that parsed but cannot be done, or a line that was refused; 2 is a command line that does not parse, or a name or file that is not there. `loopmath guide files` lists the rest.
+Every command in the table takes `--json` and then prints one JSON object whose `schema` names its shape. A plugin's commands print what the plugin says: `harness watch --json`, for one, prints one object per event, one per line, and `harness schema --json` prints a JSON Schema. Exit 0 is done; 1 is a command that parsed but cannot be done, or a line that was refused; 2 is a command line that does not parse, or a name or file that is not there. `loopmath guide files` lists the rest.
 
 ## The log and privacy
 
