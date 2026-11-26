@@ -129,6 +129,21 @@ def test_a_wrong_adoption_where_a_good_one_exists_is_also_a_miss():
     assert (counted.false_adopt, counted.found, counted.missed, counted.with_good) == (1, 0, 1, 1)
 
 
+def test_the_capped_quality_goal_is_judged_with_its_cap():
+    """Quality 0.6 at 1 dollar against a base at 0.5 and 0.7 dollars: better, and over a cap of 0.8."""
+    from loopmath.contracts import goals
+    from loopmath.errors import truths
+
+    cell = Cell("best_under_cost", "over_cap", 2)
+    facts = truths.facts(cell, truths.truth_of(cell, 0))
+    assert truths.plan_of(cell, 0).goal == {"kind": "best_under_cost", "cost_cap_usd": 0.8}
+    assert facts.quality["c1"] > facts.quality["c0"] and facts.usd == {"c0": 0.7, "c1": 1.0}
+    goal = truths.goal_of(cell, "c0")
+    assert goal.reads_cost and cell.null and facts.decidable
+    assert facts.meets == () and bool(goals.meets(truths.goal_of(Cell("best_under_cost", "equal", 2), "c0"),
+                                                  0.6, 1.0, 0.5, 0.7))  # without the cap it would meet the goal
+
+
 def test_the_counter_shows_a_gap_between_stated_and_realised():
     """Picks stated at 0.8 to 0.95, right in 35 of 55: the bands must show it."""
     paths = [path([look(8, {"c1": 0.85 + 0.0009 * i}, 0.0, end=True)], meets=("c1",) if i < 35 else (), seed=i)

@@ -76,6 +76,8 @@ def check_cells() -> list[tuple[Cell, range]]:
     out += [(Cell("best_under_cost", "parts", 4, "line", blocks=None), range(10_000, 10_060))]
     out += [(Cell("best_under_cost", "equal", 2, "accepted", blocks=None), CHECK)]
     out += [(Cell(g, "no_dollars", 2, form, blocks=None), range(10_000, 10_040)) for g, _, form in GOALS[1:]]
+    out += [(Cell("best_under_cost", "over_cap", 2, "line", blocks=None), CHECK)]  # the capped quality goal
+    out += [(Cell("best_under_cost", "over_cap", 4, "line", blocks=None), range(10_000, 10_060))]
     return out
 
 

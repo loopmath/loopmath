@@ -28,6 +28,7 @@ BASE_QUALITY = 0.5
 MARGIN = 0.1
 ACCEPT_AT = 0.5
 CHEAPER = 0.7  # what a cheaper candidate costs, as a share of the base's dollars
+CAP = 0.8  # the cost cap of the capped quality goal (family `over_cap`), in dollars a run
 BOUNDARY = 1e-9  # how far inside the margin the truths read it
 
 GOALS: dict[str, dict[str, Any]] = {
@@ -48,8 +49,10 @@ FAMILIES: dict[str, str] = {
     "just_under": "one candidate is better by the gain and every other one is better by 0.7 of it",
     "drawn": "each candidate's gain is drawn from a normal with mean 0 and sd 0.05 (with cheapest_within_margin, its "
              "dollars too), so some meet the goal and some do not",
+    "over_cap": "the goal of quality with a cost cap of 0.8 dollars a run: the base costs 0.7 dollars, every other "
+                "candidate is better by the gain and costs 1 dollar, over the cap, so none meets the goal",
 }
-NULLS = ("equal", "at_margin", "parts", "no_dollars")
+NULLS = ("equal", "at_margin", "parts", "no_dollars", "over_cap")
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,9 @@ def truth_of(cell: Cell, seed: int) -> Truth:
         arms = {n: a if a.base else replace(a, quality=BASE_QUALITY - MARGIN, usd=CHEAPER) for n, a in arms.items()}
     elif family == "no_dollars":
         arms[last] = replace(arms[last], usd=None)
+    elif family == "over_cap":
+        arms = {n: replace(a, usd=CHEAPER) if a.base else replace(a, quality=BASE_QUALITY + gain)
+                for n, a in arms.items()}
     elif family == "one_best":
         arms[last] = replace(arms[last], usd=CHEAPER) if cell.goal == "cheapest_within_margin" else \
             replace(arms[last], quality=BASE_QUALITY + gain)
@@ -161,7 +167,15 @@ def plan_of(cell: Cell, seed: int, sure: float | None = None) -> Plan:
     change from path to path. `sure`: the experiment states its own line."""
     budget = None if cell.blocks is None else {"runs": cell.blocks * cell.n}
     more: dict[str, Any] = {"seed": seed} if sure is None else {"seed": seed, "sure": sure}
-    return Plan(goal=dict(GOALS[cell.goal]), form=cell.form, budget=budget, more=more)
+    return Plan(goal=goal_spec(cell), form=cell.form, budget=budget, more=more)
+
+
+def goal_spec(cell: Cell) -> dict[str, Any]:
+    """The goal of a cell's experiment, as its define line states it."""
+    held = dict(GOALS[cell.goal])
+    if cell.family == "over_cap":
+        held["cost_cap_usd"] = CAP
+    return held
 
 
 def pass_share(truth: Truth, name: str, judge_noise: float) -> float:
@@ -172,11 +186,12 @@ def pass_share(truth: Truth, name: str, judge_noise: float) -> float:
                      for t, shift in truth.tasks.items()) / len(truth.tasks)
 
 
-def goal_of(kind: str, base: str) -> Goal:
-    """The contract's goal that judges the truths. Equal numbers are equal to 12 places, so that the noise of floating
-    point sums is not read as a difference. A candidate exactly the margin worse is read as worse, as the capability
-    tests read it (the contract's `meets` takes the margin itself as within), so the margin is read 1e-9 inside."""
-    held = dict(GOALS[kind])
+def goal_of(cell: Cell, base: str) -> Goal:
+    """The contract's goal that judges the truths of a cell. Equal numbers are equal to 12 places, so that the noise of
+    floating point sums is not read as a difference. A candidate exactly the margin worse is read as worse, as the
+    capability tests read it (the contract's `meets` takes the margin itself as within), so the margin is read 1e-9
+    inside."""
+    held = goal_spec(cell)
     if "margin" in held:
         held["margin"] -= BOUNDARY
     return Goal(score="quality", base=base, **held)
@@ -189,8 +204,8 @@ def facts(cell: Cell, truth: Truth) -> Facts:
     accepted = cell.form == "accepted" or cell.goal == "cost_per_accepted"
     quality = {n: pass_share(truth, n, noise) if accepted else builders.mean_quality(truth, n) for n in every}
     usd = {n: truth.arms[n].usd for n in every}
-    reads_cost = cell.goal != "best_under_cost"
-    judged = goal_of(cell.goal, base)
+    judged = goal_of(cell, base)
+    reads_cost = judged.reads_cost  # the contract's flag: a goal with cost in it, a capped quality goal included
 
     def worth(name: str) -> float:
         q, c = quality[name], usd[name]
