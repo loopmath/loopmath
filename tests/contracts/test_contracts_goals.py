@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from loopmath.contracts import goals
+from loopmath.contracts import error_rates, goals
 from loopmath.contracts import state as st
 from loopmath.contracts.testing import an_experiment
 
@@ -94,13 +94,16 @@ def test_adopt_the_one_that_is_better():
     assert says(exp, Hand({"old": EVEN, "new": UP + DOWN})) is None
 
 
+ONE = goals.Looks(1, 1)  # the only look of an experiment: the lowest line of the table
+
+
 def test_the_line():
     exp = names("old", "new")
     almost = Hand({"old": EVEN, "new": UP * 94 + DOWN * 6})
-    assert says(exp, almost) is None and goals.sure(almost, exp, "new") == pytest.approx(0.94, abs=0.005)
-    assert says(exp, Hand({"old": EVEN, "new": UP * 96 + DOWN * 4})) == ("adopt", "new")
+    assert says(exp, almost, looks=ONE) is None and goals.sure(almost, exp, "new") == pytest.approx(0.94, abs=0.005)
+    assert says(exp, Hand({"old": EVEN, "new": UP * 96 + DOWN * 4}), looks=ONE) == ("adopt", "new")
     lower = an_experiment(sure=0.9)
-    assert goals.line_for(lower) == 0.9 and goals.line_for(exp) == 0.95
+    assert goals.line_for(lower) == goals.line_for(lower, ONE) == 0.9 and goals.line_for(exp, ONE) == 0.95
 
 
 def test_25_candidates_that_each_win_alone_in_one_draw_of_25():
@@ -212,7 +215,7 @@ def test_under_a_goal_with_no_cost_in_it_dollars_change_nothing():
     exp = names("old", "new")
     q = {"old": EVEN, "new": UP * 97 + DOWN * 3}
     with_usd, without = Hand(q), Hand(q, {"old": [math.nan], "new": [math.nan]}, priced=0, price=None)
-    one, two = (goals.verdict(e, exp, empty(exp)) for e in (with_usd, without))
+    one, two = (goals.verdict(e, exp, empty(exp), looks=ONE) for e in (with_usd, without))
     assert (one.verdict, one.candidate, one.sure, one.claim) == (two.verdict, two.candidate, two.sure, two.claim)
     assert two.verdict == "adopt" and any("cost" in t for t in two.not_checked)
 
@@ -361,20 +364,55 @@ def test_each_goal_says_what_it_is_in_the_numbers_the_code_reads():
 # Looks, and the fit.
 
 
-@pytest.mark.parametrize("looks", [goals.Looks(1, 1), goals.Looks(7, None), goals.Looks(30, 30)])
-def test_a_verdict_carries_its_looks_which_change_nothing_else_yet(looks):
+SOME_LOOKS = [goals.Looks(1, 1), goals.Looks(3, 8), goals.Looks(7, None), goals.Looks(30, 30)]
+
+
+@pytest.mark.parametrize("looks", SOME_LOOKS)
+def test_a_verdict_carries_the_looks_it_was_asked_with_and_the_line_they_give(looks):
     for exp in (names("old", "new"), names("one", "two", base=None), an_experiment(sure=0.9)):
-        assert goals.line_for(exp, looks) == goals.line_for(exp)
         for q in (UP, EVEN, DOWN, UP * 93 + DOWN * 7, UP + DOWN):
             first, second = exp.names
             engine = Hand({first: EVEN, second: q})
-            for ended in (None, "no more"):
-                found = goals.verdict(engine, exp, empty(exp), ended=ended, looks=looks)
-                plain = goals.verdict(engine, exp, empty(exp), ended=ended)
-                assert (found is None) == (plain is None)
-                if found is not None:
-                    assert found.looks == looks and plain.looks is None
-                    assert dataclasses.replace(found, looks=None) == plain
+            found = goals.verdict(engine, exp, empty(exp), ended="no more", looks=looks)
+            assert found.looks == looks and found.line == goals.line_for(exp, looks)
+            early = goals.verdict(engine, exp, empty(exp), looks=looks)
+            assert early is None or (early.looks, early.line) == (found.looks, found.line)
+
+
+def test_a_line_that_the_experiment_states_is_its_line_at_every_look():
+    exp = an_experiment(sure=0.9)
+    assert {goals.line_for(exp, looks) for looks in (None, *SOME_LOOKS)} == {0.9}
+    engine = Hand({"old": EVEN, "new": UP * 93 + DOWN * 7})
+    plain = goals.verdict(engine, exp, empty(exp))
+    for looks in SOME_LOOKS:
+        assert dataclasses.replace(goals.verdict(engine, exp, empty(exp), looks=looks), looks=None) == plain
+
+
+def test_the_line_is_read_from_the_table_by_goal_candidates_and_planned_looks():
+    table, rate = error_rates.LINES, f"{error_rates.ALPHA:g}"
+    for kind, more in (("best_under_cost", {}), ("cheapest_within_margin", {"margin": 0.1}),
+                       ("cost_per_accepted", {"accept_at": 1})):
+        for row, size in enumerate(error_rates.CANDIDATES):
+            exp = names("old", *[f"c{i}" for i in range(size - 1)], kind=kind, **more)
+            for column, planned in enumerate(error_rates.LOOKS):
+                assert goals.line_for(exp, goals.Looks(1, planned)) == table[kind][rate][row][column]
+            # which look it is changes nothing: only how many are planned
+            assert goals.line_for(exp, goals.Looks(8, 8)) == goals.line_for(exp, goals.Looks(1, 8))
+            # with no looks, or with no plan, the line of the most looks the table holds
+            assert goals.line_for(exp) == goals.line_for(exp, goals.Looks(7, None)) == table[kind][rate][row][-1]
+
+
+def test_more_looks_can_turn_a_verdict_into_none():
+    exp = names("old", "new")
+    few, many = (goals.line_for(exp, goals.Looks(1, planned)) for planned in (1, 16))
+    assert few < many
+    share = round(100 * (few + many) / 2)  # how sure a belief is that lies between the two lines, in draws of 100
+    engine = Hand({"old": EVEN, "new": UP * share + DOWN * (100 - share)})
+    assert few <= goals.sure(engine, exp, "new") < many
+    assert says(exp, engine, looks=goals.Looks(1, 1)) == ("adopt", "new")
+    assert says(exp, engine, looks=goals.Looks(1, 16)) is None and says(exp, engine) is None
+    late = goals.verdict(engine, exp, empty(exp), ended="no more", looks=goals.Looks(16, 16))
+    assert (late.verdict, late.line) == ("undecided", many)
 
 
 def test_a_fit_that_was_not_checked_is_listed():

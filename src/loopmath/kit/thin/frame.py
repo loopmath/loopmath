@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from loopmath.contracts import prices
+from loopmath.contracts import error_rates, prices
 from loopmath.contracts.builders import Arm, Plan, Reader, Truth, experiment_input, task_shifts
 
 from .matrix import Scenario
@@ -33,7 +33,10 @@ ACCEPT_AT = 0.5
 PRICED_MODEL = "claude-sonnet-5"  # the model a run names when it states tokens and no dollars
 COST_GOALS = ("cost_cap", "margin", "per_accepted")
 CLEAR = 0.30  # a truth this far on the right side of the goal must be found
-ADOPT_AT_LEAST, ADOPT_AT_MOST = 0.90, 0.05  # first guesses; stage 3 turns them into a promise
+ADOPT_AT_LEAST = 0.90  # how often a clear gain must be found: the kit's own limit
+# How often a candidate may be adopted where none truly meets the goal: the rate that the table of lines aims at
+# (`contracts.error_rates`, from the study of `loopmath.errors`). The study calls it a target, not a bound.
+ADOPT_AT_MOST = error_rates.ALPHA
 COUNT = {"2": 2, "4": 4, "2_no_base": 2, "4_no_base": 4, "30": 30}  # every other value of `candidates` has four
 BULK = 30  # with 30 candidates the runner hands in this many results at a time; else one
 HELD_BACK = TASKS[-2:]  # under `held_back`
@@ -185,4 +188,7 @@ def _expects(s: Scenario, has_base: bool) -> dict[str, Any]:
         out["at_least"] = ADOPT_AT_LEAST
     elif side <= -0.10:
         out["at_most"] = ADOPT_AT_MOST
+    # No candidate truly meets the goal: the planted one does not, and every other one is worse than the base or
+    # breaks the cap. The target is about adopting against a base; the study did not measure a goal with none.
+    out["none_meets"] = side <= 0 and has_base
     return out

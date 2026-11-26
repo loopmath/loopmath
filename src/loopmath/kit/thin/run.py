@@ -7,6 +7,7 @@ again, and compares the two ends. `run_tier` does that for many scenarios and wo
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -54,10 +55,16 @@ class Played:
     commands: int = 0
     unbuilt: set[str] = field(default_factory=set)  # commands that are not there yet; what hangs on them was not checked
     waits: tuple[str, ...] = ()  # the lanes of stage 3 it waits for (`later.py`); until then its problems fail no tier
+    fake: frozenset[str] = frozenset()  # the stations of its application that were fakes
 
     @property
     def verdict(self) -> str | None:
         return ((self.final.data or {}).get("stop") or {}).get("verdict") if self.final else None
+
+    @property
+    def adopted(self) -> bool:
+        """Whether it ended with a candidate adopted, whichever one."""
+        return self.verdict == "adopt"
 
     @property
     def winner_got_it(self) -> bool:
@@ -78,6 +85,7 @@ def play(scenario: Scenario, make_app: MakeApp, scratch: Path, *, kill_after: in
     with watch(scratch) as seen:
         try:
             seam = Seam(make_app(scratch), scratch, main)
+            played.fake = seam.fake
             played.waits = later.waits(scenario, fake=seam.fake)
             _play(played, seam, kill_after, deep, runner)
         except Unwired as why:
@@ -315,6 +323,20 @@ def run_tier(scenarios: list[Scenario], make_app: MakeApp, root: Path, *, kills:
 
 
 COMPARE_PLAYS = 10  # plays of no gain, and of a gain of 0.10, before their rates are held against each other
+NONE_MEETS = "no candidate meets the goal"  # the rate that is held to the target of `contracts.error_rates`
+BY_CHANCE = 0.025  # how seldom a tier may fail the target when the rate is exactly the target
+MEASURED_ON = frozenset({"engine", "policy"})  # the stations whose real ones the table of lines was measured on
+
+
+def allowed(plays: int, share: float = checks.ADOPT_AT_MOST) -> int:
+    """The most of `plays` that a rate of `share` allows: more than this comes in fewer than `BY_CHANCE` of the tiers
+    when the rate is exactly `share`. Few plays say little, so one play allows one and ten allow two."""
+    tail = 1.0
+    for most in range(plays + 1):
+        tail -= math.comb(plays, most) * share ** most * (1 - share) ** (plays - most)
+        if tail <= BY_CHANCE:
+            return most
+    return plays
 
 
 def comparable(measured: dict[str, dict[str, Any]]) -> bool:
@@ -324,7 +346,11 @@ def comparable(measured: dict[str, dict[str, Any]]) -> bool:
 def rates(played: list[Played], compare: bool = False) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """How often the planted candidate got the verdict, by how far the truth is on the right side of the goal.
     Only plays whose goal can be decided count; the others are checked one by one, and have no rate. With
-    `compare`, too few plays to hold no gain against a gain of 0.10 is a problem by itself."""
+    `compare`, too few plays to hold no gain against a gain of 0.10 is a problem by itself. And the target: over
+    the plays with a base where no candidate truly meets the goal, how often one was adopted, whichever one. The
+    rate is held over all those plays together, not setting by setting, and only over plays of the real engine and
+    the real policy: the table was measured on them, and the fake engine holds a spread of its own for a run, which
+    is not the kit's."""
     groups: dict[str, list[Played]] = {}
     for one in played:
         expects = one.frame.expects
@@ -340,6 +366,14 @@ def rates(played: list[Played], compare: bool = False) -> tuple[dict[str, dict[s
         if name in out and bad(out[name]["rate"], limit):
             problems.append(f"{name}: the planted candidate got the verdict in {out[name]['rate']:.0%} of "
                             f"{out[name]['plays']} plays; the limit is {limit:.0%}")
+    none_meets = [one for group in groups.values() for one in group
+                  if one.frame.expects["none_meets"] and not MEASURED_ON & one.fake]
+    if none_meets:
+        got, most = sum(one.adopted for one in none_meets), allowed(len(none_meets))
+        out[NONE_MEETS] = {"plays": len(none_meets), "got": got, "rate": got / len(none_meets)}
+        if got > most:
+            problems.append(f"the target: where no candidate truly meets the goal, one was adopted in {got} of "
+                            f"{len(none_meets)} plays; a rate of {checks.ADOPT_AT_MOST:.0%} allows {most}")
     none, small = out.get("side +0.00"), out.get("side +0.10")
     if comparable(out):
         if none["rate"] >= small["rate"]:

@@ -13,7 +13,8 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from ..output import counted
-from .experiment import SURE, Experiment, Goal
+from . import error_rates
+from .experiment import Experiment, Goal
 from .state import LoopState, block_name
 from .values import is_amount
 
@@ -21,12 +22,6 @@ DRAWS = 8192
 SEED = 20251124
 
 VERDICTS = ("adopt", "keep", "best", "undecided")
-
-# How sure the belief must be, by goal and number of candidates, when the experiment states no number of its own:
-# (goal, the most candidates the entry is for, the line). Flat for now; a simulation fills it.
-LINES: dict[str, tuple[tuple[float, float], ...]] = {kind: ((math.inf, SURE),) for kind in
-                                                     ("best_under_cost", "cheapest_within_margin",
-                                                      "cost_per_accepted")}
 
 
 @dataclass(frozen=True)
@@ -80,10 +75,12 @@ def supported(engine: Any, experiment: Experiment, candidate: str) -> bool:
 
 
 def line_for(experiment: Experiment, looks: Looks | None = None) -> float:
-    """How sure the belief must be for a verdict. `looks` is not read yet: the table is flat."""
+    """How sure the belief must be for a verdict: the experiment's own `sure` when it states one, and else the line of
+    the table (`error_rates`) for its goal, its number of candidates, the base counted, and the looks the policy plans.
+    With no looks, or with looks that state no plan, it is the line of the most looks the table holds."""
     if experiment.sure is not None:
         return experiment.sure
-    return next(line for most, line in LINES[experiment.goal.kind] if len(experiment.names) <= most)
+    return error_rates.line(experiment.goal.kind, len(experiment.names), None if looks is None else looks.planned)
 
 
 def _joint(engine: Any, names: Sequence[str], tasks: Sequence[str] | None) -> tuple[np.ndarray, np.ndarray]:

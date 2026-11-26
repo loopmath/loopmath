@@ -22,12 +22,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 import bugs  # noqa: E402
 
 from loopmath import kit  # noqa: E402
-from loopmath.contracts import prices  # noqa: E402
+from loopmath.contracts import error_rates, prices  # noqa: E402
 from loopmath.contracts.experiment import input_problems  # noqa: E402
 from loopmath.contracts.lines import check_line  # noqa: E402
 from loopmath.flows.plan import margin_problem  # noqa: E402
 from loopmath.harness_runs.costs import price_tokens  # noqa: E402
-from loopmath.kit.thin import drill, later, matrix, run  # noqa: E402
+from loopmath.kit.thin import checks, drill, later, matrix, run  # noqa: E402
 from loopmath.kit.thin import frame as frames  # noqa: E402
 from loopmath.kit.thin.customer import Customer  # noqa: E402
 from loopmath.kit.thin.guard import watch  # noqa: E402
@@ -96,14 +96,51 @@ def plays(none: int, small: int, of: int = 10) -> list[run.Played]:
 
 def test_no_gain_must_get_the_verdict_less_often_than_a_small_gain():
     assert run.rates(plays(none=1, small=9), compare=True)[1] == []
-    for none, small in ((3, 2), (5, 5), (0, 0)):  # the last one: a policy that never adopts a small gain
+    for none, small in ((2, 2), (5, 5), (0, 0)):  # the last one: a policy that never adopts a small gain
         measured, problems = run.rates(plays(none, small))
-        assert [text.split(":")[0] for text in problems] == ["no gain got the verdict as often as a gain of 0.10"]
+        assert "no gain got the verdict as often as a gain of 0.10" in [text.split(":")[0] for text in problems]
         assert (measured["side +0.00"]["got"], measured["side +0.10"]["got"]) == (none, small)
 
 
+def test_where_no_candidate_meets_the_goal_adoptions_are_held_to_the_target():
+    """The limit is the wanted error rate of the table of lines, with room for what few plays can say."""
+    assert checks.ADOPT_AT_MOST == error_rates.ALPHA
+    assert [run.allowed(n) for n in (1, 3, 10, 30, 100)] == [1, 1, 2, 4, 10]
+    for none, fails in ((0, False), (2, False), (3, True), (9, True)):
+        measured, problems = run.rates(plays(none, small=10))
+        assert measured[run.NONE_MEETS] == {"plays": 10, "got": none, "rate": none / 10}
+        assert [text.split(":")[0] for text in problems] == (["the target"] if fails else []), none
+    # whichever candidate is adopted counts, and a clear loss counts as no gain does
+    other = [a_play(truth, seed, False) for truth in ("no_gain", "loss_0.10") for seed in range(1, 6)]
+    for one in other[:3]:
+        one.final.data["stop"] = {"verdict": "adopt", "candidate": "alt1"}
+    measured, problems = run.rates(other)
+    assert measured[run.NONE_MEETS]["got"] == 3 and [text.split(":")[0] for text in problems] == ["the target"]
+    assert "3 of 10 plays" in problems[0] and "allows 2" in problems[0]
+    # the table was measured on the real engine and the real policy: a play on a fake of either is not held to it
+    for fake in ("engine", "policy"):
+        for one in other:
+            one.fake = frozenset({fake, "log"})
+        measured, problems = run.rates(other)
+        assert run.NONE_MEETS not in measured and problems == []
+    for one in other:
+        one.fake = frozenset({"log", "store"})
+    assert [text.split(":")[0] for text in run.rates(other)[1]] == ["the target"]
+
+
+def test_the_target_is_about_a_base_and_about_candidates_that_do_not_meet_the_goal():
+    def held(**axes):
+        return frames.frame(Scenario(**axes)).expects["none_meets"]
+
+    assert held(truth="no_gain") and held(truth="loss_0.10") and held(truth="no_gain", candidates="30")
+    assert not held(truth="gain_0.10") and not held(truth="gain_0.30")
+    assert not held(truth="no_gain", candidates="2_no_base")  # the study measured no goal without a base
+    # under a margin a candidate that is as good and cheaper meets the goal; one that is 0.10 worse does not
+    assert not held(truth="no_gain", goal="margin") and held(truth="loss_0.10", goal="margin")
+
+
 def test_a_tier_that_must_compare_the_rates_fails_when_it_has_too_few_plays_for_it():
-    few = plays(none=3, small=2, of=9)
+    few = plays(none=2, small=2, of=9)
     assert run.rates(few)[1] == []  # nine plays say too little; the quick tier has one
     measured, problems = run.rates(few, compare=True)
     assert len(problems) == 1 and "was not held against" in problems[0] and "9 and 9 plays" in problems[0]

@@ -29,7 +29,11 @@ from .values import same_json
 
 class FakeLog:
     """Lines in memory, with the append and read rules of `lines`. It writes to the first folder and reads the others;
-    with no folder it is a log of its own that nobody else sees. Writers of one folder wait for each other."""
+    with no folder it is a log of its own that nobody else sees. Writers of one folder wait for each other.
+
+    A log with a folder is shared by folder for the life of the process, as a folder on disk is: two applications
+    built on one home see one log, and its lines stay in memory until the process ends. Who plays many experiments
+    in one process builds each application with no home, so that each has a log of its own."""
 
     _kept: dict[str, tuple[dict[str, bytes], dict[str, bytes], Any]] = {}
 

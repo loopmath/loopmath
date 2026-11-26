@@ -233,4 +233,28 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   `test_a_decision_on_an_answer_that_did_not_stop_states_no_looks`)
 - The tests every policy must pass read the verdict again with the looks of the stop, and hold that the line of the
   stop is `goals.line_for` with those looks. The kit's shared check reads the verdict the same way.
-- Not done yet: the table itself. `goals.line_for` is still flat, so no number changes with this.
+- The table of lines is in, as `contracts/error_rates.py`: the lane's measured `LINES`, by goal, wanted error rate,
+  number of candidates and number of looks, and `line`, which reads it. `goals.line_for(experiment, looks)` gives the
+  experiment's own `sure` when it states one, and else the table's line for the goal, the candidates (the base
+  counted) and the looks the policy plans, at a wanted rate of 0.05. With no looks, or with no plan, it is the line
+  of the most looks the table holds. The flat `goals.LINES` is gone. Plan 03 section 4.3 ordered this (the lane's
+  request 1). (`tests/contracts/test_contracts_error_rates.py`,
+  `test_the_line_is_read_from_the_table_by_goal_candidates_and_planned_looks`,
+  `test_more_looks_can_turn_a_verdict_into_none`,
+  `test_a_line_that_the_experiment_states_is_its_line_at_every_look`)
+- The table stands in two places, here and in `loopmath.errors.table`, which fills it from a study. A test holds
+  that they are the same. (`tests/integration/test_the_table.py`)
+- A note in the docstring of `FakeLog`: a log with a folder is shared by folder for the life of the process (the
+  lane's request 5).
+- The kit holds the rate to the table's target: over the plays with a base where no candidate truly meets the goal,
+  taken together, one is adopted in at most the wanted rate of the table, with room for what few plays can say.
+  The study calls 0.05 a target, not a bound (`docs/error-rates.md`), so the kit does not hold it setting by
+  setting. It holds it only over plays of the real engine and the real policy, which the table was measured on:
+  the fake engine holds a spread of its own for a run (0.1), which is not the kit's (0.15), and so it is surer
+  than it may be. Before, only a clear loss had a limit, a first guess of 0.05.
+  (`test_where_no_candidate_meets_the_goal_adoptions_are_held_to_the_target`)
+- Not done: the experiment has no field for a wanted rate of its own (the lane's request 2). Every experiment gets
+  the table at 0.05, or the `sure` it states, and for that no rate was measured.
+- Not done: `goals.meets` still takes a candidate that is exactly the margin worse as within the margin (the lane's
+  request 3). On the draws of a belief that never differs from the strict reading. Capability test 3 says why it
+  counts an adoption at that truth as wrong.
