@@ -50,6 +50,8 @@ def test_the_check_finds_what_is_wrong():
     assert not problems("sh", "loopmath prior state --about ABOUT --candidate NAME --value NUMBER --sd NUMBER", top)
     assert not problems("inline", "loopmath next act", top)  # an inline span may name a command alone
     assert not problems("inline", "loopmath record add", top)
+    assert not problems("inline", "loopmath --version", top) and not problems("sh", "loopmath --help", top)
+    assert problems("inline", "loopmath --nope", top)
 
 
 def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():

@@ -153,6 +153,14 @@ def problems(kind: str, command: str, top: argparse.ArgumentParser | None = None
     `loopmath next act`, names a command: it must be one. `kind` is "sh" or "inline"."""
     top = top or parser()
     words = shlex.split(command)[1:]
+    if words and words[0].startswith("-"):  # an option of loopmath itself, such as `loopmath --version`
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                top.parse_args(words)
+        except SystemExit as stop:
+            return [] if stop.code == 0 else [f"{command}: {err.getvalue().strip().splitlines()[-1]}"]
+        return []
     chain, p, rest = walk(top, words)
     if not chain:
         return [f"{command}: no such command"]

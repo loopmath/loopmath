@@ -1,7 +1,4 @@
 # Release policy
-<!-- historical: this page is about loopmath 0.4, and it is rewritten for 0.5. The docs check of 0.5 skips it. -->
-
-> **About loopmath 0.4.** This is the release check of loopmath 0.4, and the commands it names are 0.4's. The page is rewritten for 0.5 together with `scripts/release-check.sh`. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
 
 The distribution published to the Python Package Index is named `loopmath`.
 Installing it provides the Python import package `loopmath` and the `loopmath` console
@@ -47,39 +44,48 @@ corresponding root license file must be included in both distribution
 artifacts. The full test suite must pass in the release worktree.
 
 `scripts/release-check.sh` builds the source distribution and then the wheel
-from it with `python -m build`, requires `twine check --strict dist/*` to pass,
-checks that the wheel holds every file under `src/loopmath`, and installs the
-wheel, not the source tree or an editable install, into a genuinely fresh
-virtual environment under `/tmp`. In that environment `loopmath --version`,
-`loop --version`, `loopmath --help`, `loopmath task-types --json`,
-`loopmath skill install` into a temporary home, `loopmath skill show`,
-`loopmath guide`, `loopmath guide plan`,
-`loopmath doctor --json` and `loopmath analyze` on the committed synthetic
-fixture must succeed, and so must the loop on a temporary store:
-`loopmath workflows list --json`, `loopmath prior show --json`,
-`loopmath ocp validate` on the OCP v0.3 examples in `spec/examples/v0.3/`,
-`loopmath fit --json`, `loopmath recommend` with `--json` and with `--html`,
-`loopmath runs --html`, `loopmath posterior --html` and `loopmath status --json`.
-`loopmath harness mod validate --test` must pass too: it runs
-`claude plugin validate --strict` and the mod's own tests (`claude plugin test`)
-on the Claude Code mod in the wheel, under a throwaway `CLAUDE_CONFIG_DIR`, with
-no model or network call. `claude` must be on `PATH`; without it the check fails.
+from it with `python -m build` (no isolation), requires `twine check --strict
+dist/*` to pass, checks that the wheel holds every file under `src/loopmath`
+but the READMEs, and installs the wheel, not the source tree or an editable
+install, into a genuinely fresh virtual environment under `/tmp`. It checks
+that `loopmath` imports from that environment and not from the tree. There,
+from outside the tree, with a temporary home and store, these must succeed:
+`loopmath --version`, `loop --version`, `loopmath --help`,
+`loopmath route task-types --json`, `loopmath self skill install --target both --json`,
+`loopmath self skill show`, `loopmath guide`, `loopmath guide check`,
+`loopmath self doctor --json`, and the loop on the empty store:
+`loopmath route workflows --json`, `loopmath prior show --json`,
+`loopmath self prices --json`, the OCP checker
+(`python -m loopmath.ocp.conformance`) on the OCP v0.3 examples in
+`spec/examples/v0.3/`, `loopmath self refit --json`,
+`loopmath experiment list --json`, `loopmath record check --json`,
+`loopmath describe --json`, `loopmath ui report --out FILE`,
+`loopmath ui runs --out FILE` and `loopmath self status --json`.
+`loopmath score study import` must read the example study of the eval
+tutorial (`docs/examples/eval-recording/study`, simulated runs), and
+`loopmath score fit --engine pymc` on it must fail and name the missing
+`loopmath[bayes]` extra.
 This check catches a missing console entry point or package data, including
 `loopmath/prices.toml`, the skill under `loopmath/skill/skills/`, the guides under
-`loopmath/skill/guides/`, the OCP schemas, the
-workflow catalog, the prior bundle, the view pages and the Claude Code mod.
+`loopmath/skill/guides/`, the OCP schemas, the workflow catalog, the prior
+bundle and the view pages.
 The environment holds the wheel's declared core dependencies and nothing else:
 no extra, and nothing borrowed from another environment, so these checks show
 that a plain `pip install loopmath` runs the loop. The check also confirms that
-the extras' packages (PyMC, PyTensor, ArviZ, Matplotlib) are absent and that
-`loopmath research fit` names the missing `[bayes]` extra.
+the extras' packages (PyMC, PyTensor, ArviZ, Matplotlib, h5netcdf) are absent.
 The check makes no network requests: every loopmath command in it runs with
-`LOOPMATH_NO_UPDATE_CHECK=1`, so the daily update check stays off. uv resolves the dependencies offline from
+`LOOPMATH_NO_UPDATE_CHECK=1`, so the daily update check stays off, and a last
+step fails if an `update.json` was written. uv resolves the dependencies offline from
 its cache when it can. Otherwise the build interpreter's installed copies of the
 declared core dependencies, and of their own dependencies, are repacked as
 wheels in a temporary folder, and pip resolves the wheel against that folder
 alone (`--no-index`). The versions installed are then those copies, not the
-newest on the index.
+newest on the index. The last lines say which way the dependencies came, and
+`release check: all checks passed` or how many failed; the exit is 0 only when
+every check passes. `--python PY` picks the interpreter that builds and
+supplies the dependencies (default `$LOOPMATH_PY`, then `python3`; it needs
+`build`, `twine` and the core dependencies), and `--keep` leaves the temporary
+folder in place.
 
 Both artifacts carry one fixed time and name no one. Unless `SOURCE_DATE_EPOCH`
 is already set, the check sets it to the version's release date in
@@ -97,7 +103,7 @@ have the same SHA-256 as the checkout the script runs in
 manifest's runs per source must equal the checkout's, and each installed source
 file must be the one its manifest names (SHA-256) with that many runs. The
 check prints one line per file group with the runs per source, for example
-`prior bundle equals the checkout PASS (sweep 660, e0 809, rq1 44, lanes 49; 6 files)`
+`prior bundle equals the checkout PASS (sweep 700, e0 809, rq1 44, lanes 49; 6 files)`
 and `benchmarks.toml equals the checkout PASS (4 benchmark entries)`.
 `scripts/release-check.sh --prior-only DIR` runs this comparison alone on an
 installed `loopmath` folder.
