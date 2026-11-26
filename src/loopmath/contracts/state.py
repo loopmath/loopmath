@@ -341,6 +341,11 @@ def overview(store: Any) -> Overview:
 
 # The list of runs for the engine.
 
+# A quality this close to 0 or 1 is on the end. The scorer puts such a quality on the end, so that the last digits of
+# a fit do not make a pass into a score in between, and an engine that reads pass or fail apart from a score in
+# between reads it as one. Both read this number, so that they cut at one place.
+ON_THE_END = 1e-9
+
 
 @dataclass(frozen=True)
 class RunRow:

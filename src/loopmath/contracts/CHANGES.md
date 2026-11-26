@@ -151,6 +151,9 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
   `look_at` and the kit use it. (`test_an_engine_takes_the_stated_priors_in_the_order_of_what_they_say`)
 - The full fit of an engine that has one is `refit()`; after it `fit_kind` is `full`. The contract class of an
   engine tests it where it is there. (`EngineContract.test_an_engine_with_a_full_fit_says_so_after_it`)
+- `state.ON_THE_END` (1e-9): a quality this close to 0 or 1 is on the end. The scorer and the engine each held the
+  number, since a station may not import another; now both read this one, so that they cut at one place. No
+  behaviour changes. (`test_the_scorer_and_the_engine_put_a_quality_on_the_end_at_one_place`)
 - Docstrings only: `plan_price` names a stated cost and the price of a model in its order; a row of a `Design` is 1
   or 0 for each column; the `sd` of a statement is in the units of its `value`, and a statement on a `part` or a
   cost against `versus` has no meaning yet.

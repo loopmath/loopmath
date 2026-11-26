@@ -26,7 +26,7 @@ import numpy as np
 from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design
-from ..contracts.state import RunRow
+from ..contracts.state import ON_THE_END, RunRow
 from ..contracts.times import instant, order
 from ..contracts.values import is_number, same_json
 from ..frontier.belief import RUN_VARIANCE, SD_SQUARED, SPREAD_START, AdaptiveBelief, run_weight
@@ -38,7 +38,7 @@ CLOSE = 0.01  # ... and no more once it moves by less than that share
 FULL_ROUNDS, FULL_CLOSE, FULL_REFITS = 100, 1e-6, 20  # the same of a full fit, and how often it refits at the most
 STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
 RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
-ROUNDING = 1e-9  # a score this close to 0 or 1 is pass or fail: the scorer's, which this station may not import
+ROUNDING = ON_THE_END  # a score this close to 0 or 1 is pass or fail: where the scorer puts a quality on the end
 
 
 class FrontierEngine:

@@ -16,6 +16,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import warnings
 from ..contracts.interfaces import ScoreInput, ScoreResult
+from ..contracts.state import ON_THE_END
 
 warnings.register(
     "judge_fit_refused", "{count} judges gave readings and the judge fit takes at most {most}, so the quality of a run "
@@ -30,7 +31,7 @@ warnings.register(
 
 NOISE_UNKNOWN = ("it cannot be told from the spread between runs, since no run was read by two judges; a second judge "
                  "on some of the runs would tell them apart")
-ROUNDING = 1e-9  # a quality this close past 0 or 1 is put on the range and not called cut: the fit's last digits move
+ROUNDING = ON_THE_END  # a quality this close past 0 or 1 is put on the range, not called cut: a fit's last digits move
 
 Reading = Mapping[str, Any]
 

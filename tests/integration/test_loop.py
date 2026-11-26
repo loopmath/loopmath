@@ -362,3 +362,14 @@ def test_21_with_the_harness_package_blocked_a_plain_row_is_recorded_folded_and_
     answer = c.ask()
     assert answer.code == 0, answer.said
     assert sum(rests_on(answer.data, name)["own_runs"] for name in ("old", "new")) == len(c.entries()) > 0
+
+
+def test_the_scorer_and_the_engine_put_a_quality_on_the_end_at_one_place():
+    """The scorer puts a quality that is this close to 0 or 1 on the end, and the engine reads one that close as pass
+    or fail. Were the two numbers not one, a quality between them would be a score in between for one of the two."""
+    from loopmath.contracts import state
+    from loopmath.engines import frontier
+    from loopmath.score import scorer
+
+    assert scorer.ROUNDING is state.ON_THE_END and frontier.ROUNDING is state.ON_THE_END
+    assert 0 < state.ON_THE_END < 1e-6
