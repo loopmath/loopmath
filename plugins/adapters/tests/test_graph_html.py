@@ -11,7 +11,7 @@ from pathlib import Path
 from adapters_cli import main
 from loopmath.graph.html_css import CSS
 from loopmath.graph.html_data import build_html_data
-from loopmath.graph.render import _EDGE_STYLE
+from loopmath_adapters.graph.render import _EDGE_STYLE
 from loopmath.graph.schema import EDGE_KINDS, Artifact, Graph, GraphEdge, GraphNode
 from loopmath.graph.token_completeness import TOKEN_STREAMS
 from loopmath.ingest.ocp import from_ocp, load_ocp

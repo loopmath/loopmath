@@ -1,4 +1,5 @@
-"""Dataset builder implementation split from :mod:`loopmath.graph.dataset`."""
+"""Dataset builder implementation split from :mod:`loopmath_adapters.graph.dataset` (from loopmath.graph.dataset_core,
+review round 1). The role words are the core's, which its HTML view reads."""
 from __future__ import annotations
 
 import argparse
@@ -13,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from .scan import codex_first_prompt, iter_jsonl, epoch
-from .schema import Graph, GraphNode, TIERS
+from loopmath.graph.scan import codex_first_prompt, iter_jsonl, epoch
+from loopmath.graph.schema import ROLE_WORDS, Graph, GraphNode, TIERS
 
 PROMPT_LIMIT = 600
 COMMAND_LIMIT = 2000
@@ -23,7 +24,6 @@ LABEL_TIERS = ("verified", "heuristic", "reported", "hand")
 _TIER_RANK = {t: i for i, t in enumerate(("hand", "verified", "heuristic", "reported"))}
 LABEL_FILES = ("swarms.json", "e2-arms.json", "contract-v3.json")
 
-ROLE_WORDS = ("lead", "planner", "dev", "reviewer", "smoke", "solo", "external")
 PHASE_WORDS = ("build", "external", "post")
 FINE_ROLE_WORDS = ("implement", "repair", "review", "approve", "send_back", "plan", "orchestrate", "smoke")
 KIND_WORDS = ("plan", "review", "spec", "report", "code", "test", "config", "doc", "data", "log", "other")

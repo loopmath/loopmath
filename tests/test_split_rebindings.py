@@ -1,5 +1,6 @@
 """Regression coverage for rebinding names through split-module facades. The ADE adapters' routes left with the
-adapters plugin, and their rows with them (plugins/adapters/tests/test_split_rebindings_adapters.py)."""
+adapters plugin, and their rows with them (plugins/adapters/tests/test_split_rebindings_adapters.py). The graph
+merge and the grade coverage (`ocp_analysis`) left with the plugin too, so `ocp` routes no name to them."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from types import ModuleType
 import pytest
 
 from loopmath import cli, cli_graph
-from loopmath.ingest import ocp, ocp_analysis, ocp_common, ocp_convert
+from loopmath.ingest import ocp, ocp_common, ocp_convert
 
 
 # Each row is one original module path followed by the helper modules and names
@@ -68,20 +69,6 @@ SPLIT_ROUTES: dict[
                     }
                 ),
             ),
-            (
-                ocp_analysis,
-                frozenset(
-                    {
-                        "Artifact",
-                        "Graph",
-                        "GraphEdge",
-                        "GraphNode",
-                        "OCPError",
-                        "copy",
-                        "summarize",
-                    }
-                ),
-            ),
         ),
     ),
     "cli": (
@@ -107,7 +94,7 @@ SPLIT_ROUTES: dict[
 
 
 EXPECTED_ROUTE_COUNTS = {
-    "ocp": 41,
+    "ocp": 34,  # 41 before the ocp_analysis row left with the adapters plugin
     "cli": 7,
 }
 
@@ -204,7 +191,7 @@ def test_route_table_counts_are_pinned():
     }
     assert actual == EXPECTED_ROUTE_COUNTS
     assert len(REBINDINGS) == 37
-    assert sum(actual.values()) == 48
+    assert sum(actual.values()) == 41
 
 
 def test_cli_presplit_import_time_surface_remains_available():

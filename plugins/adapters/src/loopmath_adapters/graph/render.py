@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .schema import Graph
+from loopmath.graph.schema import Graph
 
 _FILL = {"top": "#dbeafe", "subagent": "#dcfce7", "codex": "#fef3c7"}
 _EDGE_STYLE = {

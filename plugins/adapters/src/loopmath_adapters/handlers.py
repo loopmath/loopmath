@@ -31,10 +31,11 @@ def _counted_noun(count: int, singular: str, plural: str | None = None) -> str:
 def analyze(args: argparse.Namespace) -> int:
     """Read native logs and/or OCP, then build the cost surface and report."""
     from loopmath import ingest, price as price_mod
-    from loopmath.ingest.ocp import OCPError, coverage_from_records, read_document, records_from_ocp
+    from loopmath.ingest.ocp import OCPError, read_document, records_from_ocp
 
     from . import grade as grade_mod
     from . import surface as surface_mod
+    from .ocp_analysis import coverage_from_records
     from .report import terminal
 
     t0 = time.time()
@@ -271,11 +272,13 @@ def graph_verb(args: argparse.Namespace) -> int:
     import json
 
     from loopmath import ingest, price as price_mod
-    from loopmath.graph import extract, sanitize, to_dot, to_ocp
+    from loopmath.graph import extract, sanitize, to_ocp
     from loopmath.graph.ocp import EXT_KEY, RUN_EXT_KEY
-    from loopmath.ingest.ocp import OCPError, from_ocp, merge_graphs, read_document
+    from loopmath.ingest.ocp import OCPError, from_ocp, read_document
 
     from . import grade as grade_mod
+    from .graph.render import to_dot
+    from .ocp_analysis import merge_graphs
 
     t0 = time.time()
     since = None if args.all else args.since

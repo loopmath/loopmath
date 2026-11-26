@@ -41,6 +41,8 @@ EDGE_KINDS = ("dep", "fan_in", "spawn", "launch", "artifact")
 TIERS = ("verified", "heuristic", "reported")
 SOURCES = ("top", "subagent", "codex", "external")
 PHASES = ("build", "external", "post")
+# The role words of a session, which the HTML view and the adapters plugin's dataset labels share.
+ROLE_WORDS = ("lead", "planner", "dev", "reviewer", "smoke", "solo", "external")
 
 
 @dataclass

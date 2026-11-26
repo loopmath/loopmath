@@ -4,8 +4,8 @@ Implementation is organized by label loading, node features, edge labeling, and 
 """
 import sys
 
-from loopmath.graph.dataset_core import *
-from loopmath.graph.dataset_core import _pick
+from .dataset_core import *
+from .dataset_core import _pick
 from .dataset_nodes import *
 from .dataset_edges import *
 from .dataset_build import *

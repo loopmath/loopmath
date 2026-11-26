@@ -1,12 +1,13 @@
-"""Analysis coverage and graph aggregation helpers for OCP ingestion."""
+"""Analysis coverage and graph aggregation helpers for OCP ingestion: `adapters analyze` and `adapters graph` use
+them (from loopmath.ingest.ocp_analysis, review round 1)."""
 
 from __future__ import annotations
 
 import copy
 
-from .ocp_common import OCPError
-from ..graph.extract import summarize
-from ..graph.schema import Artifact, Graph, GraphEdge, GraphNode
+from loopmath.graph.extract import summarize
+from loopmath.graph.schema import Artifact, Graph, GraphEdge, GraphNode
+from loopmath.ingest.ocp_common import OCPError
 
 
 def coverage_from_records(records: list[dict]) -> dict:

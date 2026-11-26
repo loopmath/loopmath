@@ -16,8 +16,8 @@ from typing import Callable
 from loopmath.graph.scan import codex_first_prompt, iter_jsonl, epoch
 from loopmath.graph.schema import Graph, GraphNode, TIERS
 
-from loopmath.graph.dataset_core import *
-from loopmath.graph.dataset_core import _pick, _rank, _weakest
+from .dataset_core import *
+from .dataset_core import _pick, _rank, _weakest
 from .dataset_nodes import *
 from .dataset_nodes import _established, _interval, _missing, _tier_defects
 

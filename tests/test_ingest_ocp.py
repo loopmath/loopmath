@@ -12,11 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from loopmath.graph import Artifact, Graph, GraphEdge, GraphNode, extract, to_dot, to_ocp
+from loopmath.graph import Artifact, Graph, GraphEdge, GraphNode, extract, to_ocp
 from loopmath.graph.ocp_support import _cost
 from loopmath.ingest.ocp import (
     OCPError,
-    coverage_from_records,
     from_ocp,
     read_document,
     records_from_ocp,
@@ -151,8 +150,7 @@ def test_cost_usd_and_outcomes_feed_analysis_without_repricing():
         "tier": "verified",
         "signal": "synthetic gate",
     }
-    coverage = coverage_from_records(records)
-    assert (coverage["n_total"], coverage["n_graded"], coverage["n_accepted"]) == (1, 1, 1)
+    # The grade coverage of these rows is the adapters plugin's (plugins/adapters/tests/test_graph_analysis_moved.py).
 
 
 def test_reader_counts_valid_ocp_facts_that_the_graph_cannot_model():
@@ -518,8 +516,7 @@ def test_retries_expand_to_attempt_nodes_and_node_edges_choose_latest_attempt():
     assert {node.id for node in graph.nodes} == {"retry.a1", "retry.a2", "gate"}
     assert [(edge.src, edge.dst, edge.kind, edge.tier) for edge in graph.edges] == [
         ("retry.a2", "gate", "dep", "reported")
-    ]
-    assert "style=solid" in to_dot(graph)
+    ]  # its DOT drawing is the adapters plugin's (plugins/adapters/tests/test_graph_analysis_moved.py)
 
 
 def test_reader_output_can_be_reemitted_and_read_with_same_core_graph():

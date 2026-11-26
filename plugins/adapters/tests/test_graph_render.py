@@ -1,12 +1,13 @@
-"""DOT rendering: the expected nodes, fills, edge styles and tier colours."""
+"""DOT rendering: the expected nodes, fills, edge styles and tier colours. The renderer left the core with the
+adapters plugin (review round 1); this file was loopmath's tests/test_graph_render.py."""
 
 from __future__ import annotations
 
 from loopmath.graph.extract import extract
-from loopmath.graph.render import to_dot
 from loopmath.graph.schema import Artifact, Graph, GraphEdge, GraphNode
+from loopmath_adapters.graph.render import to_dot
 
-from test_graph_extract import ALPHA, skeleton_records
+from tests.test_graph_extract import ALPHA, skeleton_records
 
 VERIFIED = "#111827"
 UNVERIFIED = "#9ca3af"

@@ -16,8 +16,8 @@ from typing import Callable
 from loopmath.graph.scan import codex_first_prompt, iter_jsonl, epoch
 from loopmath.graph.schema import Graph, GraphNode, TIERS
 
-from loopmath.graph.dataset_core import *
-from loopmath.graph.dataset_core import _LAUNCH_MATCH_SLACK_S, _SLACK_S, _weakest
+from .dataset_core import *
+from .dataset_core import _LAUNCH_MATCH_SLACK_S, _SLACK_S, _weakest
 
 def _established(value, tier: str, how: str, **extra) -> dict:
     return {"value": value, "tier": tier, "how": how, **extra}
