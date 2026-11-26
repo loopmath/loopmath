@@ -1,5 +1,4 @@
 # The workflow graph
-<!-- historical: this page is about loopmath 0.4, and it is now the page of the adapters plugin. The docs check of 0.5 skips it. -->
 
 > **Needs the adapters plugin.** The commands are `loopmath adapters graph` and `loopmath adapters analyze`, from the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too), and so is the DOT renderer, `loopmath_adapters.graph.render.to_dot`. The extractor, `loopmath.graph`, stays in loopmath. Once the plugin is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 
@@ -98,10 +97,12 @@ a node whose start time or lead is unknown has `phase: None` and `phase_tier: No
 
 ## The verb
 
-The command `loopmath adapters graph [--workspace W] [--ocp FILE] --format ocp|json|dot|run|html
-[--out PATH] [--since DAYS|--all]` accepts repeatable native workspace and OCP v0.2
-sources. At least one `--workspace` or `--ocp` is required. An OCP-only invocation does
-not scan local harness logs. `loopmath adapters analyze --ocp FILE` likewise reads only the supplied
+The command `loopmath adapters graph --workspace W --format FORMAT` reads native workspace and
+OCP v0.2 sources; `--workspace W` and `--ocp FILE` may each be given more than once. `FORMAT` is
+one of `ocp` (the default), `json`, `dot`, `run` and `html`. `--out PATH` writes to a file
+instead of stdout, and `--since DAYS` (default 14) or `--all` picks which log files are read.
+At least one `--workspace` or `--ocp` is required. An OCP-only invocation does not scan local
+harness logs. `loopmath adapters analyze --ocp FILE` likewise reads only the supplied
 documents; combine it with an explicit `--logs PATH` to include native log records too.
 The graph is also reached from Python:
 
