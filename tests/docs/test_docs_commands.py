@@ -96,11 +96,15 @@ def test_the_changelog_starts_with_the_0_5_entry():
         assert f"`{topic}`" in section, topic
 
 
+# the guide topics of 0.4, which went with the old command line
+OLD_TOPICS = ("onboard", "import", "plan", "record", "fit", "flow", "eval", "eval-record", "reference")
+
+
 def test_the_skill_sends_the_agent_to_every_topic_and_names_no_old_one():
     skill = TEXTS["skill loopmath"]
     for topic in guide.GUIDES:
         assert f"`loopmath guide {topic}`" in skill, topic
-    for old in set(guide.TOPICS) - set(guide.GUIDES):
+    for old in OLD_TOPICS:
         assert f"`loopmath guide {old}`" not in skill, old
     assert "`loopmath self status --json`" in skill and "`--help`" in skill
 

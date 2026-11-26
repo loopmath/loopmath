@@ -14,10 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import __version__, cli
+from loopmath import __version__
 from loopmath.skill import doctor
 from loopmath.skill import install as inst
 from v033 import installer
+from loopmath.cmd import main
 
 OLD = installer()
 MINE = "# My own notes on planning\n"
@@ -122,7 +123,7 @@ def test_a_retired_file_the_user_changed_is_kept_with_a_note(env, capsys):
     OLD.install("claude-code", "user")
     edited = root / "loopmath-plan-task" / "SKILL.md"
     edited.write_text("my edits to the plan skill\n")
-    assert cli.main(["skill", "install", "--target", "claude-code"]) == 0
+    assert main(["self", "skill", "install", "--target", "claude-code"]) == 0
     out = capsys.readouterr().out
     note = (f"kept {edited}: changed since loopmath wrote it; {__version__} no longer installs it (`loopmath guide plan` has "
             "its text), so move it aside when you no longer need it")
@@ -179,18 +180,18 @@ def test_dry_run_lists_every_write_and_removal_and_writes_nothing(env, capsys):
     OLD.install("claude-code", "user")
     root = env["home"] / ".claude" / "skills"
     before = _tree(env["tmp"])
-    assert cli.main(["skill", "install", "--dry-run"]) == 0
+    assert main(["self", "skill", "install", "--dry-run"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert _tree(env["tmp"]) == before
     assert lines[:4] == [
-        "dry run: nothing written. loopmath skill install (same options, without --dry-run) would do this:",
+        "dry run: nothing written. loopmath self skill install (same options, without --dry-run) would do this:",
         "claude-code user:",
         f"  to update {root / 'loopmath' / 'SKILL.md'}, the loopmath skill",
         f"  to update {root / inst.MANIFEST}, the list of the files install wrote"]
     assert lines[4:15] == [f"  to remove {root / rel}" for rel in inst.RETIRED]
-    assert lines[15:] == [f"  ({__version__} installs one skill; the job skills' text comes from `loopmath guide` now)"]
+    assert lines[15:] == []
 
-    assert cli.main(["skill", "install", "--dry-run", "--json"]) == 0
+    assert main(["self", "skill", "install", "--dry-run", "--json"]) == 0
     dry = json.loads(capsys.readouterr().out)["results"]
     assert _tree(env["tmp"]) == before
     real = inst.install()
@@ -204,13 +205,12 @@ def test_uninstall_from_a_0_3_3_install_removes_all_of_it(env, capsys):
     agents.write_text("mine\n")
     before = _tree(env["tmp"])
     OLD.install("codex", "user")  # the AGENTS.md block form: Codex has no skills folder
-    assert cli.main(["skill", "uninstall", "--target", "codex"]) == 0
+    assert main(["self", "skill", "uninstall", "--target", "codex"]) == 0
     out = capsys.readouterr().out.splitlines()
     root = env["home"] / ".codex" / "loopmath"
     assert out[:2] == ["codex user (AGENTS.md block):", f"  removed {root / 'loopmath' / 'SKILL.md'}, the loopmath skill"]
     assert out[2:13] == [f"  removed {root / rel}" for rel in inst.RETIRED]
-    assert out[13:] == [f"  ({__version__} installs one skill; the job skills' text comes from `loopmath guide` now)",
-                        f"  removed the loopmath block from {agents}"]
+    assert out[13:] == [f"  removed the loopmath block from {agents}"]
     assert _tree(env["tmp"]) == before
 
 

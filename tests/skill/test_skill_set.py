@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import __version__, cli
-from loopmath.skill import guide
+from loopmath import __version__
+from loopmath.cmd import main
 from loopmath.skill import install as inst
 
 # The single SKILL.md loopmath 0.1.0 and 0.1.1 wrote, byte for byte.
@@ -77,13 +77,17 @@ def test_the_set_is_one_skill_with_frontmatter_per_target():
             inst.skill_text(name)
 
 
+# the guide topics of 0.4, which went with the old command line
+OLD_TOPICS = ("onboard", "import", "plan", "record", "fit", "flow", "eval", "eval-record", "reference")
+
+
 def test_the_retired_files_are_the_five_job_skills_and_every_reference_copy():
     assert len(inst.RETIRED) == 11 and not set(inst.RETIRED) & set(inst.OWNED)
     assert set(inst.RETIRED) == {"loopmath/reference.md"} | {f"{n}/{f}" for n in inst.RETIRED_SKILLS
                                                              for f in ("SKILL.md", "reference.md")}
     new = {"flow", "eval", "eval-record"}  # topics no 0.3.3 skill had
-    assert sorted(inst.RETIRED_SKILLS.values()) == sorted(t for t in guide.TOPICS if t not in {"reference", *new})
-    assert {inst.guide_for(rel) for rel in inst.RETIRED} == set(guide.TOPICS) - new
+    assert sorted(inst.RETIRED_SKILLS.values()) == sorted(t for t in OLD_TOPICS if t not in {"reference", *new})
+    assert {inst.guide_for(rel) for rel in inst.RETIRED} == set(OLD_TOPICS) - new
 
 
 @pytest.mark.parametrize("target,scope,codex_skills", [
@@ -197,7 +201,7 @@ def test_a_file_in_the_way_stops_the_whole_install(env, capsys, where):
     mine.parent.mkdir(parents=True)
     mine.write_text(MINE)
     before = _tree(env["tmp"])
-    assert cli.main(["skill", "install", "--target", "both"]) == 1
+    assert main(["self", "skill", "install", "--target", "both"]) == 1
     err = capsys.readouterr().err
     assert err.startswith("error: nothing installed: ") and f"\n  {mine}\n" in err and "`mv PATH PATH.mine`" in err
     assert _tree(env["tmp"]) == before
@@ -220,7 +224,7 @@ def test_an_entry_where_a_folder_goes_stops_the_whole_install(env, capsys, where
     else:
         mine.mkdir()
     before = _tree(env["tmp"])
-    assert cli.main(["skill", "install", "--target", "both"]) == 1
+    assert main(["self", "skill", "install", "--target", "both"]) == 1
     err = capsys.readouterr().err
     assert err.startswith("error: nothing installed: ") and f"\n  {mine}\n" in err
     assert _tree(env["tmp"]) == before
@@ -311,7 +315,7 @@ def test_an_edited_file_is_kept_by_install_and_uninstall(env, capsys):
     inst.install("claude-code", "user")
     edited = root / "loopmath" / "SKILL.md"
     edited.write_text("my edits\n")
-    assert cli.main(["skill", "install", "--target", "claude-code"]) == 0
+    assert main(["self", "skill", "install", "--target", "claude-code"]) == 0
     assert f"  note: kept {edited}: changed since loopmath wrote it; move it aside" in capsys.readouterr().out
     assert edited.read_text() == "my edits\n"
     [gone] = inst.uninstall("claude-code", "user")
@@ -411,42 +415,3 @@ def test_status_reads_the_block_too(env):
     assert not row()["current"] and not row()["installed"]
     agents.write_text("")
     assert not row()["current"] and not row()["installed"]
-
-
-def test_cli_install_show_and_uninstall(env, capsys):
-    (env["home"] / ".claude").mkdir()
-    assert cli.main(["skill", "install", "--json"]) == 0  # auto: Claude Code only
-    out = json.loads(capsys.readouterr().out)
-    assert out["schema"] == "loopmath.skill/3" and out["verb"] == "install"
-    assert [(r["target"], len(r["skills"]), "reference" in r) for r in out["results"]] == [("claude-code", 1, False)]
-    assert cli.main(["skill", "install", "--target", "both"]) == 0
-    skill = env["home"] / ".claude" / "skills" / "loopmath" / "SKILL.md"
-    assert capsys.readouterr().out.splitlines() == [
-        "claude-code user:", f"  unchanged {skill}, the loopmath skill",
-        "codex user (AGENTS.md block):",
-        f"  created {env['home'] / '.codex' / 'loopmath' / 'loopmath' / 'SKILL.md'}, the loopmath skill",
-        f"  AGENTS.md block created in {env['home'] / '.codex' / 'AGENTS.md'}"]
-
-    elsewhere = env["tmp"] / "other-repo"
-    elsewhere.mkdir()
-    assert cli.main(["skill", "install", "--target", "claude-code", "--scope", "project", "--dir", str(elsewhere)]) == 0
-    capsys.readouterr()
-    assert (elsewhere / ".claude" / "skills" / "loopmath" / "SKILL.md").is_file()
-    assert not (env["project"] / ".claude").exists()
-    assert cli.main(["skill", "install", "--dir", str(elsewhere)]) == 1
-    assert "--scope project" in capsys.readouterr().err
-
-    assert cli.main(["skill", "show"]) == 0
-    assert capsys.readouterr().out == inst.skill_text("loopmath")
-    assert cli.main(["skill", "show", "loopmath"]) == 0
-    assert capsys.readouterr().out == inst.skill_text("loopmath")
-    for name, topic in (("loopmath-plan-task", "plan"), ("loopmath-update-fit", "fit"), ("reference", "reference")):
-        assert cli.main(["skill", "show", name]) == 1  # 0.3.3's names point to the guide that has the text now
-        assert capsys.readouterr().err == f"error: {__version__} has one skill, loopmath; {name} is `loopmath guide {topic}` now\n"
-    assert cli.main(["skill", "show", "plan"]) == 1
-    assert "the one skill is loopmath, and `loopmath guide` lists the job guides" in capsys.readouterr().err
-
-    assert cli.main(["skill", "uninstall", "--target", "both", "--json"]) == 0
-    results = json.loads(capsys.readouterr().out)["results"]
-    assert [{e["action"] for e in r["skills"]} for r in results] == [{"removed"}, {"removed"}]
-    assert results[1]["block"] == "removed"

@@ -1,33 +1,23 @@
 """Spec 07: static checks on the packaged skill and the `loopmath guide` texts.
 
 The skill is named for its folder, has a short description and may run only loopmath and the few
-commands the guides show; each job guide sends flags and fields to `loopmath guide reference` (the
-flow and eval topics, to their own last section; eval-record, to the eval topic). Every `loopmath ...`
-command the skill, the guides and the README show names a real command, only flags that command has
-and only values its choices allow; every flag a guide uses is in the reference (a flow command's, in
-the flow topic's last section; an eval command's, in the eval topic's).
+commands the guides show. Every `loopmath ...` command the skill, the guides and the README show names a
+real command of `loopmath.cmd`, only flags that command has and only values its choices allow.
 No example hands the shell a comparison it would read as a redirection. The texts carry no em dash
-and none of the private names.
+and none of the private names. (The reference topic, its flag checks and the `--target` probe went with
+the old command line in 0.5.)
 """
 
 from __future__ import annotations
 
 import re
-import shlex
-import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 
-from loopmath.skill import guide
 from loopmath.skill import install as inst
 from skill_texts import ROOT, PLACEHOLDER, commands, frontmatter, parser, texts, walk, words
 
 SOURCES = [*texts(), "README.md"]
-JOBS = [t for t in guide.TOPICS if t != "reference"]
-FLOW_COMMANDS = "## The flow commands"
-EVAL_COMMANDS = "## The eval commands"
 
 
 def _text(source: str) -> str:
@@ -44,24 +34,6 @@ def test_the_skill_has_its_folder_name_a_short_description_and_its_tools(name):
     assert meta["allowed-tools"].split(", ")[0] == "Bash(loopmath:*)", meta["allowed-tools"]
     body = text.split("---\n", 2)[2]
     assert "`loopmath guide`" in body and "`--help`" in body
-
-
-@pytest.mark.parametrize("topic", JOBS)
-def test_each_job_guide_sends_flags_to_its_reference_and_never_to_help(topic):
-    text = guide.text(topic)
-    if topic == "flow":  # the flow commands' reference is the topic's own last section
-        assert ("Their flags, JSON members and exit codes are in the last section of this guide, "
-                '"The flow commands".') in " ".join(text.split())
-        assert re.findall(r"^## .+$", text, re.M)[-1] == FLOW_COMMANDS
-    elif topic == "eval":  # so are the eval commands'
-        assert ('Their flags and exit codes are in the last section of this guide, "The eval commands".'
-                in " ".join(text.split()))
-        assert re.findall(r"^## .+$", text, re.M)[-1] == EVAL_COMMANDS
-    elif topic == "eval-record":  # the commands it shows are eval commands
-        assert "`loopmath guide eval`" in text
-    else:
-        assert "Flags and fields are in `loopmath guide reference`." in text
-    assert "run `--help`" in text.lower()
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -90,20 +62,6 @@ def test_every_command_shown_parses(source):
                     and rest[i + 1] not in action.choices:
                 problems.append(f"{command}: {w} {rest[i + 1]} is not one of {sorted(action.choices)}")
     assert not problems, "\n".join(problems)
-
-
-def test_every_flag_the_skill_or_a_guide_uses_is_in_the_reference():
-    top, ref = parser(), guide.text("reference")
-    flow_ref = guide.text("flow").split(FLOW_COMMANDS, 1)[1]
-    eval_ref = guide.text("eval").split(EVAL_COMMANDS, 1)[1]
-    missing = set()
-    for name, text in texts().items():
-        for _, command in commands(text):
-            chain, _, rest = walk(top, words(command))
-            where = {"flow": flow_ref, "eval": eval_ref}.get(chain[0] if chain else "", ref)
-            missing |= {f"{name}: loopmath {' '.join(chain)} {w}" for w in rest
-                        if w.startswith("--") and w not in where}
-    assert not missing, sorted(missing)
 
 
 def test_no_text_names_a_retired_skill_or_command():
@@ -157,38 +115,3 @@ def test_no_example_hands_the_shell_a_comparison(source):
     bad = [s for s in _shell_snippets(_text(source))
            if IN_WORD_REDIRECT.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", s))]
     assert not bad, "quote these, the shell would redirect: " + " | ".join(bad)
-
-
-def _through_bash(bash: str, cwd: Path, argv_words: str) -> list[str]:
-    """The argv bash hands to `loopmath` for `loopmath WORDS`, run in `cwd`."""
-    out = cwd.parent / "argv"
-    script = f'loopmath() {{ printf "%s\\0" "$@" > {shlex.quote(str(out))}; }}; loopmath {argv_words}'
-    subprocess.run([bash, "--noprofile", "--norc", "-c", script], cwd=cwd, check=True,
-                   env={"PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL, capture_output=True)
-    return out.read_bytes().decode().split("\0")[:-1]
-
-
-def test_target_examples_reach_the_parser_intact(tmp_path):
-    """Each `--target` rule example, pasted into bash, gives argparse the whole expression and
-    writes no file."""
-    bash = shutil.which("bash") or pytest.skip("no bash on PATH")
-    top = parser()
-    raws = [m for source in SOURCES for s in _shell_snippets(_text(source))
-            if not s.startswith("loopmath skill")
-            for m in re.findall(r"--target\s+('[^']*'|\"[^\"]*\"|[^\s`\]]+)", s) if re.search("[<>]", m)]
-    assert len(raws) >= 4, raws  # the plan guide and the reference, and two in the README
-    task = "recommend --type feature --repo acme/web --target "
-    for n, raw in enumerate(raws):
-        cwd = tmp_path / f"cwd{n}"
-        cwd.mkdir()
-        argv = _through_bash(bash, cwd, task + raw)
-        assert not list(cwd.iterdir()), f"--target {raw} made files: {sorted(p.name for p in cwd.iterdir())}"
-        want = shlex.split(raw)[0]
-        assert re.fullmatch(r"\w+(>=|<=|>|<)[\d.]+", want), want
-        assert top.parse_args(argv).target == want, (raw, argv)
-
-    # The probe itself: the same expression unquoted loses its tail and leaves a file.
-    cwd = tmp_path / "bare"
-    cwd.mkdir()
-    argv = _through_bash(bash, cwd, task + "heldout_perf>=2400")
-    assert argv[-1] == "heldout_perf" and [p.name for p in cwd.iterdir()] == ["=2400"]
