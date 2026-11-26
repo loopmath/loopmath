@@ -14,8 +14,10 @@ and uses `@register`. Its `discover()` and `sessions()` results are
 deterministically ordered, and `emit(selection)` returns a dictionary that has
 zero errors under `spec/ocp_conformance.py`.
 
-`loopmath adapters adapt NAME` writes JSON to stdout. `--out FILE` writes inside the current
-Git worktree. Common source and selection flags are `--store PATH`, `--session
+`loopmath adapters adapt NAME` writes JSON to stdout. `--out FILE` writes the
+named path, relative to the current folder, inside a Git worktree or not, and
+replaces a file already there; a path that is a folder, or under a file, is
+refused. Common source and selection flags are `--store PATH`, `--session
 ID`, and `--workspace WORKSPACE` (all repeatable), inclusive `--since RFC3339`
 and `--until RFC3339` bounds, and a positive `--limit N`. Empty filters mean all
 sessions. `--store` replaces that invocation's discovered defaults.
@@ -457,7 +459,7 @@ loopmath adapters adapt plugin-eval result.json --out ocp/         # a claude pl
 loopmath run import ocp/ --finish                         # store them; the same documents again change nothing
 ```
 
-Each exits 0 when written, 1 when refused (nothing is written; an empty input is refused too) and 2 for a usage error or a missing input. The summary names the experiments and each model whose runs stay unpriced (`loopmath self prices` checks the price table). Without `--json` and without `--out`, the documents go to stdout as JSON lines and the summary to stderr. With `--json`, stdout holds one JSON object, the summary, with the documents under `documents` when there is no `--out`. A refusal under `--json` is one JSON object on stdout with `"ok": false`, the error and the exit code. A row error names `<file>:<line>`; a harness2 row error names the rollout.
+Each exits 0 when written, 1 when refused (nothing is written; an empty input is refused too) and 2 for a usage error or a missing input. An output that cannot be written (for example `--rows` under a file) also exits 1, with `"ok": false` under `--json`, but the run files counted in `written` are left in `--out`: read `written`. The summary names the experiments and each model whose runs stay unpriced (`loopmath self prices` checks the price table). Without `--json` and without `--out`, the documents go to stdout as JSON lines and the summary to stderr. With `--json`, stdout holds one JSON object, the summary, with the documents under `documents` when there is no `--out`. A refusal under `--json` is one JSON object on stdout with `"ok": false`, the error and the exit code. A row error names `<file>:<line>`; a harness2 row error names the rollout.
 
 **The generic format** is `loopmath.harness-runs/0.1`, specified in `spec/harness-runs.md` with a JSON Schema and three worked examples (an auto-research loop, plugin evals and a hand A/B). A row names the task, the harness tree (a `loopmath.harness` record or a tree path), the agent, model and effort, the outcome (a judge score or an accept/reject verdict) and the cost. Optional `stages` split a rollout into its role sessions (planner, developer, reviewer), each its own attempt with its own setting and cost, so `posterior --level role` and `check-change from-runs` see the roles (section 9). `loopmath.harness_runs` has the writer (`row`, `append`, and `locked` to read, check and append under the file's lock), the reader (`read`), `to_ocp`, and `rollout_cost` for OpenCode and Codex streams.
 

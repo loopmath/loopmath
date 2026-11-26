@@ -21,7 +21,7 @@ loopmath gate --base arm:without --cand arm:with --runs rows.jsonl --rule accept
 
 The first is Claude Code's own. The input may also be the `results/<timestamp>/` folder that plugin eval writes, which holds `aggregate-result.json`. `adapters adapt plugin-eval` writes one OCP run per eval run into `ocp/` and, with `--rows`, the same runs as `loopmath.harness-runs/0.1` rows. Its summary ends with the next commands filled in for your suite: `check-change from-runs` gives the verdict (`adopt`, `reject` or `more`) with 80% and 95% ranges, and `gate` gives the action and how many more pairs to run. `--json` prints the summary as one JSON object (`loopmath.adapt.runs/1`), with the result's own numbers under `plugin_eval`.
 
-Exit codes: 0 written; 1 refused, with nothing written; 2 for a usage error or a missing file.
+Exit codes: 0 written; 1 refused, with nothing written; 2 for a usage error or a missing file. An output that cannot be written also exits 1, but the run files counted in `written` are left in the `--out` folder: read `written`.
 
 ## What becomes a run
 
