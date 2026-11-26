@@ -1,4 +1,5 @@
 # Tuning a Claude Code harness (experimental)
+<!-- historical: this page is about loopmath 0.4, and it leaves with the harness plugin. The docs check of 0.5 skips it. -->
 
 `loopmath harness` is experimental in 0.4.0: it has tests on stub binaries and a recorded event stream, and its
 output may change. It follows the design measured in stream 1 of our harness2 study; this release has not been

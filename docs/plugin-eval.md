@@ -1,4 +1,5 @@
 # Does my plugin pay? Reading `claude plugin eval` results
+<!-- historical: this page is about loopmath 0.4, and it leaves with the plugins. The docs check of 0.5 skips it. -->
 
 `claude plugin eval` runs a plugin's eval suite: each case runs three times with the plugin and, by default, three times without it, every run is graded, and the result gives each case a score and a delta ([Claude Code docs](https://code.claude.com/docs/en/plugin-evals)). `adapt plugin-eval` reads that result so that loopmath can answer the question the delta leaves open: adopt the plugin, keep the baseline, or run more, with a range on the gain and, when you give each run's cost, on cost per accepted result.
 

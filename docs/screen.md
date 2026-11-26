@@ -1,4 +1,5 @@
 # Screening harness edits (experimental)
+<!-- historical: this page is about loopmath 0.4, and it goes, and the guide topic improve takes its place. The docs check of 0.5 skips it. -->
 
 `loopmath screen` is experimental in 0.4.0: it works and has tests, but it has had one real run so far, and its
 output may change.

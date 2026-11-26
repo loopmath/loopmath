@@ -1,4 +1,5 @@
 # Release policy
+<!-- historical: this page is about loopmath 0.4, and it is rewritten for 0.5. The docs check of 0.5 skips it. -->
 
 The distribution published to the Python Package Index is named `loopmath`.
 Installing it provides the Python import package `loopmath` and the `loopmath` console

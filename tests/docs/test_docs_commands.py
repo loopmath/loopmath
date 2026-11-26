@@ -1,11 +1,13 @@
 """The docs check: every command shown in the skill, a guide topic, the README, the changelog's 0.5 section or a page
-of `docs/` parses with the command line of 0.5 (plans/03-widen.md section 4.4).
+of `docs/` parses with the command line of 0.5.
 
-A command in an `sh` block is run as it is shown, so it must parse whole: a missing required option, two options
-that exclude each other or a value its option refuses fails. An inline code span names a command, so it must be one,
-with only options it has and values they allow. A placeholder in capitals stands for a value. The commands of a group
-whose lane has not built it yet (`route`, `ui`) are skipped while the group has no commands, and held to the parser
-as soon as it has one. The texts carry no em dash, and every link of the README and the integration guide lands.
+A command in an `sh` block, or in an inline code span with anything after the command's name, is an invocation: it
+must parse whole. A missing required option, two options that exclude each other, an unknown command or a value its
+option refuses fails. An inline span of a command's name alone, such as `loopmath next act`, must name a command. A
+placeholder in capitals stands for a value. The commands of a group that is not built yet (`route`, `ui`) are
+skipped while the group has no commands, and held to the parser as soon as it has one. Only a page of `docs/` whose
+line under the title marks it as about loopmath 0.4 is skipped. A file a command reads with `--answer` is written by
+an earlier line. The texts carry no em dash, and every link of the README and the integration guide lands.
 """
 
 from __future__ import annotations
@@ -15,8 +17,8 @@ import shlex
 
 import pytest
 
-from doc_texts import (DOCS, NOT_OURS, OLD_DOCS, ROOT, VERSION, changelog_section, commands, parser, problems,
-                       skipped, texts, waiting)
+from doc_texts import (DOCS, NOT_OURS, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical, parser,
+                       problems, skipped, texts, waiting)
 from loopmath.skill import guide
 
 TEXTS = texts()
@@ -40,8 +42,13 @@ def test_the_check_finds_what_is_wrong():
     assert problems("inline", "loopmath next --nope", top)
     assert problems("inline", "loopmath next act --did adore", top)
     assert problems("inline", "loopmath rows next out.jsonl", top) == ["loopmath rows next out.jsonl: no such command"]
+    assert problems("inline", "loopmath prior bogus", top)  # an inline invocation parses whole
+    assert problems("inline", "loopmath next --take --check", top)
+    assert problems("inline", "loopmath next --experiment ID --check --candidate", top)
+    assert problems("inline", "loopmath prior state --candidate NAME", top)
     assert not problems("sh", "loopmath prior state --about ABOUT --candidate NAME --value NUMBER --sd NUMBER", top)
     assert not problems("inline", "loopmath next act", top)  # an inline span may name a command alone
+    assert not problems("inline", "loopmath record add", top)
 
 
 def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
@@ -56,11 +63,29 @@ def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_bui
         assert problems("sh", "loopmath route pick --type TYPE", top)
 
 
-def test_every_page_of_docs_is_checked_or_named_with_what_becomes_of_it():
+def test_every_page_of_docs_is_checked_unless_it_is_marked_as_about_0_4():
     pages = {page.name for page in DOCS.glob("*.md")}
     checked = {name.split("/", 1)[1] for name in TEXTS if name.startswith("docs/")}
-    assert "integration.md" in checked
-    assert pages == checked | set(OLD_DOCS) | (NOT_OURS & pages), "a page that went leaves OLD_DOCS"
+    marked = {page.name: historical(page) for page in DOCS.glob("*.md") if historical(page) is not None}
+    assert "integration.md" in checked and "integration.md" not in marked
+    assert pages == checked | set(marked) | (NOT_OURS & pages)
+    assert all(fate.strip() for fate in marked.values())
+    for name in marked:  # the mark is the line under the title, word for word; the title stays the first line
+        lines = (DOCS / name).read_text(encoding="utf-8").splitlines()
+        assert lines[0].startswith("# ") and lines[1].startswith("<!-- historical: "), name
+
+
+def test_a_file_read_with_answer_is_written_by_an_earlier_line_of_the_same_text():
+    for name, text in TEXTS.items():
+        written = set()
+        for block in SH_BLOCK.finditer(text):
+            for line in block.group(1).splitlines():
+                read = re.search(r"--answer (\S+)", line.split(" #", 1)[0])
+                if read:
+                    assert read.group(1) in written, f"{name}: {line.strip()} reads a file no line before writes"
+                into = re.search(r" > (\S+)", line.split(" #", 1)[0])
+                if into:
+                    written.add(into.group(1))
 
 
 def test_the_changelog_starts_with_the_0_5_entry():

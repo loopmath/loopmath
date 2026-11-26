@@ -1,8 +1,8 @@
 """The texts the docs check reads, and the commands they show, for the tests of `tests/docs`.
 
 A text is checked when it is the skill, a guide topic of the new command line, the README, the 0.5 section of the
-changelog, or a page of `docs/`. A page of `docs/` that is written for the old command line is named in `OLD_DOCS`,
-with what becomes of it, until wave C moves or removes it (plans/03-widen.md section 5).
+changelog, or a page of `docs/`. A page of `docs/` that is about loopmath 0.4 says so on the line under its title, with
+what becomes of it (`HISTORICAL`), and only such a page is skipped.
 """
 
 from __future__ import annotations
@@ -25,20 +25,11 @@ INLINE = re.compile(r"`(loopmath [^`]+)`")
 PLACEHOLDER = re.compile(r"[A-Z][A-Z_]*(\.\.\.)?")
 VERSION = "0.5.0"
 
-# The pages of docs/ for the old command line, and what wave C does with each. Each is read by old tests.
-OLD_DOCS = {
-    "adapters.md": "leaves with the adapters plugin",
-    "dspy.md": "leaves with the adapters plugin",
-    "eval-recording.md": "becomes a section of `loopmath guide judges` or goes; its study members are the score lane's",
-    "eval.md": "goes: `loopmath guide judges` takes its place",
-    "frontier.md": "goes: `loopmath guide frontier` takes its place",
-    "graph.md": "leaves with the adapters plugin",
-    "harness.md": "leaves with the harness plugin",
-    "plugin-eval.md": "leaves with the plugins",
-    "release.md": "the release lane rewrites it",
-    "screen.md": "goes: `loopmath guide improve` takes its place",
-}
-NOT_OURS = {"error-rates.md"}  # its lane writes it
+# The line under the title of a page of docs/ that is about loopmath 0.4: what becomes of it, and that the check
+# skips it.
+HISTORICAL = re.compile(r"# [^\n]*\n<!-- historical: this page is about loopmath 0\.4, and (?P<fate>[^<>]+?)\. "
+                        r"The docs check of 0\.5 skips it\. -->\n")
+NOT_OURS = {"error-rates.md"}  # written and checked with the study of error rates
 
 
 def changelog_section(version: str = VERSION) -> str:
@@ -49,6 +40,13 @@ def changelog_section(version: str = VERSION) -> str:
     return found.group(0)
 
 
+def historical(page: Path) -> str | None:
+    """What becomes of a page of docs/ that is about loopmath 0.4, as the line under its title says; None for any
+    other page."""
+    found = HISTORICAL.match(page.read_text(encoding="utf-8"))
+    return found.group("fate") if found else None
+
+
 def texts() -> dict[str, str]:
     """Each checked text by a name: the skill, each guide topic, the README, the changelog section, each page."""
     out = {f"skill {name}": inst.skill_text(name) for name in inst.SKILLS}
@@ -56,7 +54,7 @@ def texts() -> dict[str, str]:
     out["README.md"] = (ROOT / "README.md").read_text(encoding="utf-8")
     out[f"CHANGELOG.md {VERSION}"] = changelog_section()
     for page in sorted(DOCS.glob("*.md")):
-        if page.name not in OLD_DOCS and page.name not in NOT_OURS:
+        if page.name not in NOT_OURS and historical(page) is None:
             out[f"docs/{page.name}"] = page.read_text(encoding="utf-8")
     return out
 
@@ -92,7 +90,7 @@ def walk(top: argparse.ArgumentParser, words: list[str]) -> tuple[list[str], arg
 
 
 def waiting(top: argparse.ArgumentParser, group: str) -> bool:
-    """Whether a group is one whose lane has not built its commands yet: it has none, and is no command itself."""
+    """Whether a group is one whose commands are not built yet: it has none, and is no command itself."""
     p = subcommands(top).get(group)
     run = p.get_default("_run") if p is not None else None
     return p is not None and not subcommands(p) and getattr(run, "__name__", "") == "_missing"
@@ -111,34 +109,23 @@ def filled(p: argparse.ArgumentParser, words: list[str]) -> list[str]:
 
 
 def problems(kind: str, command: str, top: argparse.ArgumentParser | None = None) -> list[str]:
-    """What is wrong with one command a text shows. A command in an sh block is run as it is, so it must parse whole.
-    An inline span names a command: it must be one, with only flags it has and values they allow."""
+    """What is wrong with one command a text shows. A command in an sh block, or an inline span with anything after
+    the command's name, is an invocation: it must parse whole. An inline span of the name alone, such as
+    `loopmath next act`, names a command: it must be one. `kind` is "sh" or "inline"."""
     top = top or parser()
     words = shlex.split(command)[1:]
     chain, p, rest = walk(top, words)
     if not chain:
         return [f"{command}: no such command"]
-    if waiting(top, chain[0]):
+    if waiting(top, chain[0]) or (kind == "inline" and not rest):
         return []
-    if kind == "sh":
-        err = io.StringIO()
-        try:
-            with contextlib.redirect_stderr(err):
-                p.parse_args(filled(p, rest))
-        except SystemExit:
-            return [f"{command}: {err.getvalue().strip().splitlines()[-1]}"]
-        return []
-    out, flags = [], {s: a for a in p._actions for s in a.option_strings}
-    for i, word in enumerate(rest):
-        if not word.startswith("--"):
-            continue
-        action = flags.get(word)
-        if action is None:
-            out.append(f"{command}: `loopmath {' '.join(chain)}` has no {word}")
-        elif action.choices and i + 1 < len(rest) and not PLACEHOLDER.fullmatch(rest[i + 1]) \
-                and rest[i + 1] not in action.choices:
-            out.append(f"{command}: {word} {rest[i + 1]} is not one of {sorted(action.choices)}")
-    return out
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            p.parse_args(filled(p, rest))
+    except SystemExit:
+        return [f"{command}: {err.getvalue().strip().splitlines()[-1]}"]
+    return []
 
 
 def skipped(top: argparse.ArgumentParser | None = None) -> list[tuple[str, str]]:
@@ -148,5 +135,5 @@ def skipped(top: argparse.ArgumentParser | None = None) -> list[tuple[str, str]]
             if waiting(top, shlex.split(command)[1])]
 
 
-__all__ = ["GROUPS", "ROOT", "DOCS", "OLD_DOCS", "NOT_OURS", "VERSION", "texts", "commands", "problems", "skipped",
-           "waiting", "changelog_section", "parser"]
+__all__ = ["GROUPS", "ROOT", "DOCS", "HISTORICAL", "NOT_OURS", "VERSION", "texts", "commands", "problems", "skipped",
+           "waiting", "historical", "changelog_section", "parser"]
