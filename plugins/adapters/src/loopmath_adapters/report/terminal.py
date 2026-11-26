@@ -1,4 +1,4 @@
-"""Terminal renderer for `loopmath analyze` (SPEC section 6): Beats 1 to 4.
+"""Terminal renderer for `loopmath adapters analyze` (SPEC section 6): Beats 1 to 4.
 
 This module renders data it is handed. It never reads a log file, never
 calls a parser, and never makes a network call: everything it prints comes

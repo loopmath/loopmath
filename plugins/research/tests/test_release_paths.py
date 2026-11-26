@@ -27,7 +27,7 @@ def test_nothing_configured_names_every_way_to_set_it(store):
         research_paths.sweep_dir()
     message = str(exc.value)
     assert "--sweep-dir PATH" in message and "LOOPMATH_SWEEP_DIR" in message
-    assert "loopmath config set research.sweep_dir PATH" in message
+    assert "loopmath self config set research.sweep_dir PATH" in message
     with pytest.raises(research_paths.ResearchPathError, match="research.e0_corpus"):
         research_paths.e0_corpus()
 

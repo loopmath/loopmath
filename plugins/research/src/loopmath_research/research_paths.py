@@ -1,7 +1,7 @@
 """Where the research verbs find their data: config values, not hardcoded paths.
 
 `loopmath research fit|transfer-test` read the sweep run records, and
-`loopmath analyze-e0` reads the E0 corpus. Both folders live outside the
+`loopmath research analyze-e0` reads the E0 corpus. Both folders live outside the
 package. Each is resolved in this order:
 
 1. the command's flag (`--sweep-dir`, `--corpus`);
@@ -56,7 +56,7 @@ def resolve(which: tuple[str, str, str, str], explicit: str | Path | None = None
         return Path(configured).expanduser()
     raise ResearchPathError(
         f"no folder for the {what}: pass {flag} PATH, set {env_name}, "
-        f"or run `loopmath config set research.{key} PATH`"
+        f"or run `loopmath self config set research.{key} PATH`"
     )
 
 

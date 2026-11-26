@@ -357,7 +357,7 @@ def uncounted_line(coverage: dict) -> str | None:
 
 
 def grading_report(records: list[dict], coverage: dict) -> list[str]:
-    """Lines for `loopmath analyze --grading`: which rule graded what (SPEC section 3).
+    """Lines for `loopmath adapters analyze --grading`: which rule graded what (SPEC section 3).
 
     First line is the mandatory coverage line. Next, when there is anything
     it does not show, the uncounted line; then a line naming the follow-up

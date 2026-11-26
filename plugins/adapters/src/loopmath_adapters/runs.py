@@ -127,7 +127,8 @@ def _text(s: dict[str, Any]) -> str:
              f"from trajectories"]
     if s.get("unpriced_models"):
         named = ", ".join(f"{e['runs']} {e['model'] or 'with no model'} ({e['reason']})" for e in s["unpriced_models"])
-        lines.append(f"  unpriced: {named}; loopmath prices shows the price table, and their dollars stay unknown")
+        lines.append(f"  unpriced: {named}; `loopmath self prices` checks the price table, and their dollars stay "
+                     "unknown")
     for exp in s.get("experiments") or []:
         if "bench" not in exp:
             lines.append(f"  experiment {exp['experiment']}: {exp['runs']} run{'s' if exp['runs'] != 1 else ''}")

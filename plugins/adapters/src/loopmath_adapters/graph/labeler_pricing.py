@@ -33,7 +33,7 @@ def find_session_files(ref: str) -> list[Path]:
 
 def price_sessions(refs: list[str]) -> list[dict]:
     """loopmath's own price of each labeler session: the file found for the reference,
-    parsed by `ingest`, graded and priced the way `loopmath analyze` does. Each result
+    parsed by `ingest`, graded and priced the way `loopmath adapters analyze` does. Each result
     carries `usd`, `wall_s`, `tokens`, `model` and `run_id`, or `reason` when the
     session was not found, not parsed or not priced; nothing is estimated."""
     from loopmath import ingest, price as price_mod

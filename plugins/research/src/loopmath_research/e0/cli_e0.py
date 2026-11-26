@@ -1,4 +1,4 @@
-"""E0 corpus walkdown, preserved verbatim as `loopmath analyze-e0`.
+"""E0 corpus walkdown, preserved verbatim as `loopmath research analyze-e0`.
 
 The E0 estimator is the ancestor of surface.py; this verb keeps the original
 walkdown reproducible against the E0 corpus (research.e0_corpus). Behavior is
