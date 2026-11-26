@@ -742,7 +742,8 @@ def test_a_state_that_nothing_scored_shows_no_quality():
     seen = pipeline.look(app, "exp-1")
     seen.state.rows = None
     report = app.describer.describe(seen.experiment, seen.engine, seen.state)
-    one, two = report["numbers"]["was_right"]["decisions"]
+    entries = {entry["decision"]: entry for entry in report["numbers"]["was_right"]["decisions"]}
+    one, two = entries[verdict["id"]], entries[take["id"]]  # both lines are of one instant: their order is by id
     assert (one["held"], one["later"]) == (None, []) and "nothing scored" in one["why"]
     assert (two["later"]["quality"], two["later"]["compared"], two["later"]["usd"]) == (None, 0, 4.0)
     assert "nothing scored" in two["why"] and "nothing scored" in report["numbers"]["second_look"]["why"]

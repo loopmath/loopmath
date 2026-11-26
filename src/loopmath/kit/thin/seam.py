@@ -505,7 +505,8 @@ def shared_problems(seen: Any, answer: dict[str, Any]) -> list[str]:
     `contracts.goals.verdict` for the verdict and builds its answer with `contracts.answers.next_answer`
     (plans/02-thin-path.md section 5.1); the kit asks both again and compares. `seen` is `Seam.evidence`.
 
-    Stage 3: the line then depends on which look this is. Pass the looks here as the policy works them out."""
+    The line can depend on the looks a policy plans. A stop states the looks its line was read with (`stop.looks`), and
+    the kit reads the verdict again with them, so that it reads the line the policy read."""
     from loopmath.contracts import answers, goals
 
     out = []
@@ -519,7 +520,7 @@ def shared_problems(seen: Any, answer: dict[str, Any]) -> list[str]:
     stop = answer["stop"]
     if answer["action"] != "stop" or stop is None or decision_shown(answer):
         return out
-    found = goals.verdict(seen.engine, seen.experiment, seen.state)
+    found = goals.verdict(seen.engine, seen.experiment, seen.state, looks=answers.looks_of(stop))
     said = f"`next` says {stop['verdict']} {stop['candidate']}"
     if found is None:  # the experiment could go on; a policy may end it, and then nothing is decided
         if stop["verdict"] != "undecided":

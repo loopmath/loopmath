@@ -1,5 +1,6 @@
 """What a goal means and when there is a verdict, on beliefs written by hand."""
 
+import dataclasses
 import math
 from types import SimpleNamespace
 
@@ -361,15 +362,19 @@ def test_each_goal_says_what_it_is_in_the_numbers_the_code_reads():
 
 
 @pytest.mark.parametrize("looks", [goals.Looks(1, 1), goals.Looks(7, None), goals.Looks(30, 30)])
-def test_which_look_it_is_changes_nothing_yet(looks):
+def test_a_verdict_carries_its_looks_which_change_nothing_else_yet(looks):
     for exp in (names("old", "new"), names("one", "two", base=None), an_experiment(sure=0.9)):
         assert goals.line_for(exp, looks) == goals.line_for(exp)
         for q in (UP, EVEN, DOWN, UP * 93 + DOWN * 7, UP + DOWN):
             first, second = exp.names
             engine = Hand({first: EVEN, second: q})
             for ended in (None, "no more"):
-                assert goals.verdict(engine, exp, empty(exp), ended=ended, looks=looks) == \
-                    goals.verdict(engine, exp, empty(exp), ended=ended)
+                found = goals.verdict(engine, exp, empty(exp), ended=ended, looks=looks)
+                plain = goals.verdict(engine, exp, empty(exp), ended=ended)
+                assert (found is None) == (plain is None)
+                if found is not None:
+                    assert found.looks == looks and plain.looks is None
+                    assert dataclasses.replace(found, looks=None) == plain
 
 
 def test_a_fit_that_was_not_checked_is_listed():

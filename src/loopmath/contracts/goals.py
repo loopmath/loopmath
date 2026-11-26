@@ -52,6 +52,7 @@ class Verdict:
     checked: tuple[str, ...] = ()
     not_checked: tuple[str, ...] = ()
     numbers: dict[str, Any] = field(default_factory=dict)
+    looks: Looks | None = None  # the looks its line was read with, as the policy gave them
 
 
 # Reading the engine.
@@ -299,7 +300,8 @@ def verdict(engine: Any, experiment: Experiment, state: LoopState, ended: str | 
     """The verdict, or None when the experiment goes on.
 
     `ended`: why a policy makes no more runs. `block`: the candidates of the block the policy would run next, every
-    listed one by default; when it does not fit in the budget, the experiment cannot go on. `looks`: for `line_for`.
+    listed one by default; when it does not fit in the budget, the experiment cannot go on. `looks`: for `line_for`;
+    the verdict carries them, so that who reads its line later can read it the same way.
     """
     line, base = line_for(experiment, looks), experiment.base
     word = "adopt" if base is not None else "best"
@@ -313,13 +315,14 @@ def verdict(engine: Any, experiment: Experiment, state: LoopState, ended: str | 
             if value is None or value < line:
                 continue
         return Verdict(word, name, value, line, _claim(experiment, tasks),
-                       _grounds(engine, experiment, word, name, value, line), *_checked(engine, experiment, held))
+                       _grounds(engine, experiment, word, name, value, line), *_checked(engine, experiment, held),
+                       looks=looks)
     if base is not None:
         none = sure_none(engine, experiment)
         if none is not None and none >= line and all(supported(engine, experiment, n) for n in experiment.names):
             return Verdict("keep", base, none, line, _claim(experiment),
                            _grounds(engine, experiment, "keep", base, none, line),
-                           *_checked(engine, experiment, False))
+                           *_checked(engine, experiment, False), looks=looks)
     why = ended
     if why is None and not fits(engine, experiment, state, block or experiment.names):
         why = "what is left of the budget does not hold one more block"
@@ -328,7 +331,7 @@ def verdict(engine: Any, experiment: Experiment, state: LoopState, ended: str | 
     name, value = leader(engine, experiment)
     return Verdict("undecided", name, value, line, _claim(experiment),
                    f"{why}; " + _grounds(engine, experiment, "undecided", name, value, line),
-                   *_checked(engine, experiment, False))
+                   *_checked(engine, experiment, False), looks=looks)
 
 
 def leader(engine: Any, experiment: Experiment) -> tuple[str | None, float | None]:

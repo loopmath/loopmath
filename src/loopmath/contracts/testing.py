@@ -1090,8 +1090,10 @@ class PolicyContract:
             truth = builders.with_arm(a_truth(), "new", quality=quality)
             answer = play(app, truth, builders.Plan(budget={"runs": 60}), seed)
             seen = pipeline.look(app, "exp-1")
-            found = goals.verdict(seen.engine, seen.experiment, seen.state, ended="done")
+            looks = answers.looks_of(answer["stop"])  # the looks the policy read its line with
+            found = goals.verdict(seen.engine, seen.experiment, seen.state, ended="done", looks=looks)
             assert (answer["stop"]["verdict"], answer["stop"]["candidate"]) == (found.verdict, found.candidate)
+            assert answer["stop"]["line"] == goals.line_for(seen.experiment, looks)
 
     def test_it_is_pure(self) -> None:
         app = self.app()

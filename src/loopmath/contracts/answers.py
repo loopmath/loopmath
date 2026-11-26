@@ -25,7 +25,8 @@ DESCRIBE_MEMBERS = ("schema", "id", "experiment", "as_of", "fit", "goal", "candi
                     "lost_where", "parts", "decisions", "rests_on", "spent", "budget", "warnings", "numbers")
 RUN_MEMBERS = ("id", "experiment", "task_id", "arm", "parts", "pair", "purpose", "chosen", "replaces", "judges",
                "person")
-STOP_MEMBERS = ("verdict", "candidate", "goal", "sure", "line", "claim", "grounds", "checked", "not_checked")
+STOP_MEMBERS = ("verdict", "candidate", "goal", "sure", "line", "looks", "claim", "grounds", "checked",
+                "not_checked")
 RESTS_MEMBERS = ("own_runs", "priced_runs", "not_asked_runs", "pooled_with", "prior_only")
 RESTS_COUNTS = (UNDECLARED, EXTRA, REPLACED, FAILED, "no score", "not used")
 _OPEN_SIZE = 24
@@ -165,9 +166,20 @@ def _stop(stop: Any, experiment: Experiment) -> dict[str, Any] | None:
         return None
     if isinstance(stop, goals.Verdict):
         return {"verdict": stop.verdict, "candidate": stop.candidate, "goal": goals.describe_goal(experiment),
-                "sure": stop.sure, "line": stop.line, "claim": stop.claim, "grounds": stop.grounds,
-                "checked": list(stop.checked), "not_checked": list(stop.not_checked)}
+                "sure": stop.sure, "line": stop.line, "looks": _looks(stop.looks), "claim": stop.claim,
+                "grounds": stop.grounds, "checked": list(stop.checked), "not_checked": list(stop.not_checked)}
     return dict(stop)
+
+
+def _looks(looks: goals.Looks | None) -> dict[str, Any] | None:
+    return None if looks is None else {"nth": looks.nth, "planned": looks.planned}
+
+
+def looks_of(stop: Mapping[str, Any]) -> goals.Looks | None:
+    """The looks a stop's line was read with, to read the line or the verdict again as the policy did. None when the
+    stop states none: then the line is that of a policy that cannot say."""
+    said = stop.get("looks")
+    return None if said is None else goals.Looks(said["nth"], said["planned"])
 
 
 def decided(experiment: Experiment, engine: Any, state: LoopState) -> dict[str, Any] | None:
@@ -177,11 +189,13 @@ def decided(experiment: Experiment, engine: Any, state: LoopState) -> dict[str, 
     if line is None:
         return None
     keeps, over = line["did"] == "keep", against(line)
-    said = {} if over else line["answer"]["stop"]  # an answer says nothing for a decision that went against it
+    theirs = (line.get("answer") or {}).get("stop") or {}  # what the answer of that time stopped with, when it did
+    said = {} if over else theirs  # an answer says nothing for a decision that went against it; its line stays
     word = "best" if not keeps and experiment.base is None else line["did"]
     stop = {"verdict": word, "candidate": experiment.base if keeps else line["candidate"],
             "goal": goals.describe_goal(experiment), "sure": said.get("sure"),
-            "line": said.get("line", goals.line_for(experiment)), "claim": said.get("claim", ""),
+            "line": theirs.get("line", goals.line_for(experiment)), "looks": theirs.get("looks"),
+            "claim": said.get("claim", ""),
             "grounds": f"{line['by']} decided to {line['did']}{' against the answer' if over else ''}, decision "
                        f"{line['id']}; an overrule line opens the experiment again",
             "checked": said.get("checked", []), "not_checked": said.get("not_checked", [])}
@@ -348,9 +362,19 @@ def _stop_problems(stop: Mapping[str, Any]) -> list[str]:
         out.append("stop.sure: a number or null")
     if not is_number(stop["line"]):
         out.append("stop.line: a number")
+    looks = stop["looks"]
+    if looks is not None and not (isinstance(looks, Mapping) and set(looks) == {"nth", "planned"}
+                                  and _is_count(looks["nth"]) and (looks["planned"] is None or (
+                                      _is_count(looks["planned"]) and looks["nth"] <= looks["planned"]))):
+        out.append("stop.looks: null, or an object with nth, a whole number from 1, and planned, null or a whole "
+                   "number that is not less")
     out += [f"stop.{m}: text" for m in ("goal", "claim", "grounds") if not isinstance(stop[m], str)]
     return out + [f"stop.{m}: a list of texts" for m in ("checked", "not_checked")
                   if not isinstance(stop[m], list) or not all(isinstance(text, str) for text in stop[m])]
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 def _rests_problems(rests: Any) -> list[str]:

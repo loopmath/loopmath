@@ -214,3 +214,20 @@ Asked for by the lanes of stage 3 in their reports, or found by their reviews. T
 - Not done: `self doctor` still stops on a config file that is not TOML or that holds a wrong type, and names the
   file and the place. The test above already holds that for every command but the guide.
 
+
+### Errors
+
+- The stop of an answer of `next` has one member more, `looks`: the looks its line was read with, `{nth, planned}`,
+  or null when the policy gave none. `goals.verdict` puts the looks it was asked with into the `Verdict`, and
+  `next_answer` writes them, so no policy changes. `answers.looks_of(stop)` gives them back as `goals.Looks`. The
+  lane's table of lines depends on the looks a policy plans, so who reads a line again must read it with the same
+  looks (the lane's request 6). (`test_a_stop_states_the_looks_its_line_was_read_with`,
+  `test_looks_that_cannot_be_are_a_problem_of_the_stop`,
+  `test_a_verdict_carries_its_looks_which_change_nothing_else_yet`)
+- A decision keeps the line and the looks of the stop it acted on, also when it went against the answer. Before, a
+  decision against the answer read the line again with no looks. With no stop in the answer it still does, and
+  states no looks. (`test_a_decision_keeps_the_line_and_the_looks_of_the_stop_it_acted_on`,
+  `test_a_decision_on_an_answer_that_did_not_stop_states_no_looks`)
+- The tests every policy must pass read the verdict again with the looks of the stop, and hold that the line of the
+  stop is `goals.line_for` with those looks. The kit's shared check reads the verdict the same way.
+- Not done yet: the table itself. `goals.line_for` is still flat, so no number changes with this.

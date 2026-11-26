@@ -573,6 +573,61 @@ def test_a_report_shows_what_went_against_the_answer():
     assert "against the answer" in printing.render(report)
 
 
+def a_stop(looks):
+    """An answer to stop, of a belief written by hand, with the line read with these looks."""
+    exp = an_experiment()
+    old, new = exp.names
+    engine = Full({old: [0.5], new: [0.9]}, {n: [0.4] for n in exp.names}, runs=dict.fromkeys(exp.names, 9),
+                  priced=dict.fromkeys(exp.names, 3), price=0.2)
+    state = st.LoopState(exp.id, {"log": "sha256:" + "0" * 64, "prices": "0" * 64, "software": "1", "files": []})
+    return answers.next_answer(exp, engine, state, action="stop",
+                               stop=goals.verdict(engine, exp, state, ended="no more", looks=looks))
+
+
+@pytest.mark.parametrize("looks", [None, goals.Looks(1, 1), goals.Looks(3, 8), goals.Looks(7, None)])
+def test_a_stop_states_the_looks_its_line_was_read_with(looks):
+    answer = a_stop(looks)
+    assert answers.next_problems(answer) == []
+    assert answer["stop"]["looks"] == (None if looks is None else {"nth": looks.nth, "planned": looks.planned})
+    assert answers.looks_of(answer["stop"]) == looks
+    exp = an_experiment()
+    assert answer["stop"]["line"] == goals.line_for(exp, answers.looks_of(answer["stop"]))
+
+
+@pytest.mark.parametrize("wrong", [{}, 3, "1 of 2", {"nth": 0, "planned": 1}, {"nth": 3, "planned": 2}, {"nth": 1},
+                                   {"nth": 1.5, "planned": 2}, {"nth": True, "planned": 2},
+                                   {"nth": 1, "planned": 2, "more": 1}])
+def test_looks_that_cannot_be_are_a_problem_of_the_stop(wrong):
+    answer = a_stop(goals.Looks(1, 2))
+    other = answers.seal({**answer, "stop": {**answer["stop"], "looks": wrong}})
+    assert [why.split(":")[0] for why in answers.next_problems(other)] == ["stop.looks"]
+
+
+@pytest.mark.parametrize("did, more", [("adopt", {"candidate": "new"}), ("keep", {})])
+def test_a_decision_keeps_the_line_and_the_looks_of_the_stop_it_acted_on(did, more):
+    """Also when it went against the answer: the line of that look is a fact of the experiment, not of the verdict."""
+    app = fakes()
+    truth = builders.with_arm(testing.a_truth(), "new", quality=0.7)
+    answer = testing.play(app, truth, builders.Plan(budget={"runs": 60}), 1)
+    assert answer["stop"]["verdict"] == "adopt" and answer["stop"]["looks"] == {"nth": 1, "planned": 1}
+    app.log.append([answers.act_line(did, answer, by="ana", at=testing.AT, now=answer["as_of"], **more)])
+    after = pipeline.next_answer(app, "exp-1")
+    assert answers.next_problems(after) == [] and after["stop"]["verdict"] == did
+    assert (after["stop"]["line"], after["stop"]["looks"]) == (answer["stop"]["line"], answer["stop"]["looks"])
+    assert (after["stop"]["sure"] is None) == (did == "keep")  # to keep went against the answer
+
+
+def test_a_decision_on_an_answer_that_did_not_stop_states_no_looks():
+    app = fakes()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    answer = pipeline.next_answer(app, "exp-1")
+    assert answer["stop"] is None
+    app.log.append([answers.act_line("adopt", answer, by="ana", at=testing.AT, now=answer["as_of"], candidate="new")])
+    after = pipeline.next_answer(app, "exp-1")
+    assert answers.next_problems(after) == [] and after["stop"]["looks"] is None
+    assert after["stop"]["line"] == goals.line_for(pipeline.look(app, "exp-1").experiment)
+
+
 def test_only_an_answer_is_printed():
     for value in ({}, {"schema": "loopmath.define/1"}):
         with pytest.raises(ValueError):
