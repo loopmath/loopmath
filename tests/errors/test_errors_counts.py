@@ -2,6 +2,7 @@
 
 import pytest
 
+from loopmath.contracts import error_rates
 from loopmath.errors import calibrate, replay, table
 from loopmath.errors.record import Path
 from loopmath.errors.truths import Cell, Facts
@@ -214,6 +215,14 @@ def test_the_table_from_measured_cells_takes_the_larger_line():
     low = [{"cell": {"goal": "best_under_cost", "n": 2}, "looks": 2, "lines": {"0.01": 0.9, "0.05": 0.8, "0.1": 0.7}}]
     made = table.from_measured(low)["best_under_cost"]
     assert (made["0.01"][0][1], made["0.05"][0][1], made["0.1"][0][1]) == (0.99, 0.95, 0.9)  # never below 1 - rate
+
+
+def test_the_table_stands_in_one_place():
+    """The study fills the table, and the contract holds it and reads it: the study takes both from there, so a table
+    the study fills again goes into one file."""
+    assert table.LINES is error_rates.LINES and table.line is error_rates.line
+    for name in ("ALPHA", "ALPHAS", "CANDIDATES", "LOOKS", "TOP", "FLAT"):
+        assert getattr(table, name) is getattr(error_rates, name), name
 
 
 def test_the_measured_table_grows_and_holds_its_floor():
