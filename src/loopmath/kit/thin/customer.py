@@ -110,7 +110,7 @@ class Customer:
         keys (plans/01-contracts.md section 3.4). The second machine makes its runs and writes them to its own log.
         Then this machine reads that log beside its own, and the second machine's result files are with the team's.
         Gives the runs that this machine took, which it makes next."""
-        there = self.seam.second(SECOND)
+        there = self.seam.second(SECOND, named=self.frame.scenario.seed % 2 == 1)  # on even seeds: one name
         runner = made_up(self.frame, self.frame.scenario.seed + OTHER_SEED) if self.own_draws else self.runner
         other = Customer(there, self.frame, by=self.by, runner=runner, team=self.team)
         ask = ("next", "--experiment", self.experiment, "--take", "--by")

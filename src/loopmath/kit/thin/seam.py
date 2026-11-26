@@ -191,10 +191,13 @@ class Seam:
         if hasattr(old, "forget_store"):  # a door a test put on the application
             self.app.forget_store = old.forget_store
 
-    def second(self, name: str) -> "Seam":
+    def second(self, name: str, named: bool = True) -> "Seam":
         """A second machine: a root folder of its own under the scratch folder, a writer's name of its own, and a
         copy of this machine's log as it is now, which it reads beside the log it writes. It sets both as a customer
-        does (`log.writer`, `log.folders`). What this machine writes from now on it does not see."""
+        does (`log.writer`, `log.folders`). What this machine writes from now on it does not see.
+
+        With `named` false it sets no writer's name, as two machines that are called the same: then both write a
+        file of one name, each in its own folder."""
         from loopmath.app import App
 
         if getattr(self.app, "home", None) is None:
@@ -215,7 +218,8 @@ class Seam:
             copy = type(self.app.log)([seen])
             copy.files.update(held)
             copy.docs.update(getattr(self.app.log, "docs", {}))
-        other.cmd("self", "config", "set", "log.writer", name)
+        if named:
+            other.cmd("self", "config", "set", "log.writer", name)
         other.cmd("self", "config", "set", "log.folders", json.dumps([str(other.app.folders()[0]), str(seen)]))
         other.restart()  # a log has its writer's name and its folders from the start of its process
         return other
