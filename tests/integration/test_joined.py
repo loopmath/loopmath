@@ -575,8 +575,10 @@ def test_09_a_frontier_given_as_parts_has_the_posterior_of_the_frontier_before_t
 
     The design has a column for each model and each effort but the base's, and nothing more. On that design and
     the runs as the pin gives them, the engine has the pinned posterior. And through the commands the cost is the
-    pin's, and the quality is close to it and a little wider: a scorer reads a pass or fail from a row as it reads
-    a judge, and gives each reading an sd, where the frontier before the rewrite took it as it stood."""
+    pin's, and the quality is close to it and wider: a scorer reads a pass or fail from a row as it reads a judge,
+    and gives each reading an sd of 0.35, where the frontier before the rewrite took it as it stood. A run is so
+    worth two thirds of a run. Nothing else is between the two: a pass reaches the engine as 1 and a fail as 0, and
+    the engine alone, handed the pin's runs with the scorer's sd, has the belief of the commands."""
     pinned, worlds = pin()
     settings = [(model, effort) for model in pinned.MODELS for effort in pinned.EFFORTS]
     fr = frame(Scenario(scores="pass_fail"))
@@ -613,7 +615,14 @@ def test_09_a_frontier_given_as_parts_has_the_posterior_of_the_frontier_before_t
     mean, cov = look.engine.normal(keys)
     wider = np.sqrt(np.diag(cov)) / np.sqrt(pinned.VARIANCES)
     assert pinned.close(look.engine.c(keys), pinned.COST)
-    assert np.max(np.abs(mean - np.array(pinned.Q))) < 0.01 and 1.0 <= wider.min() and wider.max() < 1.2
+    assert np.max(np.abs(mean - np.array(pinned.Q))) < 0.02 and 1.1 < wider.min() and wider.max() < 1.25
+    scored = look.scores.quality
+    assert {run: value for run, (value, _) in scored.items()} == {run: float(p) for run, _, _, p, _ in pinned.data()}
+    engine = c.seam.app.engine(look.experiment, look.design, (), price_tables.load(c.seam.app.prices))
+    engine.add([RunRow(run, keys[s], f"t{t}", float(passed), scored[run][1], usd, f"t{t}#1", True)
+                for run, s, t, passed, usd in pinned.data()])
+    alone = engine.normal(keys)
+    assert np.allclose(alone[0], mean, rtol=0, atol=1e-9) and np.allclose(alone[1], cov, rtol=0, atol=1e-9)
     for name, shown in zip(arms, mean):
         assert belief(told, name)[0] == pytest.approx(shown, abs=1e-6)
 
