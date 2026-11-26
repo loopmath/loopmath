@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -189,22 +190,25 @@ def test_three_kinds_of_row_the_experiment_does_not_list(tmp_path):
 
 
 def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_path):
-    holds = "Experiment names, candidate names and parts, titles, paths, commands, run times and free text are left out"
+    left = "Left out: experiment names, candidate names and parts, titles, options (which hold commands and flags)"
     for words in (flat(README), page("from-scores")):
-        assert holds in words and "A model or workflow name that is itself private travels as written" in words
-        assert "Run ids, task ids, repositories and the organization are always salted hashes" in words
+        assert left in words and "A private model, workflow or step name that looks like an identifier travels as " \
+            "written" in words
+        assert "Run, task, repository and slate ids and the organization are always salted hashes" in words
+        assert "node and attempt ids are renumbered" in words and "so a path never goes in as written" in words
         assert "no text, names or paths" not in words
     home = tmp_path / "home"
     given = experiment(id="exp-zq-name", tasks={"ids": ["task-zq-1", "task-zq-2"]},
                        candidates=[{"name": "cand-zq-base", "base": True, "parts": {"prompt": "prompt-zq-a"}},
                                    {"name": "cand-zq-new", "parts": {"prompt": "prompt-zq-b"}}])
     runs = define(home, given)[:2]
-    rows = [row(runs[0], {"score": 0.5}, model="model-zq-7"), row(runs[1], {"score": 0.6}, model="my zq model 8")]
+    rows = [row(runs[0], {"score": 0.5}, model="model-zq-7"), row(runs[1], {"score": 0.6}, model="zq/models/8")]
     assert record(home, rows)[0] == 0
     code, out, err = lm(home, "prior", "export", "--preview", "--json")
     assert code == 0, err
-    assert "model-zq-7" in out  # a short identifier travels as written
-    for gone in ("my zq model 8", "exp-zq-name", "cand-zq-base", "cand-zq-new", "prompt-zq-a", "prompt-zq-b",
+    assert "model-zq-7" in out  # a short identifier travels as written; a path, as a salted hash
+    assert re.search(r'"model": \{"id": "h_[0-9a-f]{16}"\}', json.dumps(json.loads(out)))
+    for gone in ("zq/models/8", "models/8", "exp-zq-name", "cand-zq-base", "cand-zq-new", "prompt-zq-a", "prompt-zq-b",
                  "task-zq-1", "task-zq-2", runs[0]["id"], runs[1]["id"], AT, END):
         assert gone not in out, gone
     assert (home / "share" / "salt").is_file()  # the secret of the salted hashes is made in the root folder
