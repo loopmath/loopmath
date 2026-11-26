@@ -78,8 +78,11 @@ def test_an_experiment_with_its_own_sure_gets_no_measured_promise(capsys, monkey
 @pytest.mark.skipif(not size.SIZE, reason="the size table is not filled yet")
 def test_the_measured_table_has_every_goal():
     assert {r["goal"] for r in size.SIZE} == {"best_under_cost", "cheapest_within_margin", "cost_per_accepted"}
-    for goal in ("best_under_cost", "cost_per_accepted"):
-        assert size.advice(goal, 2, 0.1)["rows"]
+    assert size.advice("best_under_cost", 2, 0.1)["rows"]
+    smallest = min(r["gain"] for r in size.SIZE if r["goal"] == "cost_per_accepted")
+    assert smallest > 0.1  # the share accepted rose by more than the planted 0.05 in quality
+    assert size.advice("cost_per_accepted", 2, smallest)["rows"]
+    assert size.advice("cost_per_accepted", 2, 0.1)["why"].startswith("the smallest gain")
 
 
 def test_the_effect_is_said_in_the_goal_s_terms():
