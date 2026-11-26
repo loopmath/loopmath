@@ -2,6 +2,7 @@
 math are in `tests/decide/test_decide_math.py`."""
 
 import copy
+import hashlib
 import json
 import pathlib
 import shutil
@@ -9,11 +10,16 @@ import shutil
 import numpy as np
 import pytest
 
+from loopmath import price
 from loopmath.frontier import blocks, commands as C, record as R
 from loopmath.store.commands import UserError
 from loopmath.store.home import Store
 
 DATA = pathlib.Path(__file__).parent / "data" / "kg-random-0-4-5"
+# The price table shipped with loopmath when the fixture was written: the bytes of src/loopmath/prices.toml at
+# commit 7e75f22 (0.4.3), unchanged through v0.4.5. The fixture's frontier names it "shipped" with this digest.
+PRICES = DATA / "prices.toml"
+PRICES_SHA256 = "d2dd2f26b642ec94df55416a3b5155830d0ffd0054427ddeb95966edac7743f0"
 SETTINGS = [dict(name="opus-high", model="claude-opus-4-7", effort="high"),
             dict(name="haiku-low", model="claude-haiku-5-5", effort="low"),
             dict(name="fake-high", model="fake-1", effort="high")]
@@ -178,7 +184,17 @@ def _restore_fixture(tmp_path):
     return store, expected
 
 
-def test_kg_random_frontier_from_0_4_5_resumes_bit_for_bit(tmp_path):
+def _use_fixture_prices(monkeypatch):
+    """Read "shipped" as the fixture's own price table, so a later change to the package table cannot move the
+    resume. The frontier's own digest check still runs, on these bytes."""
+    assert hashlib.sha256(PRICES.read_bytes()).hexdigest() == PRICES_SHA256
+    monkeypatch.setattr(price, "DEFAULT_PRICES", PRICES)
+    digest = C._prices_digest
+    monkeypatch.setattr(C, "_prices_digest", lambda prices: digest(PRICES if prices == "shipped" else prices))
+
+
+def test_kg_random_frontier_from_0_4_5_resumes_bit_for_bit(tmp_path, monkeypatch):
+    _use_fixture_prices(monkeypatch)
     store, expected = _restore_fixture(tmp_path)
     frontier = expected["frontier"]
     assert expected["version"] == "0.4.5"
