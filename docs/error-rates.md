@@ -22,8 +22,10 @@ the table of lines in place and no `sure` stated by the experiment.
 
 On fresh experiments, never used to set the table, the real engine gave:
 
-- where the table is above its floor (budgets of 30 and 64 blocks): 44 in 1003 (4.4%, 95% range 3.3% to 5.8%); a flat 0.95: 169 (16.8%);
-- where the floor holds (budgets of 8 and 16 blocks): 9 in 600 (1.5%, 95% range 0.8% to 2.8%); a flat 0.95: 9 (1.5%).
+- where the table is above its floor (budgets of 30 and 64 blocks): 44 in 1003 (4.4%, 95% range 3.3% to 5.8%); a
+  flat 0.95: 169 (16.8%);
+- where the floor holds (budgets of 8 and 16 blocks): 9 in 600 (1.5%, 95% range 0.8% to 2.8%); a flat 0.95: 9
+  (1.5%).
 
 The rates are measured on the policies and engine of this release with the study reading the table itself; the
 checking part of the study is run again once the table is read by `contracts.goals.line_for`, and the rates here
