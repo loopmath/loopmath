@@ -22,6 +22,11 @@ from .record import Path
 from .truths import Cell
 
 ALPHAS = table.ALPHAS
+# A cell's line is tuned to hold this share of the wanted rate on its tuning seeds. The lowest line that holds the
+# rate itself sits on the noise of those seeds: on fresh seeds, where the table is above its floor, such lines gave
+# 54 wrong adoptions in 899 experiments (6.0%); tuned at 0.8 of the rate, 44 (4.9%), at the cost of about one found
+# gain in 80.
+TUNE_AT = 0.8
 GRID = tuple(sorted({round(float(1 - 10 ** x), 5) for x in np.linspace(-0.6, -4.0, 341)}))  # 0.749 to 0.9999
 
 
@@ -61,11 +66,12 @@ def can_decide(paths: Sequence[Path]) -> bool:
 
 
 def cell_lines(paths: Sequence[Path]) -> dict[str, float] | None:
-    """The lowest line of each wanted rate on a cell's paths; None when no look could give a verdict."""
+    """The lowest line that holds `TUNE_AT` of each wanted rate on a cell's paths; None when no look could give a
+    verdict."""
     if not can_decide(paths):
         return None
     found = rates(paths)
-    return {f"{a:g}": float(lowest_line(paths, a, found=found)) for a in ALPHAS}
+    return {f"{a:g}": float(lowest_line(paths, a * TUNE_AT, found=found)) for a in ALPHAS}
 
 
 def pair_outcome(path: Path) -> str:

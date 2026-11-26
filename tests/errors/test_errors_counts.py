@@ -100,6 +100,9 @@ def test_the_lowest_line_holds_the_wanted_rate():
     assert wrong <= 5 and decided == 100
     below = max(g for g in calibrate.GRID if g < line)
     assert calibrate.rate(paths, below)[0] > 5
+    tuned = calibrate.cell_lines(paths)["0.05"]  # a cell is tuned at TUNE_AT of the wanted rate
+    assert tuned == calibrate.lowest_line(paths, 0.05 * calibrate.TUNE_AT) and tuned > line
+    assert calibrate.rate(paths, tuned)[0] <= 4
 
 
 def test_the_table_reads_rows_and_columns_and_spreads_past_them():
