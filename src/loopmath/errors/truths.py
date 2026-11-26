@@ -18,8 +18,9 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from ..contracts import builders
+from ..contracts import builders, goals
 from ..contracts.builders import Arm, Plan, Truth
+from ..contracts.experiment import Goal
 
 TASKS = 24
 TASK_SD = 0.15
@@ -27,6 +28,7 @@ BASE_QUALITY = 0.5
 MARGIN = 0.1
 ACCEPT_AT = 0.5
 CHEAPER = 0.7  # what a cheaper candidate costs, as a share of the base's dollars
+BOUNDARY = 1e-9  # how far inside the margin the truths read it
 
 GOALS: dict[str, dict[str, Any]] = {
     "best_under_cost": {"kind": "best_under_cost"},
@@ -170,6 +172,16 @@ def pass_share(truth: Truth, name: str, judge_noise: float) -> float:
                      for t, shift in truth.tasks.items()) / len(truth.tasks)
 
 
+def goal_of(kind: str, base: str) -> Goal:
+    """The contract's goal that judges the truths. Equal numbers are equal to 12 places, so that the noise of floating
+    point sums is not read as a difference. A candidate exactly the margin worse is read as worse, as the capability
+    tests read it (the contract's `meets` takes the margin itself as within), so the margin is read 1e-9 inside."""
+    held = dict(GOALS[kind])
+    if "margin" in held:
+        held["margin"] -= BOUNDARY
+    return Goal(score="quality", base=base, **held)
+
+
 def facts(cell: Cell, truth: Truth) -> Facts:
     """What the truth says is right in a cell."""
     every, base = list(truth.arms), names(cell.n)[0]
@@ -178,6 +190,7 @@ def facts(cell: Cell, truth: Truth) -> Facts:
     quality = {n: pass_share(truth, n, noise) if accepted else builders.mean_quality(truth, n) for n in every}
     usd = {n: truth.arms[n].usd for n in every}
     reads_cost = cell.goal != "best_under_cost"
+    judged = goal_of(cell.goal, base)
 
     def worth(name: str) -> float:
         q, c = quality[name], usd[name]
@@ -187,15 +200,12 @@ def facts(cell: Cell, truth: Truth) -> Facts:
             return -math.inf
         return -c if cell.goal == "cheapest_within_margin" else (-c / q if q > 0 else -math.inf)
 
-    def meets(name: str) -> bool:
+    def meets(name: str) -> bool:  # `goals.meets` on the true numbers
         q, c, qb, cb = quality[name], usd[name], quality[base], usd[base]
-        if cell.goal == "best_under_cost":
-            return q > qb + 1e-9
-        if c is None or cb is None:
+        if reads_cost and (c is None or cb is None):
             return False
-        if cell.goal == "cheapest_within_margin":  # the margin itself counts as worse
-            return q > qb - MARGIN + 1e-9 and c < cb - 1e-9
-        return worth(name) > worth(base) + 1e-9
+        ask = [round(float(v), 12) if v is not None else math.nan for v in (q, c, qb, cb)]
+        return bool(goals.meets(judged, *ask))
 
     value = {n: worth(n) for n in every}
     good = tuple(n for n in every if n != base and meets(n))
