@@ -70,7 +70,7 @@ def check_cells() -> list[tuple[Cell, range]]:
         out += [(Cell(goal, family, 2, form, blocks=b), CHECK) for b in (8, 16, None)]
         out += [(Cell(goal, family, 2, form, blocks=64), range(10_000, 10_060))]
         out += [(Cell(goal, family, 4, form, blocks=None), range(10_000, 10_060))]
-        out += [(Cell(goal, family, 8, form, blocks=None), range(10_000, 10_020))]  # the real engine
+        out += [(Cell(goal, family, 8, form, blocks=None), range(10_000, 10_060))]  # the real engine
         out += [(Cell(goal, family, 8, form, blocks=None, engine="exact"), range(10_000, 10_040))]
         out += [(Cell(goal, family, 30, form, blocks=None), range(10_000, 10_001))]  # the real engine, one each
     out += [(Cell("best_under_cost", "parts", 4, "line", blocks=None), range(10_000, 10_060))]
