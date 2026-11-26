@@ -1,7 +1,7 @@
 # DSPy: the gate at GEPA's and MIPROv2's accept step (experimental)
 <!-- historical: this page is about loopmath 0.4, and its module stays in loopmath, and the page is rewritten for 0.5. The docs check of 0.5 skips it. -->
 
-> **Written for loopmath 0.4.** `loopmath.integrations.dspy` is in loopmath 0.5 too, but `loopmath check-change`, `loopmath gate` and `loopmath run import` named below are 0.4 commands. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
+> **Written for loopmath 0.4.** `loopmath.integrations.dspy` is in loopmath 0.5 too, but `check-change`, `gate` and `run import` named below are 0.4 commands. `loopmath guide upgrade` gives the 0.5 command for each one that has one.
 
 `loopmath.integrations.dspy` is experimental in 0.4.0: it works and has tests, written from DSPy's and GEPA's
 source, but it has not yet run with either installed, and its output may change.
