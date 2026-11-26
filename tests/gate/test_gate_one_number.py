@@ -4,13 +4,12 @@ The cross-version proof (this tree against the previous release on a fresh store
 copy of a real store, every `recommend --json` and `posterior --json` leaf) is a release
 driver run outside the suite; its commands and results are in the report. The tests here
 hold the two properties that make that proof true by construction: nothing on the model path
-imports `loopmath.gate`, and `gate` never writes to a store. Four modules outside the gate import it,
+imports `loopmath.gate`, and `gate` never writes to a store. Three modules of the core outside the gate import it,
 each by named lines inside functions. `loopmath.integrations.dspy` has two such lines and
 `loopmath.integrations.runner` one, and nothing in the package imports an integration, except the CLI
 registry's lazy handler string for `rows next`, so only that command or a caller's own `import` reaches one.
-`loopmath.harness.tune.engine` has one, for its `gate` delivery rule. Nothing outside `harness/tune/`
-imports the tune package, except the CLI registry's lazy handler strings, so only the `harness`
-command or a caller's own `import` reaches it. `loopmath.describe.second_look` has one, of the winner
+The tune of plugin `harness` has one, for its `gate` delivery rule, and the plugin's own tests hold it; nothing in
+the core imports the tune. `loopmath.describe.second_look` has one, of the winner
 model's math only (`Data` and `fit`), for its cross check of a leader (plan 03, section 3.5, item 5). It
 imports no decision of the gate and gives no verdict (D4).
 """
@@ -55,13 +54,10 @@ INTEGRATION_IMPORTS = {
     ("integrations/runner.py", "from ..gate import GatePolicy, decide"),
 }
 
-# The tune engine's `gate` delivery rule calls the gate from inside `gate_decide`. The tune package is reached
-# only through the registry's lazy `harness` handlers or a caller's own import
-# (test_nothing_outside_the_tune_package_imports_it), and the import is inside a function
-# (test_the_function_imports_of_the_gate_are_inside_a_function), so it stays off the model path. Exact line.
-TUNE_IMPORTS = {
-    ("harness/tune/engine.py", "from ...gate import GatePolicy, decide"),
-}
+# The tune left the core for plugin `harness` (lane cut-plugins), so nothing here imports the tune
+# (test_nothing_outside_the_tune_package_imports_it). Its engine's one import of the gate, inside `gate_decide`, is
+# held there: plugins/harness/tests/test_harness_tune_imports.py.
+TUNE_IMPORTS: set[tuple[str, str]] = set()
 
 # Describe's second look shows a leader's gain as the winner model shrinks it, as a cross check and never a verdict
 # (D4). It imports the model's math and nothing else of the gate: `Data` and `fit` from `gate/winner_model.py`, once,
