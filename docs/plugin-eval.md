@@ -2,7 +2,7 @@
 
 > **Needs the adapters plugin.** The importer is `loopmath adapters adapt plugin-eval`, a command of the adapters plugin (package `loopmath-adapters` in `plugins/adapters/`, which needs `plugins/research/` too). Once it is published, `loopmath self plugins add adapters` prints the command that installs it; until then it says the package is not published. From a clone of loopmath with loopmath in its `.venv`, as its README installs it, install both with `.venv/bin/python -m pip install -e plugins/research -e plugins/adapters`. `loopmath self plugins list` shows what is installed.
 
-`claude plugin eval` runs a plugin's eval suite: each case runs three times with the plugin and, by default, three times without it, every run is graded, and the result gives each case a score and a delta ([Claude Code docs](https://code.claude.com/docs/en/plugin-evals)). `adapters adapt plugin-eval` reads that result so that loopmath can answer the question the delta leaves open: adopt the plugin, keep the baseline, or run more, with a range on each arm's grade and, when you give each run's cost, on its cost.
+`claude plugin eval` runs a plugin's eval suite: each case runs three times with the plugin and, by default, three times without it, every run is graded, and the result gives each case a score and a delta ([Claude Code docs](https://code.claude.com/docs/en/plugin-evals)). `adapters adapt plugin-eval` reads that result so that loopmath can answer the question the delta leaves open: adopt the plugin, keep the baseline, or run more, with a range on each arm's share of runs accepted at the threshold (on its grade with `--outcome score`) and, when you give each run's cost, on its cost.
 
 The importer only reads the file. It never runs Claude Code and makes no model calls. Experimental: it is tested on results written from the docs, not yet on real output (see [The layout is provisional](#the-layout-is-provisional)).
 
@@ -16,7 +16,7 @@ loopmath record add rows.jsonl
 loopmath describe
 ```
 
-The first is Claude Code's own. The input may also be the `results/<timestamp>/` folder that plugin eval writes, which holds `aggregate-result.json`. `adapters adapt plugin-eval` writes one OCP run per eval run into `ocp/` and, with `--rows`, the same runs as `loopmath.harness-runs/0.1` rows. Beside the rows it writes `rows.experiment.json`, the experiment they belong to: the cases are its tasks, `without` is the base and `with` the candidate, and the grade is the score `plugin-eval`. It never writes over a file that holds something else: the experiment then goes to `rows.experiment-2.json`, and on. Its summary ends with the next commands filled in for your suite, as above. Without `--rows` it says that `--rows FILE` writes the rows that `record add` takes.
+The first is Claude Code's own. The input may also be the `results/<timestamp>/` folder that plugin eval writes, which holds `aggregate-result.json`. `adapters adapt plugin-eval` writes one OCP run per eval run into `ocp/` and, with `--rows`, the same runs as `loopmath.harness-runs/0.1` rows. Beside the rows it writes `rows.experiment.json`, the experiment they belong to: the cases are its tasks, `without` is the base and `with` the candidate, and the score `plugin-eval` is whether each run was accepted at the threshold, 1 or 0 (the grade itself with `--outcome score`, below). It never writes over a file that holds something else: the experiment then goes to `rows.experiment-2.json`, and on. Its summary ends with the next commands filled in for your suite, as above. Without `--rows` it says that `--rows FILE` writes the rows that `record add` takes.
 
 `experiment define --file` defines the experiment, `record add` writes the runs into the log, and `describe` reports what the log holds. The runs were made before loopmath was asked, so every answer counts them as runs not asked for. `loopmath describe --experiment ID` holds `with` against the base, with how sure loopmath is that it is better, and `loopmath next --experiment ID` says what to run next, or stops with the verdict: `adopt`, `keep` or `undecided`. `--json` prints the importer's summary as one JSON object (`loopmath.adapt.runs/1`), with the result's own numbers and the next commands under `plugin_eval`.
 
@@ -57,8 +57,13 @@ Where the numbers can come from, since the result has none per run (none of thes
 - **The kept sandbox.** `--keep-temp` keeps every run's sandbox directory and prints its path. If the run's session transcript is there, the usage it records gives the run's tokens, which the price table prices. The docs do not say what the directory holds.
 - **Not OpenTelemetry, as documented.** A run inherits only an allowlist of your shell's environment (`PATH`, locale, proxy, provider and most `ANTHROPIC_*` and `CLAUDE_CODE_*` settings, and `EVAL_*`), and the allowlist names no `OTEL_*` variable.
 
+With the costs, this import takes the place of the one under [The commands](#the-commands), before the experiment is defined and the rows recorded. Runs already recorded without their costs stay as they are: the log refuses the same run with other content.
+
 ```sh
-loopmath adapters adapt plugin-eval result.json --out ocp --cost-from costs.jsonl --model claude-sonnet-5-5
+loopmath adapters adapt plugin-eval result.json --out ocp --rows rows.jsonl --cost-from costs.jsonl --model claude-sonnet-5-5
+loopmath experiment define --file rows.experiment.json
+loopmath record add rows.jsonl
+loopmath describe
 ```
 
 ## How far the answer reaches

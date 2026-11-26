@@ -1,7 +1,9 @@
 """The plugin eval importer's docs: every member path it writes under its own ext namespace has a row in
 docs/adapters.md; docs/plugin-eval.md shows the commands the importer prints after its own, and every command of its
-sh blocks parses with the plugin attached (the 0.4 history is in a text block and is not run); the README leads to the
-page through the plugin's README; and the fixture README cites a source for every field the reader uses."""
+sh blocks parses with the plugin attached (the 0.4 history is in a text block and is not run); run in order on a log
+in a folder, its blocks give what it says (the score is acceptance unless `--outcome score`, and the cost example
+records the runs with their dollars); the README leads to the page through the plugin's README; and the fixture README
+cites a source for every field the reader uses."""
 
 from __future__ import annotations
 
@@ -74,13 +76,96 @@ def test_the_page_shows_the_commands_the_importer_prints_and_every_one_parses(tm
     printed = [line for line in json.loads(capsys.readouterr().out)["plugin_eval"]["next"]
                if line.startswith("loopmath ")]
     assert [line.split()[1] for line in printed] == ["experiment", "record", "describe"], printed
-    assert [c for c in shown if c in printed] == printed, (printed, shown)   # all of them, in the order printed
+    assert list(dict.fromkeys(c for c in shown if c in printed)) == printed, (printed, shown)   # in the order printed
     top = cli.parser()
     for command in shown:
         try:
             top.parse_args(shlex.split(command)[1:])
         except SystemExit as stop:
             raise AssertionError(f"{command}: {capsys.readouterr().err.strip()}") from stop
+
+
+def _run(lines: list[str], home: Path, capsys) -> list[tuple[str, int, str]]:
+    """Run `loopmath` lines in order, as a user runs them: each on an application of its own with the plugin attached
+    and the log in `home`. (line, exit code, standard output) for each."""
+    from loopmath.app import build
+    from loopmath.cmd.entry import main
+    from loopmath.plugin import load_plugins
+
+    out = []
+    for line in lines:
+        capsys.readouterr()
+        try:
+            code = main(shlex.split(line, comments=True)[1:], build({"plugins": lambda: load_plugins(cli.POINTS)},
+                                                                    home=home))
+        except SystemExit as stop:
+            code = stop.code
+        printed = capsys.readouterr()
+        assert code == 0, f"{line}: exit {code}: {printed.err[-400:]}"
+        out.append((line, code, printed.out))
+    return out
+
+
+def _result(folder: Path) -> Path:
+    built = F.write(folder / "plugin", F.docs_suite(), manifest={"name": "lint-helper", "version": "0.4.0"})
+    (folder / "result.json").write_bytes(built.path.read_bytes())
+    return folder / "result.json"
+
+
+def _quality(printed: str, run: str) -> float:
+    """The quality `score show --json` gives the reading of one run."""
+    found = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            if value.get("id", "").endswith(run) and "quality" in value:
+                found.append(value["quality"])
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+    walk(json.loads(printed))
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_the_score_is_acceptance_at_the_threshold_unless_outcome_score_as_the_page_says(tmp_path, monkeypatch,
+                                                                                         capsys):
+    text = " ".join(PAGE.read_text(encoding="utf-8").split())
+    assert "a range on each arm's share of runs accepted at the threshold (on its grade with `--outcome score`)" in text
+    assert ("the score `plugin-eval` is whether each run was accepted at the threshold, 1 or 0 (the grade itself with "
+            "`--outcome score`") in text
+    block = next(b for b in SH.findall(PAGE.read_text(encoding="utf-8")) if "experiment define" in b)
+    lines = [line for line in block.splitlines() if line.startswith("loopmath ")]
+    assert [line.split()[1] for line in lines] == ["adapters", "experiment", "record", "describe"]
+    run = "fix-null-check:with:2"   # graded 0.75 at plugin eval's default threshold of 1.0
+    assert any(case["name"] == "fix-null-check" for case in F.docs_suite()["cases"])
+    for extra, want in (([], 0.0), (["--outcome", "score"], 0.75)):
+        folder = tmp_path / ("score" if extra else "accept")
+        folder.mkdir()
+        _result(folder)
+        monkeypatch.chdir(folder)
+        _run([f"{lines[0]} {' '.join(extra)}".strip(), *lines[1:]], folder / "home", capsys)
+        experiment = json.loads((folder / "rows.experiment.json").read_text(encoding="utf-8"))["id"]
+        (_, _, printed), = _run([f"loopmath score show --experiment {experiment} --json"], folder / "home", capsys)
+        assert abs(_quality(printed, run) - want) < 1e-9, extra
+
+
+def test_the_cost_example_records_the_runs_with_their_dollars(tmp_path, monkeypatch, capsys):
+    text = PAGE.read_text(encoding="utf-8")
+    at = text.index("`--cost-from FILE` gives each run its cost")
+    (tmp_path / "costs.jsonl").write_text(re.search(r"```\n(.*?)```", text[at:], re.S).group(1), encoding="utf-8")
+    block = next(b for b in SH.findall(text) if "--cost-from" in b)
+    lines = [line for line in block.splitlines() if line.startswith("loopmath ")]
+    assert "--rows rows.jsonl" in lines[0] and [line.split()[1] for line in lines[1:]] == ["experiment", "record",
+                                                                                          "describe"]
+    _result(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    _run(lines, tmp_path / "home", capsys)
+    (_, _, printed), = _run(["loopmath describe --json"], tmp_path / "home", capsys)
+    spent = json.loads(printed)["spent"]
+    assert spent["runs_usd"] > 0 and spent["unknown"] == 22, spent   # the two runs the file prices, of 24
 
 
 def test_the_page_states_cost_replicates_the_cap_and_what_is_withheld():
