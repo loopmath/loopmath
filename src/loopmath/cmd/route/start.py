@@ -266,5 +266,6 @@ def run(args: Any, app: Any) -> int:
                      "piece_settings": piece_settings(stored)})
     payload = {"schema": SCHEMA, "pick": args.pick, "choice": args.choice, "task": task.id, "rule": rule.name,
                "slate": slate["id"] if slate else None, "runs": runs}
-    text = [f"{r['run']}  {r['label']} ({r['source']})" for r in runs] + ([slate["id"]] if slate else [])
+    text = [f"{r['run']}  {r['label']} ({r['source']})" for r in runs] + ([f"slate: {slate['id']}"] if slate else [])
+    text.append("when the work is done: loopmath route finish --run RUN")
     return emit(args, payload, "\n".join(text))

@@ -101,6 +101,15 @@ def test_start_keeps_the_run_open_under_the_home_and_out_of_the_log(shell):
     assert runs_in_log(shell.app) == [x for x in runs_in_log(shell.app) if x["id"] != run["run"]]
 
 
+def test_start_text_names_the_run_its_workflow_and_what_comes_next(shell):
+    answer = shell.json(*PICK)
+    text = shell("route", "start", "--pick", answer["id"], "--choice", "goal")
+    goal = next(c for c in answer["choices"] if c["key"] == "goal")
+    first = text.splitlines()[0]
+    assert first.startswith("run_") and goal["label"] in first and first.endswith("(alternative)")
+    assert text.strip().splitlines()[-1] == "when the work is done: loopmath route finish --run RUN"
+
+
 def test_finish_writes_one_run_line_with_the_document(shell):
     _, out = started(shell)
     run = out["runs"][0]["run"]
