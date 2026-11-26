@@ -69,14 +69,31 @@ class Live:
     own_runs: int | None = None
 
 
+# The members of a fitted state that the carried search reads (`recommend.search`: `searchable`, `objective_for`,
+# `Tables`). `tests/ui/test_ui_search.py` checks the list against the search's source.
+SEARCH_READS = frozenset({"heads", "_task_parts", "_cached", "_score_support", "score_info", "effort_for",
+                          "price_offsets", "seat_rule"})
+
+
 class WithDraws:
     """A live belief as the carried calculation reads a fit. It gives the reads of the contract's `LiveBelief`, and
     the joint draws under the two names `recommend.engine` takes them by, `_predict_many` and `success_draws`, both
-    from `predict_with_draws`, so the bands, medians and rescue cost come from the belief's own draws. Nothing else
-    of the belief is reached: the search, which reads a fitted state's rows, does not run."""
+    from `predict_with_draws`, so the bands, medians and rescue cost come from the belief's own draws.
+
+    Where the live belief has a `state`, the fit that it reads (`contracts.interfaces.LiveBelief`), the members of it
+    that the carried search reads (`SEARCH_READS`) are taken from it as `route` takes them, `getattr(live, "state",
+    live)`, so the search runs on that fitted state as the carried builder runs it. Nothing else of the belief or its
+    state is reached. With no state, as with the fake, the search does not run."""
 
     def __init__(self, live: Any) -> None:
         self.live = live
+
+    def __getattr__(self, name: str) -> Any:
+        live = self.__dict__.get("live")  # read so, for a lookup before `__init__` has set it
+        core = getattr(live, "state", live)
+        if name in SEARCH_READS and core is not live:
+            return getattr(core, name)
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def predict(self, task: Any, config: Any, rule: Any = None, *, rescue_usd: float | None = None,
                 factors: Any = ()) -> Any:
