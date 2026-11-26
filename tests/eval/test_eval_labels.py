@@ -7,6 +7,8 @@ import csv
 import hashlib
 import io
 import json
+import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +27,18 @@ def ns(fit, **options) -> argparse.Namespace:
                 eval_command="labels next")
     base.update(options)
     return argparse.Namespace(**base)
+
+
+def run_labels(capsys, fit, **options):
+    """The labels handler that `score labels` keeps (`L.run`), on `ns` options. A refusal is exit 1 and its line on
+    stderr, as the command line gives it."""
+    try:
+        code = L.run(ns(fit, **options))
+    except C.ContractError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        code = 1
+    out, err = capsys.readouterr()
+    return code, out, err
 
 
 def neutral_runs(n_inputs: int = 12, **more) -> list[dict]:
@@ -195,6 +209,163 @@ def test_no_repeat_candidates_returns_the_share_to_the_main_draw(tmp_path):
     result = L.build(ns(fit.path, n=10, repeat_share=0.2))
     assert [row["kind"] for row in result.plan["assignments"]] == ["pilot"] * 10
     assert any(note.startswith("no repeats or overlaps") for note in result.report["notes"])
+
+
+def pair_key(row: dict) -> frozenset:
+    return frozenset((row["a"]["run"], row["b"]["run"]))
+
+
+def test_pairs_repeat_earlier_comparisons_in_the_other_order(tmp_path, capsys, value_file):
+    # Review 2 item 8: a live pool of the pairs this reviewer compared before, shown the other way round.
+    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(n_inputs=4), person_share=0.0)
+    runs, inputs = fit.fit.index["runs"], list(fit.fit.run_input)
+    (x0, x1, _), (y0, y1, _), (z0, z1, _), (v0, v1, w) = [[run for run, i in zip(runs, inputs) if i == n]
+                                                         for n in range(4)]
+    stamp = {"schema": C.SCHEMA_PAIRS, "rubric": "example@1", "observed_at": "2026-01-15T09:30:00-08:00",
+             "verdict": "a", "judge": "reviewer"}
+    C.write_lines(tmp_path / C.PAIRS_FILE, C.SCHEMA_PAIRS, [
+        dict(stamp, id="p1", a=x0, b=x1, call="c1", shown_first="a"),                 # x0 seen first
+        dict(stamp, id="p2", a=y0, b=y1, call="c2", shown_first="a"),                 # each seen first once
+        dict(stamp, id="p3", a=y1, b=y0, call="c3", shown_first="a"),
+        dict(stamp, id="p4", a=z0, b=z1, call="c4", shown_first=None),                # order not recorded
+        dict(stamp, id="p5", a=v0, b=v1, call="c5", shown_first="b"),                 # replaced: not read
+        dict(stamp, id="p6", a=v0, b=v1, call="c6", shown_first="a", replaces="p5"),  # v0 seen first
+        dict(stamp, id="p7", a=v0, b=w, call="c7", shown_first="a", judge="cheap"),   # another judge
+        dict(stamp, id="p8", a=v1, b=w, call="c8", shown_first="a", component="depth")])
+    pool = {frozenset(pair) for pair in ((x0, x1), (y0, y1), (z0, z1), (v0, v1))}
+    first: dict[frozenset, set] = {}
+    for seed in range(40):
+        rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.5, seed=seed)).plan["assignments"]
+        repeats = [row for row in rows if row["kind"] == "repeat"]
+        # A share of 5 and a pool of 4: every pair of the pool once, and the fifth goes to the main draw.
+        assert len(rows) == 10 and len(repeats) == 4 and {pair_key(row) for row in repeats} == pool
+        assert not pool & {pair_key(row) for row in rows if row["kind"] != "repeat"}
+        for row in repeats:
+            assert row["ask"] == "pair" and row["components"] == ["overall"] and row["reviewer"] == "reviewer"
+            assert row["inclusion_probability"] == 1.0 and row["scores"] == dict.fromkeys(C.LABEL_SCORES)
+            first.setdefault(pair_key(row), set()).add(row[row["shown_first"]]["run"])
+    assert first[frozenset((x0, x1))] == {x1} and first[frozenset((v0, v1))] == {v1}
+    assert first[frozenset((y0, y1))] == {y0, y1} and first[frozenset((z0, z1))] == {z0, z1}
+
+    # --repeat-share 0.2 of 10: two of the four, each with probability 1/2, as often as that says.
+    seen, seeds = dict.fromkeys(pool, 0), 200
+    for seed in range(seeds):
+        rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, seed=seed)).plan["assignments"]
+        repeats = [row for row in rows if row["kind"] == "repeat"]
+        assert len(rows) == 10 and len(repeats) == 2
+        assert all(row["inclusion_probability"] == pytest.approx(0.5) for row in repeats)
+        for row in repeats:
+            seen[pair_key(row)] += 1
+    assert max(abs(count / seeds - 0.5) for count in seen.values()) < 4.5 * np.sqrt(0.25 / seeds)
+    rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.0)).plan["assignments"]
+    assert [row["kind"] for row in rows] == ["pilot"] * 8                   # every new pair (12 less 4), no repeat
+    rows = L.build(ns(fit.path, ask="pairs", n=None, minutes=10, repeat_share=0.5)).plan["assignments"]
+    assert sum(row["kind"] == "repeat" for row in rows) == 4 and sum(row["minutes"] for row in rows) <= 10
+
+    # Repeats are on the components the plan compares: depth was compared on one pair, clarity on none.
+    rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, components=["depth"])).plan["assignments"]
+    repeats = [row for row in rows if row["kind"] == "repeat"]
+    assert len(rows) == 10 and len(repeats) == 1 and repeats[0]["components"] == ["depth"]
+    assert pair_key(repeats[0]) == frozenset((v1, w)) and repeats[0][repeats[0]["shown_first"]]["run"] == w
+    result = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, components=["clarity"]))
+    assert "repeat" not in result.report["kinds"]
+    assert any(note.startswith("no repeats or overlaps: this reviewer has compared no pair yet")
+               for note in result.report["notes"])
+
+    # Active mode asking for scores and pairs draws its repeats from the same pool.
+    plan = L.build(ns(fit.path, mode="active", ask="auto", n=20, repeat_share=0.2, value=str(value_file))).plan
+    assert {pair_key(row) for row in plan["assignments"] if row["kind"] == "repeat"} == pool
+    plan = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.5)).plan
+    repeat = next(row["id"] for row in plan["assignments"] if row["kind"] == "repeat")
+    code, out, _ = run_labels(capsys, fit.path, n=10, ask="pairs", repeat_share=0.5, explain=repeat)
+    assert code == 0 and "a repeat of a pair this reviewer compared before" in out
+
+
+def two_arm_runs(n_inputs: int) -> list[dict]:
+    """Neutral runs of the first two arms of the example only."""
+    rows = testing.example_runs(n_inputs=n_inputs)
+    keep = list(dict.fromkeys(row["arm"] for row in rows))[:2]
+    return [C.validate_run(dict(row, run=f"r{n:03d}", refs={"input": row["refs"]["input"],
+                                                             "output": f"outputs/r{n:03d}"}))
+            for n, row in enumerate([row for row in rows if row["arm"] in keep], 1)]
+
+
+def one_comparison(folder: Path) -> None:
+    """One live comparison by the reviewer: r001 against r002 on overall, r001 shown first."""
+    C.write_lines(folder / C.PAIRS_FILE, C.SCHEMA_PAIRS, [
+        {"schema": C.SCHEMA_PAIRS, "id": "p1", "a": "r001", "b": "r002", "judge": "reviewer", "call": "c1",
+         "shown_first": "a", "verdict": "tie", "rubric": "example@1", "observed_at": "2026-01-15T09:30:00-08:00"}])
+
+
+def test_a_plan_can_be_repeats_only_and_refuses_when_neither_draw_supplies(tmp_path, capsys, value_file):
+    # F1 review: with every pair compared, a first pass still gets its repeats (the main draw is empty).
+    fit = testing.build_fit(tmp_path / "fit.json", runs=two_arm_runs(1), person_share=0.0)
+    assert fit.fit.index["runs"] == ["r001", "r002"]
+    one_comparison(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)          # no division by zero on an empty main draw
+        for mode, value in (("pilot", None), ("active", None), ("active", str(value_file))):
+            for budget, noun in (({"n": 10}, "assignments"), ({"n": None, "minutes": 10}, "minutes")):
+                for seed in range(3):
+                    result = L.build(ns(fit.path, mode=mode, ask="pairs", repeat_share=0.2, seed=seed, value=value,
+                                        **budget))
+                    # A share of 2 assignments (or minutes) and a pool of one pair of 1 minute: that pair, surely.
+                    [row] = result.plan["assignments"]
+                    assert row["kind"] == "repeat" and row["inclusion_probability"] == 1.0 and row["minutes"] == 1
+                    assert pair_key(row) == {"r001", "r002"} and row[row["shown_first"]]["run"] == "r002"
+                    assert result.report["candidates"]["assignments"] == 0
+                    assert (f'no new pair is left for "reviewer" to label, so the plan asks repeats only: the 9 '
+                            f"{noun} left for the main draw are not spent") in result.report["notes"]
+    code, out, _ = run_labels(capsys, fit.path, ask="pairs", n=10, repeat_share=0.2)
+    assert code == 0 and "1 assignments for reviewer (1 repeat)" in out
+    # With --overlap the share is not cut to the pool, and an overlap needs a new assignment: one repeat only.
+    other = testing.build_fit(tmp_path / "two" / "fit.json", runs=two_arm_runs(1), person_share=0.0,
+                              judges=two_person_judges())
+    one_comparison(tmp_path / "two")
+    for mode in ("pilot", "active"):
+        result = L.build(ns(other.path, mode=mode, ask="pairs", n=10, repeat_share=0.2, reviewer="reviewer",
+                            overlap="second"))
+        assert result.report["kinds"] == {"repeat": 1}
+        assert any(note.endswith('no overlap for "second" either (an overlap repeats a new assignment of this plan)')
+                   for note in result.report["notes"])
+
+    # Neither draw can supply: a share of 0, or one that rounds to no repeat. Nothing is written.
+    refusal = ('error: eval labels next: candidates: no new pair is left for "reviewer" to label, and the repeat '
+               "share pays for no repeat; raise --repeat-share or the budget to ask repeats, widen --components "
+               "or --arms, name another reviewer, or add judge readings and fit again\n")
+    out_file = tmp_path / "plan.json"
+    for mode in ("pilot", "active"):
+        for options in ({"n": 10, "repeat_share": 0.0}, {"n": 2, "repeat_share": 0.2},
+                        {"minutes": 10.0, "repeat_share": 0.0}):
+            code, out, err = run_labels(capsys, fit.path, ask="pairs", mode=mode, **options, out=out_file)
+            assert (code, out, err) == (1, "", refusal) and not out_file.exists()
+    # No new pair and no repeat candidate (one arm has no pair at all): the refusal it always was.
+    code, _, err = run_labels(capsys, fit.path, ask="pairs", n=10, arms=[arm_of(fit.fit)["r001"]])
+    assert (code, err) == (1, 'error: eval labels next: candidates: no pair is left for "reviewer" to label; widen '
+                              "--components or --arms, name another reviewer, or add judge readings and fit again\n")
+
+    # A count budget rounded wholly to repeats: 11 new pairs and 1 repeat, --n 1 with a share of 0.75.
+    folder = tmp_path / "four"
+    folder.mkdir()
+    fit = testing.build_fit(folder / "fit.json", runs=neutral_runs(n_inputs=4), person_share=0.0)
+    one_comparison(folder)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        for mode in ("pilot", "active"):
+            result = L.build(ns(fit.path, mode=mode, ask="pairs", n=1, repeat_share=0.75))
+            assert result.report["candidates"]["assignments"] == 11 and result.report["candidates"]["repeats"] == 1
+            [row] = result.plan["assignments"]
+            assert row["kind"] == "repeat" and row["inclusion_probability"] == 1.0
+            assert pair_key(row) == {"r001", "r002"} and row[row["shown_first"]]["run"] == "r002"
+            assert ("the repeat share takes the whole budget once rounded, so the plan asks repeats only"
+                    in result.report["notes"])
+            # A share of 0.25 rounds to no repeat: one new pair. A share of 0.75 of 2 rounds to 2, the pool caps
+            # it at 1: one repeat and one new pair.
+            rows = L.build(ns(fit.path, mode=mode, ask="pairs", n=1, repeat_share=0.25)).plan["assignments"]
+            assert len(rows) == 1 and rows[0]["kind"] != "repeat" and pair_key(rows[0]) != {"r001", "r002"}
+            rows = L.build(ns(fit.path, mode=mode, ask="pairs", n=2, repeat_share=0.75)).plan["assignments"]
+            assert sorted(row["kind"] == "repeat" for row in rows) == [False, True]
+            assert [pair_key(row) for row in rows if row["kind"] != "repeat"] != [{"r001", "r002"}]
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -399,6 +570,35 @@ def test_ids_follow_what_the_assignments_ask(built):
     one = L.build(ns(built.path, n=6, seed=1)).plan
     other = L.build(ns(built.path, n=6, seed=1, repeat_share=0.0)).plan
     assert {row["id"] for row in one["assignments"]}.isdisjoint(row["id"] for row in other["assignments"])
+
+
+def value_with(tmp_path, objective: dict) -> Path:
+    value = dict(testing.example_value(gated=False), objective=objective)
+    return C.write_document(tmp_path / f"value-{objective['kind']}.json", C.validate_value(value))
+
+
+def test_a_cost_cap_decides_which_arms_a_label_can_change(tmp_path, capsys, value_file):
+    # Posterior sd 0.1: wide enough that the best arm is in doubt.
+    built = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), posterior_sd=0.1, person_share=0.0)
+    costs = sorted(arm["cost_usd"] for arm in built.fit["arms"])
+    assert costs[0] < costs[1]
+    under = value_with(tmp_path, {"kind": "best_under_cost", "cost_cap_usd": costs[0] / 2})
+    code, out, err = run_labels(capsys, built.path, mode="active", n=6, value=str(under))
+    assert code == 1 and out == ""
+    assert err == (f"error: eval labels next: --value: every arm costs more than the cost cap of {costs[0] / 2:g} USD, "
+                   "so no arm can be picked; raise objective.cost_cap_usd in the value file, or use --mode pilot\n")
+    # One arm under the cap: the pick is settled, so there is no loss and no label is worth anything to it.
+    one = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_with(
+        tmp_path, {"kind": "best_under_cost", "cost_cap_usd": (costs[0] + costs[1]) / 2}))))
+    assert one.report["expected_loss"] == 0.0
+    assert all(row["scores"]["decision_weight"] == 0.0 for row in one.plan["assignments"])
+    # Every arm under the cap: the same loss as with no cap.
+    every = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_with(
+        tmp_path, {"kind": "best_under_cost", "cost_cap_usd": costs[-1] * 2}))))
+    free = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_file)))
+    assert every.report["expected_loss"] == free.report["expected_loss"] > 0
+    assert all(0 <= row["scores"]["decision_weight"] <= free.report["expected_loss"]
+               for row in free.plan["assignments"])
 
 
 # ---------------------------------------------------------------------------------------------------
