@@ -295,20 +295,12 @@ def test_a_frontier_never_changes_strategy(tmp_path):
         C.ask(old_store, old["frontier"], strategy="adaptive-blocks")
 
 
-def test_cli_init_options_and_text_report(tmp_path):
-    from tests.frontier.test_frontier_smoke import cli
-
-    tasks, settings = tmp_path / "tasks.jsonl", tmp_path / "settings.toml"
-    tasks.write_text("".join(f'{{"id":"task-{i}"}}\n' for i in range(6)))
-    settings.write_text('[[settings]]\nname="a"\nmodel="fake-model"\neffort="high"\n'
-                        '[[settings]]\nname="b"\nmodel="claude-haiku-5-5"\neffort="low"\n')
-    store = Store(tmp_path / "cli-store")
-    done, result = cli(store, "init", "--tasks", str(tasks), "--settings", str(settings), "--budget", "100",
-                       "--task-rule", "balanced", "--pair-cap", "2", "--run-budgets", "0.1:10:5")
-    assert done.returncode == 0, done.stderr
-    rec = R.load(store, result["frontier"])
+def test_initialize_stores_a_given_task_rule_pair_cap_and_run_budget_grid(tmp_path):
+    """What the removed `frontier init --task-rule balanced --pair-cap 2 --run-budgets 0.1:10:5` handed to
+    initialize reaches the saved frontier. The refusal of a pair cap under kg+random is in
+    test_init_refuses_bad_settings."""
+    store, rec = make(tmp_path, n_tasks=6, budget=100.0, policy={"tasks": "balanced", "pair_cap": 2},
+                      run_budgets=blocks.budget_grid(0.1, 10, 5))
+    rec = R.load(store, rec["frontier"])
     assert rec["config"]["policy"]["tasks"] == "balanced" and rec["config"]["policy"]["pair_cap"] == 2
     assert rec["config"]["run_budgets"] == blocks.budget_grid(0.1, 10, 5)
-    bad, error = cli(store, "init", "--tasks", str(tasks), "--settings", str(settings), "--budget", "100",
-                     "--strategy", "kg+random", "--pair-cap", "2")
-    assert bad.returncode != 0 and "apply to" in json.dumps(error)
