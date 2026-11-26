@@ -35,8 +35,9 @@ same steps with `loopmath guide check`.
    [`experiment.json`](examples/integration/experiment.json).
 2. Write an adapter: a function from one finished run of your runner to one row. The example's is
    [`adapter.py`](examples/integration/adapter.py), about 20 lines.
-3. Write the loop: ask `next`, make the runs it lists, record their rows, ask again, until it says stop. The
-   example's is [`loop.py`](examples/integration/loop.py), about 30 lines.
+3. Write the loop: record the results saved before a restart, then ask `next`, make the runs it lists, record
+   their rows, ask again, until it says stop. The example's is [`loop.py`](examples/integration/loop.py), about
+   30 lines.
 4. Read the verdict, and write what you decided with `next act`.
 
 ## The example, start to end
@@ -193,9 +194,9 @@ Name the judges in the input file (`"judges": [{"id": "j1", "by": "model", "scor
 score lines with `loopmath score add FILE`. While scores are out, `next` may hand out more runs, or answer
 `wait` with the runs it waits on. `loopmath guide late-scores` says the rest.
 
-A correction is a score line on the same run, with `replaces` naming the reading it corrects. A score that came
-on the row has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the example's first row from 0.625
-to 0.75:
+A correction is a score line on the same run, with `replaces` naming the reading it corrects, and with that
+reading's `call`, `rubric` and `criterion` when it has them. A score that came on the row has none of them, and
+has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the example's first row from 0.625 to 0.75:
 
 ```json
 {"schema": "loopmath.log/0.1", "kind": "score", "id": "s-fix-run_16110ba45751", "run": "run_16110ba45751", "judge": "outcome", "name": "quality", "value": 0.75, "scale": "fraction", "at": "2026-11-03T09:00:00+00:00", "replaces": "run_16110ba45751#outcome/outcome/quality"}
@@ -214,10 +215,10 @@ loopmath next --experiment plan-first --take --by runner-1 --json
 ```
 
 A run that was taken is not handed out to another runner. When others hold every run there is to hand out, the
-answer is a `wait` (schema `loopmath.next/1`), with the runs they took in `wait.blocking`. A take is a line in
-the log, so the runners must read one log: one folder for all of them, or each reading the folders the others
-write, with `--log DIR` once for each folder. Each runner writes only to its first folder. Runners whose logs do
-not meet are handed the same runs.
+answer is a `wait` (schema `loopmath.next/1`), with the runs they took in `wait.blocking`. Takes keep each
+other out only among runners that write to one log folder, so every runner puts the same writable folder first,
+with `--log DIR`: each runner writes only to its first folder, and more `--log` folders only add history.
+Runners that write to different folders are handed the same runs, even when each reads the others' folders.
 
 ## What your runner must provide
 
@@ -225,8 +226,10 @@ not meet are handed the same runs.
   has ended, or there is a way to wait for it.
 - **Fixed task ids.** The same id is the same task, with the same inputs, on every run.
 - **Config as data.** A candidate's parts say everything that changes what a run does. Nothing that changes it
-  lives outside them. A part a candidate does not list is the base's: the `parts` of a handed out run list only
-  the candidate's own, so the runner runs the base's parts with those in their place.
+  lives outside them. A candidate that lists parts takes the base's for a part it does not list: the `parts` of
+  a handed out run list only the candidate's own, so the runner runs the base's parts with those in their place.
+  A candidate that lists none is a config of its own: its `parts` are `{}`, and the runner runs the config named
+  in `arm` as it is, with nothing of the base's.
 - **A cost.** The dollars of each run, or "not known".
 - **A score.** For each run, from its tests, from judges or from a person, now or later.
 - **A place to keep the ticket.** The run that `next` handed out, or at least its id, travels with the run to

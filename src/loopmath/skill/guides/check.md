@@ -9,7 +9,7 @@ The members of every file and line named here are in `loopmath guide files`. Do 
 ## What you need first
 
 - A task set: the ids of the tasks a run can be made on, such as `t1` to `t24`.
-- The config the user runs today (the base) and the new one (the candidate). Each has a name. It may list its parts, such as `{"prompt": "v2"}` or `{"model": "M", "effort": "high"}`. A part the candidate does not list is the base's.
+- The config the user runs today (the base) and the new one (the candidate). Each has a name. It may list its parts, such as `{"prompt": "v2"}` or `{"model": "M", "effort": "high"}`, and then a part it does not list is the base's. A candidate that lists no parts is a config of its own, known by its name, and nothing of the base's goes into it.
 - A way to make one run of a config on a task, and to learn what it scored and what it cost in dollars.
 - What counts as better: a score (a fraction from 0 to 1, or a range such as 1 to 5) and a goal.
 
@@ -49,7 +49,7 @@ loopmath next --experiment prompt-v2 --json
 
 Read `action`. It is `run`, `wait` or `stop`.
 
-With `run`, the answer lists `runs`. Make each one: the candidate named in `arm`, on the task `task_id`. `parts` holds only the parts the candidate lists; run the base's parts with those in their place, since a part the candidate does not list is the base's. Then write one row for each run, as JSON lines in a file, and record them:
+With `run`, the answer lists `runs`. Make each one: the candidate named in `arm`, on the task `task_id`. `parts` holds only the parts the candidate lists. When it holds some, run the base's parts with those in their place, since a part the candidate does not list is the base's. When it is `{}`, the candidate lists none: run the config named in `arm` as it is, with nothing of the base's. Then write one row for each run, as JSON lines in a file, and record them:
 
 ```json
 {"schema": "loopmath.harness-runs/0.1", "id": "run_4f0097dadf1d", "experiment": "prompt-v2", "task_id": "t1", "arm": "old", "pair": "t1#1", "chosen": {"by": "plan", "p": null, "predicted": null}, "status": "done", "outcome": {"score": 0.62, "scale": "fraction"}, "cost": {"usd": 0.11}, "started_at": "2026-11-25T10:00:00-08:00", "ended_at": "2026-11-25T10:02:00-08:00"}
@@ -113,7 +113,7 @@ Two runners that ask `next` at the same time get the same runs. To share the wor
 loopmath next --experiment prompt-v2 --take --by runner-1 --json
 ```
 
-Use the ids it prints. A run that was taken is not handed out to anyone else. When others hold every run there is to hand out, the answer is `wait`, with the runs they took in `wait.blocking`. A take is a line in the log, so the runners must read one log: one folder for all of them, or each reading the folders the others write with `--log`. Runners whose logs do not meet are handed the same runs.
+Use the ids it prints. A run that was taken is not handed out to anyone else. When others hold every run there is to hand out, the answer is `wait`, with the runs they took in `wait.blocking`. Takes keep each other out only among runners that write to one log folder, so every runner puts the same writable folder first in `--log`; more `--log` folders only add history. Runners that write to different folders are handed the same runs, even when each reads the others' folders.
 
 ## Rules that always hold
 

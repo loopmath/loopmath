@@ -1,9 +1,10 @@
 """What the guides, the README and `docs/integration.md` say a command does, held to what it does.
 
 Each test reads a page's words and runs the command line of 0.5 in this process, on a root folder of its own, to
-show that the words hold: failed runs and the score's direction, the parts of a handed out run, readings of several
-calls, rows the experiment does not list, what a shared file holds, taking work, the forms of an outcome, a made up
-study's fit and the two kinds of label plan, what a rebuild makes, and the exit codes.
+show that the words hold: failed runs and the score's direction, the parts of a handed out run and of a candidate
+with none, readings of several calls and their correction, rows the experiment does not list, what a shared file
+holds, taking work, two takes at once, the forms of an outcome, a made up study's fit and the two kinds of label
+plan, what a rebuild makes, and the exit codes.
 """
 
 from __future__ import annotations
@@ -11,13 +12,19 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from loopmath import cmd
 from loopmath.app import build
+from loopmath.contracts import project, testing
+from loopmath.contracts import readings as rd
+from loopmath.contracts.canon import canonical
 from loopmath.contracts.experiment import EXPERIMENT_KEY, from_input
 from loopmath.skill import guide
 
@@ -129,15 +136,29 @@ def test_a_run_is_accepted_at_accept_at_or_better_in_the_score_s_direction(tmp_p
 
 
 def test_a_handed_out_run_lists_only_the_candidate_s_own_parts(tmp_path):
-    for words in (page("check"), page("files"), flat(INTEGRATION)):
-        assert "a part the candidate does not list is the base's" in words.lower() \
-            or "a part a candidate does not list is the base's" in words.lower()
+    assert "and then a part it does not list is the base's" in page("check")
+    assert "When a candidate lists parts, a part it does not list is the base's" in page("files")
+    assert "A candidate that lists parts takes the base's for a part it does not list" in flat(INTEGRATION)
     assert "run the base's parts with" in page("check") and "run the base's parts with" in page("files")
     given = experiment(candidates=[{"name": "old", "base": True, "parts": {"model": "m-1", "prompt": "v1"}},
                                    {"name": "new", "parts": {"prompt": "v2"}}])
     runs = define(tmp_path / "home", given)
     parts = {run["arm"]: run["parts"] for run in runs}
     assert parts == {"old": {"model": "m-1", "prompt": "v1"}, "new": {"prompt": "v2"}}
+
+
+def test_a_candidate_that_lists_no_parts_is_a_config_of_its_own(tmp_path):
+    for words in (page("check"), page("files"), flat(INTEGRATION)):
+        assert "the config named in `arm` as it is, with nothing of the base's" in words
+    assert "A candidate that lists no parts is a config of its own" in page("check") and \
+        "A candidate that lists no parts is a config of its own" in page("frontier")
+    assert "a candidate that lists none is a config of its own" in page("files")
+    given = experiment(candidates=[{"name": "std", "base": True, "parts": {"model": "m-1", "prompt": "standard"}},
+                                   {"name": "boxed"}])
+    runs = define(tmp_path / "home", given)
+    assert {run["arm"]: run["parts"] for run in runs} == {"std": {"model": "m-1", "prompt": "standard"}, "boxed": {}}
+    rests = js(tmp_path / "home", "next", "--experiment", "x1")["rests_on"]["candidates"]
+    assert rests["boxed"]["pooled_with"] == [] and rests["std"]["pooled_with"] == []  # not the base under a name
 
 
 def test_readings_of_different_calls_are_pooled_and_within_one_call_the_newest_is_used(tmp_path):
@@ -168,6 +189,42 @@ def test_readings_of_different_calls_are_pooled_and_within_one_call_the_newest_i
     assert runs_shown[two]["quality"] == pytest.approx(0.8)
 
 
+def test_a_correction_copies_the_call_rubric_and_criterion_of_the_reading_it_corrects(tmp_path):
+    words = page("late-scores")
+    assert "with that reading's `call`, `rubric` and `criterion` when it has them" in words
+    assert "drops the 0.2 too, and quality is 0.6, not 0.4" in words
+    assert "Copy that reading's `call`, `rubric` and `criterion` beside it, when it has them" in page("files")
+    assert "the `call`, `rubric` and `criterion` of the reading it corrects" in page("files")
+    assert "reading's `call`, `rubric` and `criterion` when it has them. A score that came on the row has none of " \
+        "them" in flat(INTEGRATION)
+    home = tmp_path / "home"
+    runs = define(home, experiment(judges=[{"id": "j1", "by": "model", "score": "quality"}]))[:3]
+    assert record(home, [row(runs[0]), row(runs[1]), row(runs[2], {"score": 0.5})])[0] == 0
+
+    def reading(ident: str, run: str, value: float, at: str, **more) -> dict:
+        return {"schema": "loopmath.log/0.1", "kind": "score", "id": ident, "run": run, "judge": "j1",
+                "name": "quality", "value": value, "scale": "fraction", "at": at, **more}
+
+    lines = []
+    for n, run in enumerate((runs[0]["id"], runs[1]["id"])):
+        lines += [reading(f"a{n}", run, 0.2, "2026-11-25T11:00:00-08:00"),
+                  reading(f"b{n}", run, 0.8, "2026-11-25T11:01:00-08:00", call="again", rubric="r-1")]
+    lines += [reading("fix0", runs[0]["id"], 0.6, "2026-11-25T12:00:00-08:00", replaces="b0", call="again",
+                      rubric="r-1"),
+              reading("fix1", runs[1]["id"], 0.6, "2026-11-25T12:00:00-08:00", replaces="b1")]
+    assert lm(home, "score", "add", write(home / "scores.jsonl", lines))[0] == 0
+    runs_shown = shown(home)
+    used = {r["id"]: r["used"] for run in runs_shown.values() for r in run["readings"]}
+    assert (used["a0"], used["b0"], used["fix0"]) == (True, False, True)
+    assert runs_shown[runs[0]["id"]]["quality"] == pytest.approx(0.4)  # the 0.2 of the other call still counts
+    assert (used["a1"], used["b1"], used["fix1"]) == (False, False, True)
+    assert runs_shown[runs[1]["id"]]["quality"] == pytest.approx(0.6)  # left out, the call dropped the 0.2 too
+    on_row = js(home, "score", "show", "--experiment", "x1")["runs"]
+    on_row = next(r for r in on_row if r["id"] == runs[2]["id"])["readings"]
+    assert [r["id"] for r in on_row] == [f"{runs[2]['id']}#outcome/outcome/quality"]
+    assert all(r.get(key) is None for r in on_row for key in ("call", "rubric", "criterion"))
+
+
 def test_three_kinds_of_row_the_experiment_does_not_list(tmp_path):
     words = flat(INTEGRATION)
     assert "**A candidate the experiment does not list:** the run counts at once" in words
@@ -195,7 +252,9 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
         assert left in words and "A private model, workflow or step name that looks like an identifier travels as " \
             "written" in words
         assert "Run, task, repository and slate ids and the organization are always salted hashes" in words
-        assert "node and attempt ids are renumbered" in words and "so a path never goes in as written" in words
+        assert "node and attempt ids are renumbered" in words and "a path never goes in" not in words
+        assert "a short subtype of identifier segments goes in as written, a relative file name such as " \
+            "`configs/release.toml` included; any other subtype goes in hashed, whole or segment by segment" in words
         assert "no text, names or paths" not in words
     home = tmp_path / "home"
     given = experiment(id="exp-zq-name", tasks={"ids": ["task-zq-1", "task-zq-2"]},
@@ -212,11 +271,30 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
                  "task-zq-1", "task-zq-2", runs[0]["id"], runs[1]["id"], AT, END):
         assert gone not in out, gone
     assert (home / "share" / "salt").is_file()  # the secret of the salted hashes is made in the root folder
+    subtypes = {"configs/release.toml": "configs/release.toml", "/etc/release.toml": r"h_[0-9a-f]{16}",
+                "my configs/release.toml": r"h_[0-9a-f]{16}/release\.toml"}
+    for n, subtype in enumerate(subtypes):  # runs with an OCP document whose task has a subtype
+        ident = f"run_sub00000000{n}"
+        doc = project.project_run(testing.a_row(ident), None, rd.of_run(testing.a_row(ident), None, ()),
+                                  testing.table())
+        doc["run"]["id"], doc["run"]["task"]["subtype"] = ident, subtype
+        sha = build(home=home).log.attach(canonical(doc).encode())
+        assert record(home, [testing.a_row(ident, outcome={"score": 0.5}, document={"sha256": sha})])[0] == 0
+    code, out, err = lm(home, "prior", "export", "--preview", "--json")
+    got = set(re.findall(r'"subtype": "([^"]*)"', json.dumps(json.loads(out))))
+    assert code == 0 and len(got) == 3, err
+    assert all(any(re.fullmatch(shape, one) for one in got) for shape in subtypes.values()), got
 
 
 def test_taking_work_shares_it_only_among_runners_that_read_one_log(tmp_path):
     for words in (page("check"), page("files"), flat(INTEGRATION)):
-        assert "`wait.blocking`" in words and "handed the same runs" in words
+        assert "`wait.blocking`" in words and "only among runners that write to one" in words
+        assert "Runners that write to different folders are handed the same runs, even when each reads the others' " \
+            "folders" in words
+        assert "the folders the others write" not in words and "do not meet" not in words
+    assert "every runner puts the same writable folder first in `--log`" in page("check").lower()
+    assert "every runner puts the same writable folder first in `--log`" in page("files")
+    assert "every runner puts the same writable folder first, with `--log DIR`" in flat(INTEGRATION)
     assert "With `--take`, when it took runs, the schema is `loopmath.take/1`" in page("files")
     one, two = tmp_path / "one", tmp_path / "two"
     define(one, experiment())
@@ -234,6 +312,75 @@ def test_taking_work_shares_it_only_among_runners_that_read_one_log(tmp_path):
     assert set(joined["wait"]["blocking"]) >= {f"{arm}/{task}/{pair}" for task, arm, pair in keys(took["runs"])}
     again = js(one, "next", "--experiment", "x1", "--take", "--by", "r4")
     assert (again["schema"], again["action"]) == ("loopmath.next/1", "wait") and again["wait"]["blocking"]
+
+
+TAKER = """
+import sys, time
+from pathlib import Path
+from loopmath import cmd
+from loopmath.app import build
+from loopmath.log import folder
+
+me, other, sync, home, *argv = sys.argv[1:]
+sync, append, plan = Path(sync), folder.FolderLog.append, folder.lines.plan_append
+
+
+def arrived(self, new, expect=None):
+    (sync / (me + ".arrived")).touch()
+    return append(self, new, expect)
+
+
+def checked(before, new, once):
+    (sync / (me + ".checked")).touch()
+    seen, end = None, time.time() + 60
+    while time.time() < end and not (sync / (other + ".checked")).exists():
+        if (sync / (other + ".arrived")).exists():
+            seen = seen or time.time()
+            if time.time() - seen > 3:
+                break
+        time.sleep(0.02)
+    return plan(before, new, once)
+
+
+folder.FolderLog.append, folder.lines.plan_append = arrived, checked
+sys.exit(cmd.main(argv, build(home=Path(home))))
+"""  # one `next --take` that waits, after it checked the log and before it writes, for the other take to check too
+
+
+@pytest.mark.parametrize("firsts", [("A", "B"), ("A", "A")])
+def test_two_takes_at_once_keep_each_other_out_only_when_they_write_to_one_folder(tmp_path, firsts):
+    folders = {"A": tmp_path / "A", "B": tmp_path / "B"}
+    (tmp_path / "input.json").write_text(json.dumps(experiment()), encoding="utf-8")
+    for made in (tmp_path / "h0", *folders.values()):
+        made.mkdir()
+    assert lm(tmp_path / "h0", "experiment", "define", "--file", str(tmp_path / "input.json"), "--log",
+              str(folders["A"]))[0] == 0
+    sync = tmp_path / "sync"
+    sync.mkdir()
+    takers = []
+    for me, other, first in (("r1", "r2", firsts[0]), ("r2", "r1", firsts[1])):
+        (tmp_path / me).mkdir()
+        (tmp_path / me / "config.toml").write_text(f'[log]\nwriter = "{me}"\n', encoding="utf-8")
+        order = sorted(folders, key=lambda name: name != first)  # its first folder, then the other
+        logs = [arg for name in order for arg in ("--log", str(folders[name]))]
+        takers.append(subprocess.Popen(
+            [sys.executable, "-c", TAKER, me, other, str(sync), str(tmp_path / me), "next", "--experiment", "x1",
+             "--take", "--by", me, *logs, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONDONTWRITEBYTECODE": "1",
+                 "LOOPMATH_NO_UPDATE_CHECK": "1"}))
+    answers = []
+    for taker in takers:
+        out, err = taker.communicate(timeout=180)
+        assert taker.returncode == 0, err
+        answers.append(json.loads(out))
+    keys = [{(run["task_id"], run["arm"], run["pair"]) for run in answer.get("runs") or []} for answer in answers]
+    if firsts == ("A", "B"):  # each reads both folders and writes to its own: both take the same runs
+        assert [a["schema"] for a in answers] == ["loopmath.take/1"] * 2 and keys[0] == keys[1] and keys[0]
+    else:  # one folder, one lock: one takes, the other waits on the runs it took
+        took, waits = sorted(answers, key=lambda answer: answer["action"])
+        assert (took["schema"], waits["schema"], waits["action"]) == ("loopmath.take/1", "loopmath.next/1", "wait")
+        held = {f"{run['arm']}/{run['task_id']}/{run['pair']}" for run in took["runs"]}
+        assert held and set(waits["wait"]["blocking"]) >= held
 
 
 def test_the_forms_of_an_outcome_the_files_guide_shows(tmp_path):

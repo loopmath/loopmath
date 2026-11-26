@@ -20,7 +20,7 @@ For `loopmath experiment define --file FILE`. A member that is not known is refu
 |---|---|
 | `id` | the experiment's name, never a path |
 | `tasks` | `ids`, the tasks a run can be made on; `held_back`, tasks no candidate is tuned on; `ref`, what the set is called |
-| `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best`. A part a candidate does not list is the base's |
+| `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best`. When a candidate lists parts, a part it does not list is the base's; a candidate that lists none is a config of its own |
 | `goal` | `kind`: `best_under_cost` (with or without `cost_cap_usd`), `cheapest_within_margin` (with `margin`) or `cost_per_accepted` (with `accept_at`); and `score`, the score it reads. `margin` and `accept_at` are in the units of the score. A run is accepted at `accept_at` or better: at or above it when higher is better, at or below it when lower is better |
 | `scoring` | each score: `name`, `scale` (`fraction`, 0 to 1, or `linear` with a `range`), `better` (`higher`, the default, or `lower`) |
 | `judges` | each `{id, by, score}`, `by` being `model`, `person` or `program`. With none there is one, `outcome`: the score on the row |
@@ -62,14 +62,14 @@ Each run in `runs`:
 |---|---|
 | `id` | the run's id. Write it as the row's `id` |
 | `experiment`, `task_id`, `arm`, `pair` | copy each into the row. `arm` is the candidate |
-| `parts` | the parts the candidate lists, and only those. A part it does not list is the base's: run the base's parts with these in their place |
+| `parts` | the parts the candidate lists, and only those. When there are some, a part it does not list is the base's: run the base's parts with these in their place. `{}`: the candidate lists none, so run the config named in `arm` as it is, with nothing of the base's |
 | `purpose` | `search`, `sharpen` or `held_back` |
 | `chosen` | `{by, p, predicted}`; copy it into the row |
 | `replaces` | the failed run this one takes the place of, else null; copy it into the row |
 | `judges` | the judges whose scores are wanted |
 | `person` | true when a person is among them |
 
-With `--take`, when it took runs, the schema is `loopmath.take/1`, and `runs` are the runs taken. When it took none, the answer is a plain one, schema `loopmath.next/1`: `wait` when others hold every run there is to hand out, with the runs they took in `wait.blocking`, or `stop`. A take is a decision line in the log, so runners share work only when each reads the log folder the others write their takes to: one folder for all, or each other's folders with `--log`. Runners that cannot read each other's takes are handed the same runs.
+With `--take`, when it took runs, the schema is `loopmath.take/1`, and `runs` are the runs taken. When it took none, the answer is a plain one, schema `loopmath.next/1`: `wait` when others hold every run there is to hand out, with the runs they took in `wait.blocking`, or `stop`. A take is a decision line written to the first log folder, under that folder's lock, so takes keep each other out only among runners that write to one folder: every runner puts the same writable folder first in `--log`, and more folders only add history. Runners that write to different folders are handed the same runs, even when each reads the others' folders.
 
 ## The row: one run
 
@@ -106,12 +106,12 @@ For `loopmath score add FILE`, with `-` for standard input. Schema `loopmath.log
 | `criterion` | one criterion of the score. With none, the reading is the total |
 | `sd` | the judge's own uncertainty, on the value's scale |
 | `call` | one request to the judge. A second request has another `call`; the readings of different calls are pooled |
-| `replaces` | the id of the reading this one corrects |
+| `replaces` | the id of the reading this one corrects. Copy that reading's `call`, `rubric` and `criterion` beside it, when it has them |
 | `cost` | `usd` the reading cost, or `minutes` a person took |
 | `rubric` | the rubric and its version |
 | `study` | a judge study's id. Such a reading is never evidence for an experiment |
 
-Readings of different calls of a judge are pooled: each counts. Within one call, rubric and criterion, the newest reading is used. A reading named by another's `replaces` is not used, so a correction is a score line with `replaces`. A score on a row has the id `RUN#outcome/JUDGE/NAME`, such as `run_4f0097dadf1d#outcome/outcome/quality`; `loopmath score show --experiment ID --json` lists the id of every reading. A judge's criteria make its total, weighted by `criteria`.
+Readings of different calls of a judge are pooled: each counts. Within one call, rubric and criterion, the newest reading is used. A reading named by another's `replaces` is not used, so a correction is a score line with `replaces` and the `call`, `rubric` and `criterion` of the reading it corrects; without them, it also takes the place of the newest reading of its own call, rubric and criterion. A score on a row has the id `RUN#outcome/JUDGE/NAME`, such as `run_4f0097dadf1d#outcome/outcome/quality`; `loopmath score show --experiment ID --json` lists the id of every reading. A judge's criteria make its total, weighted by `criteria`.
 
 ## The decision line
 

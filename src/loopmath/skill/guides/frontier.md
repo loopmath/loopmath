@@ -26,7 +26,7 @@ loopmath experiment define --file models.json
 
 - **With a base** (`"base": true` on the config the user runs today), the verdict is `adopt` or `keep`, against it.
 - **With no base**, the verdict is `best`: the best candidate under the goal. The answer says that no base was named.
-- A part a candidate does not list is the same as the base's.
+- A part a candidate does not list is the same as the base's. A candidate that lists no parts is a config of its own, known by its name.
 - Two candidates with other names and the same parts are one candidate to the belief. Every answer warns about it.
 - Two parts that always change together cannot be told apart by the runs. When they are a `model` and an `effort`, each keeps a term of its own, since loopmath knows how far each can move quality. Other parts are fitted as one term, and every answer says so.
 

@@ -10,8 +10,8 @@
 - a `json` block is a row of the example log, or a score line on one of its runs. The correction the guide shows,
   recorded, takes the place of the row's score, and the run and its dollars still count once;
 - the loop started again after it stopped makes no run, and the adapter run again gives the same rows. Started
-  again after a run ended but before it was recorded, the loop reads that run's saved result and does not make the
-  run again.
+  again after a run ended but before it was recorded, the loop records that run's saved result first and does not
+  make the run again, also when the budget was spent in between.
 """
 
 from __future__ import annotations
@@ -226,6 +226,38 @@ def test_the_loop_started_again_reads_a_saved_result_and_does_not_make_the_run_a
     assert (done.returncode, done.stdout.splitlines()[-1]) == (0, "stop: adopt cand"), done.stderr
     assert json.loads(saved.read_text(encoding="utf-8")) == marked
     assert not list(results.glob("*.part"))
+
+
+def test_a_restart_records_the_saved_results_before_it_asks_what_to_run(tmp_path):
+    assert "record the results saved before a restart, then ask `next`" in " ".join(TEXT.split())
+    work, home = tmp_path / "example", tmp_path / "home"
+    work.mkdir()
+    home.mkdir()
+    (home / "config.toml").write_text('[log]\nwriter = "example"\n', encoding="utf-8")
+    for name in SOURCES:
+        shutil.copy(EX / name, work / name)
+    given = {**json.loads((EX / "experiment.json").read_text(encoding="utf-8")), "budget": {"usd": 10, "runs": 40}}
+    (work / "experiment.json").write_text(json.dumps(given), encoding="utf-8")
+    results = work / "out" / "results"
+    results.mkdir(parents=True)
+    assert run_line(f"loopmath experiment define --file {work / 'experiment.json'}", work, home)[0] == 0
+    one, two = json.loads(run_line("loopmath next --experiment plan-first --json", work, home)[1])["runs"][:2]
+    runner, adapter = load("runner"), load("adapter")
+    rows = [adapter.to_row(json.loads(runner.launch(run, results).read_text(encoding="utf-8"))) for run in (one, two)]
+    (work / "one.jsonl").write_text(json.dumps(rows[0]) + "\n", encoding="utf-8")
+    assert run_line(f"loopmath record add {work / 'one.jsonl'}", work, home)[0] == 0  # the loop stopped before the second
+    late = {"schema": "loopmath.log/0.1", "kind": "score", "id": "late-1", "run": one["id"], "judge": "outcome",
+            "name": "quality", "value": 0.5, "scale": "fraction", "at": "2026-11-03T09:00:00+00:00",
+            "cost": {"usd": 10}}  # a late reading spends the budget
+    (work / "late.jsonl").write_text(json.dumps(late) + "\n", encoding="utf-8")
+    assert run_line(f"loopmath score add {work / 'late.jsonl'}", work, home)[0] == 0
+    done = subprocess.run([sys.executable, "loop.py", "plan-first", "out/results"], cwd=work, env=env(home),
+                          capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.startswith("stop: "), done.stderr
+    log = "".join(path.read_text(encoding="utf-8") for path in (home / "log").glob("*.jsonl"))
+    assert two["id"] in log
+    spent = json.loads(run_line("loopmath next --experiment plan-first --json", work, home)[1])["spent"]
+    assert spent["runs_usd"] == pytest.approx(rows[0]["cost"]["usd"] + rows[1]["cost"]["usd"])
 
 
 def test_the_adapter_copies_the_ticket_and_writes_null_for_unknown_dollars(tmp_path):
