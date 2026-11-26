@@ -1,12 +1,13 @@
 """The last runs on the held back tasks (D18): when they come, what they are, and what the verdict then says."""
 
+import inspect
 from collections import Counter
 
 import pytest
 from decide_ways import Loop, join, keys
 
 from loopmath.contracts import answers, builders, goals, testing
-from loopmath.decide import Policy, policy
+from loopmath.decide import Policy, held, policy
 
 HELD = ("h1", "h2", "h3")
 TASKS = {f"t{i}": 0.02 * i for i in range(6)}
@@ -82,6 +83,22 @@ def test_there_is_one_look_at_the_search_and_one_at_the_last_runs(monkeypatch):
     assert {look for _, _, look in looks} == {goals.Looks(1, 1)}
     assert {m for m, _, _ in looks} == {made + len(got[-2]["runs"])}
     assert {ended for _, ended, _ in looks} == {policy.MADE}
+
+
+def test_what_is_kept_and_the_look_at_the_end_read_one_line(monkeypatch):
+    """Which candidate qualifies is asked while the search goes on, for what to keep, and at its end, for the last
+    runs. Both ask with the looks of the one look at the verdict, so both read the line that the verdict reads."""
+    asked, real = [], goals.wants_held_back
+
+    def wants(engine, experiment, state, looks=None):
+        asked.append((inspect.currentframe().f_back.f_code.co_name, looks))
+        return real(engine, experiment, state, looks=looks)
+
+    monkeypatch.setattr(goals, "wants_held_back", wants)
+    got = loop().play()
+    assert {who for who, _ in asked} == {"kept", "_end"}
+    assert {looks for _, looks in asked} == {answers.looks_of(got[-1]["stop"])}
+    assert answers.looks_of(got[-1]["stop"]) == held.LOOKS
 
 
 def test_when_none_qualifies_there_are_no_last_runs():
