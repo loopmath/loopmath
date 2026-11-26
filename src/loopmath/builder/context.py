@@ -372,9 +372,10 @@ def within_bands(bands: dict[str, Any], rescue: Any) -> dict[str, Any]:
 
 
 def numbers_of(rec: Recommendation, pred: Any) -> dict[str, Any]:
-    """`Recommendation.numbers()` with the `p_accepted_within` band."""
+    """`Recommendation.numbers()` with the `p_accepted_within` band and the belief's chance, as an edited prediction
+    has it, so the page never reads the chance from the middle of a band (with no rescue it has nothing else)."""
     n = rec.numbers(pred)
-    return {**n, "bands": within_bands(n["bands"], rec.rescue)}
+    return {**n, "bands": within_bands(n["bands"], rec.rescue), "chance": rec.chance(pred)}
 
 
 def candidate_entry(rec: Recommendation, c: Any) -> dict[str, Any]:
