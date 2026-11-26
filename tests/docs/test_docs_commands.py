@@ -130,7 +130,7 @@ def test_the_release_page_shows_each_command_the_release_check_runs_as_it_runs_i
     assert len(ran) >= 20 and any("--engine pymc" in line for line in ran)
     page = " ".join((DOCS / "release.md").read_text(encoding="utf-8").split())
     for line in ran:
-        shown = re.sub(r'"\$work/[^"]*"', "FILE", re.sub(r'"\$root/([^"]*)"', r"\1", " ".join(line.split())))
+        shown = re.sub(r'"\$work/[^"]*"', "FILE", re.sub(r'"\$root/([^"]*)"', r"CHECKOUT/\1", " ".join(line.split())))
         assert f"`{shown}`" in page, shown
 
 
