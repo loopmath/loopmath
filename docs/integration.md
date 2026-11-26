@@ -90,9 +90,9 @@ action      stop
 verdict     adopt
 candidate   cand
 goal        a higher quality than base
-sure        0.983 (needed: 0.95)
+sure        0.983 (needed: 0.968)
 holds for   the 8 search tasks of the experiment
-grounds     the chance that cand has a higher quality than base is 0.983, and 0.95 is needed
+grounds     the chance that cand has a higher quality than base is 0.983, and 0.9684 is needed
 checked     quality
 not checked cost: the goal does not read it, fit: the engine does not check whether its model fits
 rests on
@@ -105,6 +105,12 @@ fit         frontier, quick
 answer      ans_...
 as of       log sha256:..., prices ..., loopmath ...
 ```
+
+`sure` is how sure the belief is, and the line it had to reach. The line is not one fixed number. It is read from a
+table by the goal, the number of candidates and the looks the experiment plans, the points at which it checks for a
+verdict. More looks give a candidate that is no better more chances to cross the line once, so the line rises with
+them. The table aims to adopt such a candidate in at most 5% of experiments. 5% is a target, not a bound:
+[the error rates page](error-rates.md) gives the rates measured, setting by setting.
 
 The last two lines name the answer and the log it was made from, and differ on your machine. With `--json` the
 same answer is one object, schema `loopmath.next/1`; its members are in `loopmath guide files`.
