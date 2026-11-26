@@ -4,13 +4,15 @@ The cross-version proof (this tree against the previous release on a fresh store
 copy of a real store, every `recommend --json` and `posterior --json` leaf) is a release
 driver run outside the suite; its commands and results are in the report. The tests here
 hold the two properties that make that proof true by construction: nothing on the model path
-imports `loopmath.gate`, and `gate` never writes to a store. Three modules outside the gate import it,
+imports `loopmath.gate`, and `gate` never writes to a store. Four modules outside the gate import it,
 each by named lines inside functions. `loopmath.integrations.dspy` has two such lines and
 `loopmath.integrations.runner` one, and nothing in the package imports an integration, except the CLI
 registry's lazy handler string for `rows next`, so only that command or a caller's own `import` reaches one.
 `loopmath.harness.tune.engine` has one, for its `gate` delivery rule. Nothing outside `harness/tune/`
 imports the tune package, except the CLI registry's lazy handler strings, so only the `harness`
-command or a caller's own `import` reaches it.
+command or a caller's own `import` reaches it. `loopmath.describe.second_look` has one, of the winner
+model's math only (`Data` and `fit`), for its cross check of a leader (plan 03, section 3.5, item 5). It
+imports no decision of the gate and gives no verdict (D4).
 """
 
 from __future__ import annotations
@@ -56,10 +58,21 @@ INTEGRATION_IMPORTS = {
 # The tune engine's `gate` delivery rule calls the gate from inside `gate_decide`. The tune package is reached
 # only through the registry's lazy `harness` handlers or a caller's own import
 # (test_nothing_outside_the_tune_package_imports_it), and the import is inside a function
-# (test_the_tune_import_of_the_gate_is_inside_a_function), so it stays off the model path. Exact line.
+# (test_the_function_imports_of_the_gate_are_inside_a_function), so it stays off the model path. Exact line.
 TUNE_IMPORTS = {
     ("harness/tune/engine.py", "from ...gate import GatePolicy, decide"),
 }
+
+# Describe's second look shows a leader's gain as the winner model shrinks it, as a cross check and never a verdict
+# (D4). It imports the model's math and nothing else of the gate: `Data` and `fit` from `gate/winner_model.py`
+# (test_describe_imports_only_the_math_of_the_gate), inside a function
+# (test_the_function_imports_of_the_gate_are_inside_a_function). Exact line, from this file only: a decision of the
+# gate, a widened import or the same line in another file still fails
+# (test_the_describe_allowance_admits_that_one_line_only).
+DESCRIBE_IMPORTS = {
+    ("describe/second_look.py", "from ..gate.winner_model import Data, fit"),
+}
+GATE_MATH = (("Data", None), ("fit", None))
 
 IMPORTS_TUNE = re.compile(
     r"^\s*(from\s+loopmath\.harness\.tune\b|import\s+loopmath\.harness\.tune\b"
@@ -70,6 +83,15 @@ IMPORTS_TUNE = re.compile(
 )
 
 
+def _gate_import_allowed(rel: str, line: str) -> bool:
+    """Whether a line of `rel` that imports the gate is one the allowances name."""
+    # The registry names the commands' handlers as lazy strings only.
+    if rel == "cli_registry.py" and any(f'_lazy("loopmath.gate.{h}")' in line
+                                        for h in ("commands:gate", "winner_cli:gate_winner")):
+        return True
+    return (rel, line.strip()) in INTEGRATION_IMPORTS | TUNE_IMPORTS | DESCRIBE_IMPORTS
+
+
 def test_nothing_outside_the_gate_imports_it():
     offenders = []
     for p in SRC.rglob("*.py"):
@@ -77,22 +99,40 @@ def test_nothing_outside_the_gate_imports_it():
         if rel.startswith("gate/"):
             continue
         for line in p.read_text(encoding="utf-8").splitlines():
-            if not IMPORTS_GATE.search(line):
-                continue
-            # The registry names the commands' handlers as lazy strings only.
-            if rel == "cli_registry.py" and any(f'_lazy("loopmath.gate.{h}")' in line
-                                                for h in ("commands:gate", "winner_cli:gate_winner")):
-                continue
-            if (rel, line.strip()) in INTEGRATION_IMPORTS | TUNE_IMPORTS:
-                continue
-            offenders.append(f"{rel}: {line.strip()}")
+            if IMPORTS_GATE.search(line) and not _gate_import_allowed(rel, line):
+                offenders.append(f"{rel}: {line.strip()}")
     assert offenders == []
 
 
 def test_the_named_imports_of_the_gate_are_still_there():
     # Keeps the allowance honest: an entry goes when its line goes.
-    for rel, line in INTEGRATION_IMPORTS | TUNE_IMPORTS:
+    for rel, line in INTEGRATION_IMPORTS | TUNE_IMPORTS | DESCRIBE_IMPORTS:
         assert line in [x.strip() for x in (SRC / rel).read_text(encoding="utf-8").splitlines()], (rel, line)
+
+
+def test_the_describe_allowance_admits_that_one_line_only():
+    assert _gate_import_allowed("describe/second_look.py", "    from ..gate.winner_model import Data, fit")
+    refused = [
+        # A decision of the gate, in the allowed file.
+        ("describe/second_look.py", "    from ..gate import decide"),
+        ("describe/second_look.py", "    from ..gate import GatePolicy, decide"),
+        ("describe/second_look.py", "    from ..gate.core import decide, p_adopt"),
+        ("describe/second_look.py", "    from ..gate.winner import assess"),
+        ("describe/second_look.py", "    from loopmath.gate import decide"),
+        # More of the gate than its math, or the math in another form.
+        ("describe/second_look.py", "    from ..gate.winner_model import Data, fit, combine"),
+        ("describe/second_look.py", "    from ..gate.winner_model import *"),
+        ("describe/second_look.py", "    from ..gate.winner_model import Data, fit as gate_fit"),
+        ("describe/second_look.py", "    import loopmath.gate.winner_model"),
+        ("describe/second_look.py", "    from .. import gate"),
+        # The same line from another file.
+        ("describe/shown.py", "    from ..gate.winner_model import Data, fit"),
+        ("decide/policy.py", "    from ..gate.winner_model import Data, fit"),
+        ("integrations/runner.py", "    from ..gate.winner_model import Data, fit"),
+    ]
+    for rel, line in refused:
+        assert IMPORTS_GATE.search(line), line
+        assert not _gate_import_allowed(rel, line), (rel, line)
 
 
 def _imports_the_gate(node: ast.AST) -> bool:
@@ -106,14 +146,25 @@ def _imports_the_gate(node: ast.AST) -> bool:
     return mod == "gate" or mod.startswith("gate.") or (not mod and any(a.name == "gate" for a in node.names))
 
 
-def test_the_tune_import_of_the_gate_is_inside_a_function():
-    for rel in {rel for rel, _ in TUNE_IMPORTS}:
+def test_the_function_imports_of_the_gate_are_inside_a_function():
+    for rel in {rel for rel, _ in TUNE_IMPORTS | DESCRIBE_IMPORTS}:
         tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
         inside = {id(n) for fn in ast.walk(tree) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
                   for n in ast.walk(fn)}
         found = [n for n in ast.walk(tree) if _imports_the_gate(n)]
         assert found, rel
         assert all(id(n) in inside for n in found), (rel, [n.lineno for n in found if id(n) not in inside])
+
+
+def test_describe_imports_only_the_math_of_the_gate():
+    # Read from the syntax tree, so an import split over lines or put after a semicolon is seen as well.
+    for rel in {rel for rel, _ in DESCRIBE_IMPORTS}:
+        found = [n for n in ast.walk(ast.parse((SRC / rel).read_text(encoding="utf-8"))) if _imports_the_gate(n)]
+        assert found, rel
+        for node in found:
+            assert isinstance(node, ast.ImportFrom) and (node.level, node.module) == (2, "gate.winner_model"), (
+                rel, node.lineno)
+            assert tuple((a.name, a.asname) for a in node.names) == GATE_MATH, (rel, node.lineno)
 
 
 def test_nothing_outside_the_tune_package_imports_it():
