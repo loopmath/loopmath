@@ -125,13 +125,13 @@
     const rows = (D.runs || []).map(r => [esc(r.id), text(r.experiment), text(r.candidate), text(r.task), text(r.block),
       known(r.at) ? esc(fmt.dt(r.at)) : none, esc(r.status) + (r.replaces ? ` <span class="m">replaces ${esc(r.replaces)}</span>` : ''),
       usd(r.usd), text(r.usd_source),
-      r.counts ? list(r.counts) : none, r.used === null || r.used === undefined ? none : yes(r.used),
+      r.counts ? list(r.counts) : none, r.eligible === null || r.eligible === undefined ? none : yes(r.eligible),
       r.chosen ? `by ${text(r.chosen.by)}` + (known(r.chosen.p) ? `, chance ${pct(r.chosen.p)}` : '') : none,
       (r.readings || []).length ? r.readings.map(x => `<div>${esc(x.name || '')}${x.criterion ? ' ' + esc(x.criterion) : ''}: ${n(x.value)}`
         + `${known(x.sd) ? ` <span class="m">sd ${n(x.sd)}</span>` : ''} <span class="m">${esc(x.judge || x.by || '')}</span></div>`).join('') : none]);
     return top('runs', D.experiment ? `The runs of ${D.experiment}, as the store holds them.` : 'Every run in the log, as the store holds it.')
       + panel('runs', table([H('run'), H('experiment'), H('candidate'), H('task'), H('block'), H('at'), H('status'), H('dollars', 1), H('dollars from'),
-        H('how it counts'), H('the belief uses it'), H('chosen'), H('readings')], rows, 'no run yet'))
+        H('how it counts'), H('eligible for the belief'), H('chosen'), H('readings')], rows, 'no run yet'))
       + warnings(D.warnings) + asOf(D.as_of);
   }
 

@@ -40,8 +40,9 @@ def runs(app: Any, experiment: str | None = None) -> dict[str, Any]:
 
 
 def run_entry(document: Mapping[str, Any]) -> dict[str, Any]:
-    """What a run's document says of it. `counts` and `used` are how it counts, as the store folded it; None for a run
-    of no experiment. A cost that is not known is None, never 0."""
+    """What a run's document says of it. `counts` and `eligible` are how the store folded it: what it counts as, and
+    whether the belief may use it once it is scored (the store's `used`). Whether the belief did use it is the
+    describer's (`rests_on`). Both are None for a run of no experiment. A cost that is not known is None, never 0."""
     run = document["run"]
     ext = run.get("ext") or {}
     log, asked = ext.get(LOG_KEY) or {}, ext.get(ASKED_KEY)
@@ -50,7 +51,7 @@ def run_entry(document: Mapping[str, Any]) -> dict[str, Any]:
     return {"id": log.get("run", run.get("id")), "experiment": log.get("experiment"), "candidate": log.get("arm"),
             "task": task, "block": log.get("pair"), "at": log.get("at"),
             "status": log.get("status") or "done", "replaces": log.get("replaces"), "usd": usd, "usd_source": source,
-            "counts": list(asked["counts"]) if asked else None, "used": asked["used"] if asked else None,
+            "counts": list(asked["counts"]) if asked else None, "eligible": asked["used"] if asked else None,
             "chosen": ext.get(CHOSEN_KEY),
             "readings": [{k: r[k] for k in READING if k in r} for r in readings_of(document)]}
 

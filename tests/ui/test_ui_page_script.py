@@ -7,6 +7,8 @@ from html.parser import HTMLParser
 
 import pytest
 
+from loopmath.contracts import testing
+from loopmath.contracts.builders import Plan
 from loopmath.views.common import extract_data
 
 PAGES = ("runs", "belief", "experiment", "report")
@@ -101,6 +103,22 @@ def test_a_cost_that_is_not_known_shows_as_unknown(full, tmp_path, draw):
     row = draw("runs", runs).split(">x-2<", 1)[1].split("</tr>", 1)[0]
     assert "unknown" in row and "$0" not in row
     assert "$3.00" in draw("runs", runs).split(">x-1<", 1)[1].split("</tr>", 1)[0]
+
+
+def test_an_unscored_run_is_not_shown_as_used(shell, tmp_path, draw):
+    """A finished run of a listed candidate with no score yet is one the belief may use, not one it uses: the store says
+    it is eligible, the describer that the belief rests on its prior alone, and the page says only what the store
+    says."""
+    plan = Plan(blocks=1)
+    testing.define(shell.app, testing.a_truth(), plan)
+    assert shell.app.log.append([testing.a_row("pending", experiment=plan.id, arm="new")]).ok
+    data, _ = written(shell, tmp_path, "runs", "--experiment", plan.id)
+    pending, = (r for r in data["runs"] if r["id"] == "pending")
+    assert pending["eligible"] is True and "used" not in pending
+    rests = shell.json("describe", "--experiment", plan.id)["rests_on"]["candidates"]["new"]
+    assert (rests["own_runs"], rests["priced_runs"], rests["prior_only"]) == (1, 0, True)  # on its prior alone
+    html = draw("runs", data)
+    assert "the belief uses it" not in html and "eligible for the belief" in html
 
 
 def test_text_from_the_log_is_escaped(full, tmp_path, draw):

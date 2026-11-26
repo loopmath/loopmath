@@ -51,7 +51,7 @@ def test_the_runs_page_holds_what_the_documents_say(full, tmp_path):
     assert (by_id["x-1"]["usd"], by_id["x-1"]["usd_source"], by_id["x-1"]["candidate"]) == (3.0, "paid", "stray")
     assert by_id["x-2"]["status"] == "failed" and by_id["x-2"]["usd"] is None and "failed" in by_id["x-2"]["counts"]
     alone = by_id["alone"]
-    assert (alone["experiment"], alone["counts"], alone["used"], alone["task"]) == (None, None, None, "t1")
+    assert (alone["experiment"], alone["counts"], alone["eligible"], alone["task"]) == (None, None, None, "t1")
     assert data["warnings"] == app.store.report()
 
 
