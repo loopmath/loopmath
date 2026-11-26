@@ -1,13 +1,14 @@
 """The whole error study: slow, run once by hand, its results written down (plans/03-widen.md section 4.3).
 
     python tests/errors/errors_study.py record PLAN --out FOLDER [--workers 4] [--n N] [--engine real|exact]
-    python tests/errors/errors_study.py table --out FOLDER
+    python tests/errors/errors_study.py table --out FOLDER [--pairs FOLDER2]
     python tests/errors/errors_study.py size --out FOLDER
 
-`record` plays the paths of a plan (`calibrate`, `compare`, `check`, `power`) into FOLDER, one file of JSON lines a
-cell, and goes on where it stopped. `table`
+`record` plays the paths of a plan (`calibrate`, `compare`, `check`, `power`, `pairs`) into FOLDER, one file of JSON
+lines a cell, and goes on where it stopped. `table`
 works out the lines from the calibration paths, checks them on fresh seeds, and prints the table and the counters as
-JSON. `size` prints the size table. The application is built here, because `loopmath.errors` may not import it:
+JSON; with `--pairs`, the pair test on cells whose paths in FOLDER carry no pair numbers is read from FOLDER2, where
+the plan `pairs` played them again with those numbers. `size` prints the size table. The application is built here, because `loopmath.errors` may not import it:
 fake log and store (the study needs no files), the real policy, and the real engine or the exact one by cell.
 """
 
@@ -95,8 +96,16 @@ def power_cells() -> list[tuple[Cell, range]]:
     return out
 
 
+def pair_cells() -> list[tuple[Cell, range]]:
+    """The cells of two candidates under dollars per accepted result, to play again with the pair test's numbers in
+    its cpar mode (the first study wrote them for the goal of quality only)."""
+    return [(c, s) for c, s in check_cells() + power_cells() if c.n == 2 and c.goal == "cost_per_accepted"
+            and c.family != "no_dollars"]
+
+
 PLANS: dict[str, Callable[[], list[tuple[Cell, range]]]] = {
-    "calibrate": calibration_cells, "compare": compare_cells, "check": check_cells, "power": power_cells}
+    "calibrate": calibration_cells, "compare": compare_cells, "check": check_cells, "power": power_cells,
+    "pairs": pair_cells}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("table", "size"):
         one = sub.add_parser(name)
         one.add_argument("--out", required=True, type=FilePath)
+        if name == "table":
+            one.add_argument("--pairs", type=FilePath, help="where the plan pairs was recorded")
     args = parser.parse_args(argv)
     if args.what == "record":
         jobs = [(c, s) for c, s in PLANS[args.plan]() if (not args.n or c.n in args.n)
@@ -122,7 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     from loopmath.errors import calibrate, size
 
     if args.what == "table":
-        made = calibrate.study_table(args.out, calibration_cells(), check_cells(), power_cells(), compare_cells())
+        made = calibrate.study_table(args.out, calibration_cells(), check_cells(), power_cells(), compare_cells(),
+                                     pairs_folder=args.pairs)
         print(json.dumps(made, indent=1, sort_keys=True))
         return 0
     print(json.dumps(size.size_table(args.out, power_cells()), indent=1, sort_keys=True))

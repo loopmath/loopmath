@@ -183,11 +183,11 @@ def at_line(make_app: Callable[[], Any], cell: Cell, seed: int, sure: float) -> 
 
 
 def pair_numbers(cell: Cell) -> Callable[[Any, Any, Any], dict[str, Any]]:
-    """For two candidates: what today's pair test says on the same runs at each look (the yardstick, `pairs.py`). Its
-    cap is the planned number of blocks."""
-    from .pairs import at_look
+    """For two candidates: what today's pair test says on the same runs at each look (the yardstick, `pairs.py`), in
+    the mode of the cell's goal. Its cap is the planned number of blocks."""
+    from .pairs import at_look, kind_of
 
-    kind = "binary" if cell.form == "accepted" else "score"
+    kind = kind_of(cell.goal, cell.form)
 
     def also(engine: Any, experiment: Any, state: Any) -> dict[str, Any]:
         cap = max(1, experiment.budget["runs"] // len(experiment.names))

@@ -79,6 +79,7 @@ def test_unknown_worth_is_written_as_null_and_read_back(tmp_path):
     assert one.facts.value["c1"] == -math.inf
     study._write(tmp_path, one)
     text = study.file_of(tmp_path, cell).read_text()
-    assert "Infinity" not in text and json.loads(text, parse_constant=lambda name: 1 / 0)["facts"]["value"]["c1"] is None
+    assert "Infinity" not in text
+    assert json.loads(text, parse_constant=lambda name: 1 / 0)["facts"]["value"]["c1"] is None
     back = study.read(tmp_path, cell)[0]
     assert back.facts.value["c1"] == -math.inf and back.facts.value["c0"] == one.facts.value["c0"]

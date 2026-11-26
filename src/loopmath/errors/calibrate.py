@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 
-from . import replay, study, table
+from . import pairs, replay, study, table
 from .record import Path
 from .truths import Cell
 
@@ -146,9 +146,12 @@ def on_the_real_engine(measured: Sequence[Mapping[str, Any]], factors: Mapping[s
 
 def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int]]],
                 checks: Iterable[tuple[Cell, Sequence[int]]], power: Iterable[tuple[Cell, Sequence[int]]],
-                compare: Iterable[tuple[Cell, Sequence[int]]] = ()) -> dict[str, Any]:
+                compare: Iterable[tuple[Cell, Sequence[int]]] = (),
+                pairs_folder: FilePath | None = None) -> dict[str, Any]:
     """The table of lines from the calibration cells written in `folder`, and what it gives on the checks. The
-    `compare` cells are measured beside it and left out of the table."""
+    `compare` cells are measured beside it and left out of the table. The pair test is held beside the table on the
+    paths of two candidates that carry its numbers; where a cell's paths in `folder` carry none, on the same seeds
+    played again with them into `pairs_folder`, with how many of those paths ran the same as in `folder`."""
     measured, compared = measure(folder, calibration), measure(folder, compare)
     factors = engine_factors(measured, compared)
     lines = table.from_measured(on_the_real_engine(measured, factors))
@@ -165,9 +168,30 @@ def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int
                    "table": replay.count(paths, rule).to_dict(), "flat_095": replay.count(paths, flat).to_dict()}
             row["false_adopt_range"] = false_adopt_range(row["table"])
             out[name].append(row)
-            if cell.n == 2 and cell.goal == "best_under_cost" and any(lk.get("pair") for p in paths for lk in p.looks):
-                out["yardstick"].append({"name": cell.name, **yardstick(paths, rule)})
+            if cell.n != 2 or cell.goal not in pairs.GOALS:
+                continue
+            held: dict[str, Any] = {"name": cell.name, "mode": pairs.kind_of(cell.goal, cell.form)}
+            if _with_pairs(paths):
+                out["yardstick"].append({**held, **yardstick(paths, rule)})
+            elif pairs_folder is not None and _with_pairs(again := study.read(pairs_folder, cell, seeds)):
+                out["yardstick"].append({**held, **yardstick(again, rule), "same_runs": same_runs(paths, again)})
     return out
+
+
+def _with_pairs(paths: Sequence[Path]) -> bool:
+    return any(look.get("pair") for p in paths for look in p.looks)
+
+
+def same_runs(paths: Sequence[Path], again: Sequence[Path]) -> int:
+    """How many paths played again ran as the first time: the same looks (the pair test's numbers aside), runs and
+    dollars, seed by seed."""
+    first = {p.seed: p for p in paths}
+
+    def bare(p: Path) -> list[dict[str, Any]]:
+        return [{k: v for k, v in look.items() if k != "pair"} for look in p.looks]
+
+    return sum(p.seed in first and (bare(p), p.runs, p.usd) == (bare(first[p.seed]), first[p.seed].runs,
+                                                                  first[p.seed].usd) for p in again)
 
 
 def false_adopt_range(counted: Mapping[str, Any]) -> list[float] | None:
