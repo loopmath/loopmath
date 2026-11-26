@@ -44,7 +44,7 @@ loopmath self skill install
 | `check-change status`, `frontier next`, `screen next`, `rows next`, `flow next`, `gate` | `next` |
 | `frontier record`, `flow record`, `rows check` | `record add`, `record check` |
 | `outcome`, `flow score`, `eval scores add` | `score add` |
-| `frontier report`, `posterior`, `runs`, `report`, `analyze` | `describe` |
+| `frontier report`, `posterior`, `runs`, `report` | `describe` |
 | `eval scores import`, `eval scores export`, `eval scores check` | `score study import`, `score study export`, `score study check` |
 | `eval fit`, `eval judges`, `eval rubric check`, `eval steps`, `eval simulate` | `score fit`, `score judges`, `score rubric check`, `score steps`, `score simulate` |
 | `eval value` | `score trust` |
@@ -52,6 +52,10 @@ loopmath self skill install
 | `recommend`, `run start`, `run record`, `budget`, `workflows list`, `task-types` | `route pick`, `route start`, `route finish`, `route budget`, `route workflows`, `route task-types` |
 | `fit` | `self refit` |
 | `guide` | `guide`, with new topics |
+| `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them |
+| `ocp validate` | `python3 -m loopmath.ocp.conformance FILE` |
+| `analyze`, `graph`, `adapt`, `onboard` | the adapters plugin: `adapters analyze`, `adapters graph`, `adapters adapt`, `adapters onboard` |
+| `ocp migrate` | the ocp-old plugin: `ocp-old migrate` |
 | `harness` | the harness plugin: `loopmath self plugins list` |
 
 ## What is new

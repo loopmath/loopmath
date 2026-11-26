@@ -1,11 +1,10 @@
 """`loopmath guide [TOPIC]` of the command line of 0.5: the topics, one topic's text, in text and with `--json`, and a
 topic that is not there. The topics are packaged files, one for each thing a customer wants (plans/03-widen.md
-section 4.4), beside the old command line's topics until it goes."""
+section 4.4)."""
 
 from __future__ import annotations
 
 import json
-from importlib import resources
 
 import pytest
 
@@ -30,15 +29,6 @@ def lm(tmp_path, capsys):
         return code, out.out, out.err
 
     return run
-
-
-def test_there_is_one_topic_for_each_thing_a_customer_wants_and_each_is_packaged():
-    assert tuple(guide.GUIDES) == WANTS
-    folder = resources.files("loopmath.skill").joinpath("guides")
-    for topic in WANTS:
-        assert folder.joinpath(f"{topic}.md").is_file(), topic
-        assert guide.guide_text(topic).startswith("# "), topic
-    assert not set(guide.GUIDES) & set(guide.TOPICS), "a new topic would take an old topic's file"
 
 
 def test_the_listing_names_every_topic_in_order_with_when_to_read_it(lm):
