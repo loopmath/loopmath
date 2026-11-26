@@ -18,10 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from loopmath.belief.fit import REASON_NOTES
-from loopmath.output import fmt_time, fmt_usd
-from loopmath.store.record import _times
-from loopmath.views import posterior
+from loopmath.output import fmt_usd
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "src" / "loopmath" / "views" / "assets"
@@ -63,24 +60,3 @@ def test_axis_ticks_and_the_builder_use_the_rule():
     assert len(minus) == 1 and "Fewer copies" in minus[0]  # only the button that removes a copy
     legend = (ROOT / "src" / "loopmath" / "graph" / "html_swimlanes.py").read_text()
     assert "capped at $20.00" in legend
-
-
-def test_times_in_one_note_print_seconds_only_when_their_minutes_match():
-    a, b = "2026-10-06T13:21:15-07:00", "2026-10-06T13:21:45-07:00"
-    assert _times(a, b) == (fmt_time(a, seconds=True), fmt_time(b, seconds=True))
-    assert _times(a, b)[0] != _times(a, b)[1]
-    c, d = "2026-10-06T13:10:00-07:00", "2026-10-06T13:20:30-07:00"
-    assert _times(c, d) == (fmt_time(c), fmt_time(d))
-    assert _times(a, a) == (fmt_time(a), fmt_time(a))
-
-
-def test_dropped_reasons_after_a_count_other_than_one_are_plural():
-    rows = posterior._dropped({"attempt without usable cost": 131, "duplicate run id": 1,
-                               "shipped copy of a stored run": 44, "no configuration": 2})
-    assert posterior._dropped_text(rows) == ("131 attempts without usable cost; 1 duplicate run id; "
-                                            "44 shipped copies of stored runs; 2 no configuration")
-    block = posterior.data_block({"dropped": {"attempt without usable cost": 1234}})
-    assert block["dropped"] == [{"reason": "attempt without usable cost", "n": 1234}]
-    assert block["dropped_text"] == "1,234 attempts without usable cost"
-    assert set(posterior._REASON_PLURALS) <= set(REASON_NOTES)  # only reasons the fit writes
-    assert "data.dropped_text" in (ASSETS / "results.js").read_text()

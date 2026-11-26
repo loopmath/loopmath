@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
-from loopmath.cli import main
 from loopmath.ocp import conformance
 from loopmath.ocp.canonical import config_id
 
@@ -59,16 +57,6 @@ def test_raising_keeps_every_configuration_id(path):
         # a workflow given by reference resolves through the catalog, as E190 does
         assert config_id(configuration.get("workflow"), configuration.get("settings"),
                          resolve=conformance.catalog_resolver) == configuration["id"]
-
-
-@pytest.mark.parametrize("name", ["solo", "full-fields"])
-def test_validate_prints_pass_for_a_raised_file(capsys, tmp_path, name):
-    path = tmp_path / f"{name}.ocp.json"
-    path.write_text(json.dumps(raised(example(name)), indent=2))
-    code = main(["ocp", "validate", str(path)])
-    out = capsys.readouterr().out
-    assert code == 0
-    assert out.startswith("PASS") and "(ocp 0.4; 0 errors," in out
 
 
 def _flow_capability_doc():

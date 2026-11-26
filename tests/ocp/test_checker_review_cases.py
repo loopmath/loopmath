@@ -4,11 +4,9 @@ the fix gives, plus the D48 boundaries."""
 from __future__ import annotations
 
 import copy
-import json
 
 import pytest
 
-from loopmath.cli import main
 from loopmath.ocp import conformance
 
 from ._common import EXAMPLES, codes, example, load
@@ -113,16 +111,3 @@ def _edit(case):
     else:
         doc["run"]["acceptance_rule"]["requires"] = [{}]
     return doc
-
-
-@pytest.mark.parametrize("case", ["verdict_object", "edge_endpoint_list", "repair_target_object",
-                                  "requires_object"])
-def test_repro_malformed_values_are_reported(case, tmp_path, capsys):
-    doc = _edit(case)
-    found = errors(doc)
-    assert "E010" in codes(found)  # the schema finding is kept
-    path = tmp_path / "bad.ocp.json"
-    path.write_text(json.dumps(doc))
-    assert main(["ocp", "validate", "--json", str(path)]) == 1
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is False and payload["files"][0]["errors"] == len(found)

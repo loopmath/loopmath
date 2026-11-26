@@ -318,42 +318,6 @@ def test_compare_s_budget_stop_with_budget_left_is_the_gate_s_budget_stop():
                for r in d.reasons)
 
 
-@needs_compare
-@pytest.mark.skipif(
-    importlib.util.find_spec("loopmath.harness_runs") is None,
-    reason="the harness-runs importer is not in this tree yet",
-)
-@pytest.mark.parametrize("rows", [_replicate_rows, _unkeyed_rows], ids=["keyed", "unkeyed"])
-def test_the_gate_decides_the_same_from_rows_and_from_the_import(tmp_path, capsys, monkeypatch, rows):
-    import json
-
-    from loopmath import harness_runs as HR
-    from loopmath.cli import main
-    from loopmath.gate import GatePolicy, decide
-    from loopmath.store import Store
-
-    for var, sub in (("HOME", "user-home"), ("CLAUDE_CONFIG_DIR", "no-claude"), ("CODEX_HOME", "no-codex")):
-        monkeypatch.setenv(var, str(tmp_path / sub))
-    (tmp_path / "user-home").mkdir()
-    base, cand = rows()
-    path, out, home = tmp_path / "rows.jsonl", tmp_path / "ocp", tmp_path / "store"
-    path.write_text("".join(json.dumps(r) + "\n" for r in base + cand))
-    capsys.readouterr()
-    assert main(["adapt", "harness-runs", str(path), "--out", str(out)]) == 0
-    capsys.readouterr()
-    assert main(["run", "import", str(out), "--finish", "--no-fit", "--json", "--home", str(home)]) == 0
-    got = json.loads(capsys.readouterr().out)
-    by_arm = HR.arms(Store(home).run_doc(rid) for rid in got["runs"])
-    via_store = decide(by_arm["base"], by_arm["candidate"], GatePolicy())
-    via_rows = decide(base, cand, GatePolicy())
-    a, b = via_rows.comparison, via_store.comparison
-    assert b["n_pairs"] == a["n_pairs"] == (1 if rows is _replicate_rows else 2)
-    assert len(b["pairs"]) == len(a["pairs"])
-    assert b["gain"] == a["gain"] and b["p_better"] == a["p_better"]
-    assert (via_store.action, via_store.n_more, via_store.stop) == (via_rows.action, via_rows.n_more, via_rows.stop)
-    assert via_store.inputs == via_rows.inputs
-
-
 def _scored_doc(arm, j, signals):
     """An OCP run document whose `run.signals` are score signals (value, scale, observed_at)."""
     sigs = [{"kind": "score", "name": "judge", "value": v, "scale": scale, "tier": "verified",

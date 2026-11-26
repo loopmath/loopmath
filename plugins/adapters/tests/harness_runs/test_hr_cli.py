@@ -159,26 +159,6 @@ def test_rows_without_times_import_with_no_execution_times(tmp_path, capsys):
     assert doc["run"]["signals"][0]["observed_at"].endswith("Z")       # the rows file's time, observation only
 
 
-def test_run_import_stores_every_run_with_its_record(tmp_path, capsys):
-    from loopmath import harness
-    from loopmath.store import Store
-
-    b = F.build(tmp_path / "runs")
-    out, home = tmp_path / "o", tmp_path / "store"
-    assert _run(capsys, "adapt", "harness2", str(b.root), "--out", str(out))[0] == 0
-    code, stdout, err = _run(capsys, "run", "import", str(out), "--finish", "--no-fit", "--json", "--home", str(home))
-    assert code == 0, err
-    got = json.loads(stdout)
-    assert got["new"] == len(b.rollouts)
-    store = Store(home)
-    for rid in got["runs"]:
-        doc = store.run_doc(rid)
-        assert harness.run_record(doc)["source"] == "harness2"
-        assert doc["run"]["labels"]["arm"] in ("base", "candidate", "adopted")
-    code, stdout, _ = _run(capsys, "run", "import", str(out), "--finish", "--no-fit", "--json", "--home", str(home))
-    assert code == 0 and json.loads(stdout)["new"] == 0
-
-
 def test_help_names_the_run_importers(capsys):
     with pytest.raises(SystemExit):
         main(["adapt", "--help"])

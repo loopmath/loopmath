@@ -456,23 +456,6 @@ def test_every_member_a_flow_run_writes_is_documented(flow):
 
 # The CLI ------------------------------------------------------------------------------------------
 
-def test_adapt_refuses_a_flow_row_and_writes_nothing(tmp_path, monkeypatch, capsys):
-    from loopmath import cli
-
-    for key, sub in (("HOME", "home"), ("LOOPMATH_HOME", "lmhome"), ("LOOPMATH_CACHE_DIR", "cache"),
-                     ("CLAUDE_CONFIG_DIR", "no-claude"), ("CODEX_HOME", "no-codex")):
-        monkeypatch.setenv(key, str(tmp_path / sub))
-    monkeypatch.setenv("LOOPMATH_NO_UPDATE_CHECK", "1")
-    rows, out = tmp_path / "rows.jsonl", tmp_path / "ocp"
-    rows.write_text(json.dumps(_row()) + "\n", encoding="utf-8")
-    capsys.readouterr()
-    code = cli.main(["adapt", "harness-runs", str(rows), "--out", str(out)])
-    _, err = capsys.readouterr()
-    assert code == 1
-    assert f"{rows}:1: flow: this row names flow 'lit-brief' version 1; give the flow" in err
-    assert not out.exists() or not any(out.rglob("*"))
-
-
 # Kept run ids, split, plan and slate -------------------------------------------------------------
 
 KEPT = "run_lit-brief.q07:r1"

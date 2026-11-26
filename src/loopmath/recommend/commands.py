@@ -732,7 +732,7 @@ def recommend(args: argparse.Namespace) -> int:
         return fail(str(exc))
     hv = None
     if getattr(args, "harness_variants", None) is not None or getattr(args, "harness", None) not in (None, "none"):
-        from ..harness import resolve_tree
+        from ..harness_record import resolve_tree
         from .variants import asked_variant, harness_block
 
         try:

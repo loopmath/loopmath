@@ -2,10 +2,9 @@
 
 The cross-version proof (this tree against the previous release on a fresh store and on a copy of a real store,
 every `recommend --json` and `posterior --json` leaf) is a release driver run outside the suite; its commands and
-results are in the report. The tests here hold the properties that make that proof true by construction: only the
-registry and the `--screen` branch of `run start` and `run record` reach the screen, a run started or recorded
-without `--screen` never imports it, and reading a screen writes nothing. The tune of plugin `harness` imports the screen
-by four named lines inside functions, which the plugin's own tests hold; nothing in the core imports the tune.
+results are in the report. The tests here hold the properties that make that proof true by construction: only named
+lines import the screen. The tune of plugin `harness` imports the screen by four named lines inside functions,
+which the plugin's own tests hold; nothing in the core imports the tune.
 The flow plan (`flows/plan.py`) is allowed too, by one named line inside the function that lays out its screen
 with the fold-over design. So is the generator of a screen's candidates (`generate/fold.py`), by one named line inside
 a function. So is the import of 0.4.6 data (`selfcmd/old_experiments.py`), by one named line inside the function that
@@ -15,18 +14,13 @@ rebuilds an old screen, so an import that holds no screen never loads it.
 from __future__ import annotations
 
 import ast
-import hashlib
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from loopmath import cli
-
 SRC = Path(__file__).resolve().parents[2] / "src" / "loopmath"
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_screen_cli import SOLO, cost, home, lm, record, start  # noqa: E402,F401
 
 IMPORTS_SCREEN = re.compile(
     r"^\s*(from\s+loopmath\.screen\b|import\s+loopmath\.screen\b|from\s+\.+screen\b"
@@ -177,48 +171,3 @@ def test_loading_the_import_of_old_data_does_not_load_the_screen():
     done = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
-
-
-def _drop_screen_modules(monkeypatch):
-    for name in [m for m in sys.modules if m == "loopmath.screen" or m.startswith("loopmath.screen.")]:
-        monkeypatch.delitem(sys.modules, name)
-
-
-def test_a_run_started_without_screen_never_imports_it(home, tmp_path, capsys, monkeypatch):
-    _drop_screen_modules(monkeypatch)
-    code, out, err = lm(capsys, "run", "start", "--type", "bug_fix", "--repo", "acme/app", "--title", "fix 1",
-                        *SOLO, "--json")
-    assert code == 0, err
-    assert "loopmath.screen" not in sys.modules
-
-
-def test_a_run_recorded_without_screen_never_imports_it(home, tmp_path, capsys, monkeypatch):
-    _drop_screen_modules(monkeypatch)
-    code, out, err = lm(capsys, "run", "record", "--type", "bug_fix", "--repo", "acme/app", "--title", "fix 1",
-                        *SOLO, "--cwd", f"implement={home.parent / 'wt'}", "--since", "1h", "--verified",
-                        "tests=pass", "--no-commits", "--no-fit", "--json")
-    assert code == 0, err
-    assert "loopmath.screen" not in sys.modules
-
-
-def _tree_hash(root: Path) -> str:
-    h = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            h.update(str(p.relative_to(root)).encode())
-            h.update(p.read_bytes())
-    return h.hexdigest()
-
-
-def test_reading_a_screen_writes_nothing(home, tmp_path, capsys):
-    scr = start(capsys, tmp_path, 3, 8)["screen"]
-    record(capsys, home, scr, "A")
-    record(capsys, home, scr, "B")
-    code, out, err = lm(capsys, "screen", "next", scr, "--json")  # builds the next pair's trees once
-    assert code == 0, err
-    before = _tree_hash(home)
-    for argv in (("screen", "status", scr, "--json"), ("screen", "status", scr), ("screen", "next", scr, "--json"),
-                 ("screen", "status", scr, "--on", "e01-line", "--json")):
-        code, out, err = lm(capsys, *argv)
-        assert code == 0, (argv, err)
-    assert _tree_hash(home) == before

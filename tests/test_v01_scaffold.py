@@ -1,6 +1,6 @@
 """Scaffold contracts for 0.1.0 (design/0.1/02-commands.md, 03-interfaces.md).
 
-These tests pin what every lane builds against: the command registry, the
+These tests pin what every lane builds against: the command registry (since 0.5, `loopmath.cmd`), the
 shared types' JSON round trip, configuration ids, and the view fixtures.
 Lanes replace stubs; they should not need to change these tests.
 """
@@ -11,11 +11,12 @@ import argparse
 import importlib
 import json
 import pathlib
+import pkgutil
 
 import pytest
 
-from loopmath import cli, cli_registry
-from loopmath.taskmodel import FEATURES, TASK_TYPES, group_chain, normalize_features
+from loopmath.cmd import entry
+from loopmath.taskmodel import group_chain, normalize_features
 from loopmath.types import (
     AcceptanceRule, Configuration, Interval, Prediction, ScoreTarget, Setting, Signal, Task,
 )
@@ -24,52 +25,43 @@ from loopmath.workflows.ids import config_id
 FIX = pathlib.Path(__file__).parent / "fixtures" / "v0_1"
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="loopmath")
-    sub = parser.add_subparsers(dest="command", required=True)
-    cli_registry.register(sub)
-    return parser
+def _commands(p: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    for action in p._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return dict(action.choices)
+    return {}
 
 
-def test_every_handler_target_imports():
-    for target in cli_registry.targets(_parser()):
-        module_name, fn_name = target.split(":")
-        module = importlib.import_module(module_name)
-        assert callable(getattr(module, fn_name)), target
+def test_the_registry_is_the_eleven_groups_and_each_command_module_adds_its_commands():
+    assert list(entry.GROUPS) == ["experiment", "record", "score", "next", "describe", "prior", "generate", "route",
+                                  "guide", "ui", "self"]
+    assert list(_commands(entry.parser())) == list(entry.GROUPS)
+    for group in entry.GROUPS:
+        package = importlib.import_module(f"loopmath.cmd.{group}")
+        found = [m.name for m in pkgutil.iter_modules(package.__path__)]
+        assert found, group
+        for name in found:
+            module = importlib.import_module(f"loopmath.cmd.{group}.{name}")
+            assert callable(module.add), f"{group}.{name}"
 
 
 @pytest.mark.parametrize("argv", [
-    ["task-types", "--json"],
-    ["workflows", "list"],
-    ["recommend", "--type", "feature", "--repo", "r", "--target", "runtime_s<=200", "--json"],
-    ["plan", "--backlog", "t.jsonl", "--budget-usd", "10"],
-    ["run", "start", "--type", "bug_fix", "--repo", "r", "--config", "cfg_000000000000", "--source", "usual", "--new-slate"],
-    ["run", "attempt", "--run", "run_x", "--piece", "implement", "--harness", "codex", "--model", "gpt-6-sol", "--session", "self"],
-    ["run", "finish", "--run", "run_x"],
-    ["outcome", "--run", "run_x", "--signal", "quality=", "--kind", "score", "--scale", "fraction"],
-    ["outcome", "--slate", "slt_x", "--prefer", "tie", "--judge", "referee", "--blinded"],
-    ["fit", "--background"],
-    ["share", "--preview"],
-    ["runs", "--html"],
-    ["posterior", "--level", "model", "--head", "score:heldout_perf"],
-    ["status"],
-    ["report"],
-    ["doctor"],
-    ["skill", "install", "--target", "both"],
-    ["ocp", "validate", "x.json"],
+    ["experiment", "define", "--file", "input.json", "--json"],
+    ["experiment", "list"],
+    ["record", "add", "rows.jsonl"],
+    ["record", "check"],
+    ["score", "add", "scores.jsonl"],
+    ["next", "--experiment", "e1", "--check"],
+    ["next", "act", "--did", "keep", "--by", "me"],
+    ["describe", "--experiment", "e1", "--json"],
     ["prior", "show"],
+    ["guide", "check"],
+    ["self", "status", "--json"],
+    ["self", "refit", "--full"],
 ])
 def test_registered_commands_parse(argv):
-    args = _parser().parse_args(argv)
-    assert callable(args.func)
-
-
-def test_task_types_json(capsys):
-    assert cli.main(["task-types", "--json"]) == 0
-    obj = json.loads(capsys.readouterr().out)
-    assert next(iter(obj)) == "schema" and obj["schema"] == "loopmath.task-types/1"
-    assert [t["id"] for t in obj["types"]] == list(TASK_TYPES)
-    assert {f["key"] for f in obj["features"]} == set(FEATURES)
+    args = entry.parser().parse_args(argv)
+    assert args.group == argv[0]
 
 
 def test_features_and_chain():

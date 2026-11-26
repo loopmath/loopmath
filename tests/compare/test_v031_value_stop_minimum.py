@@ -11,8 +11,6 @@ from __future__ import annotations
 import pytest
 
 from loopmath.compare import Observation, paired
-from tests.compare.test_check_change_cli import ARMS, home, import_rows, lm, tasks_file  # noqa: F401  (home: fixture)
-from tests.compare.test_compare_paired import verdict_rows
 
 
 def _arms(n: int):
@@ -40,24 +38,3 @@ def test_min_pairs_one_keeps_the_old_stop_and_zero_is_refused():
     assert (c.verdict, c.stop) == ("reject", "value")
     with pytest.raises(ValueError, match="min_pairs"):
         paired(*_arms(3), rule="tests", max_pairs=24, seed=1, min_pairs=0)
-
-
-def test_from_runs_takes_min_pairs(home, tmp_path, capsys):
-    import_rows(capsys, tmp_path, *verdict_rows(3, accepted=((True,), (True,))))
-    sel = (*ARMS, "--rule", "accepted", "--max-pairs", "24", "--value-stop")
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--json")
-    c = out["comparison"]
-    assert code == 0 and (c["verdict"], c["stop"], c["min_pairs"]) == ("more", None, 4), err
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--min-pairs", "1", "--json")
-    c = out["comparison"]
-    assert code == 0 and (c["verdict"], c["stop"], c["min_pairs"]) == ("reject", "value", 1), err
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--min-pairs", "0", "--json")
-    assert code != 0 and out["ok"] is False and "--min-pairs 0" in out["error"]
-
-
-def test_start_stores_min_pairs_in_the_settings(home, tmp_path, capsys):
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 2)), "--value-stop", "--min-pairs", "2", "--json")
-    assert code == 0 and out["settings"]["min_pairs"] == 2 and out["settings"]["value_stop"] is True, err
-    code, out, err = lm(capsys, "check-change", "status", out["check"], "--json")
-    assert code == 0 and out["comparison"]["min_pairs"] == 2, err

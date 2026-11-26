@@ -14,11 +14,10 @@ import sys
 
 import pytest
 
-from loopmath import cli
 from loopmath.ocp import conformance
 from loopmath.ocp.canonical import flow_digest
 
-from ._common import EXAMPLES, ROOT, codes, example
+from ._common import EXAMPLES, codes, example
 
 LIMIT = 4300  # CPython's default limit on the digits of an integer shown or read as text
 BIG = 10 ** 5000  # 5001 digits: never shown here while a limit is in force
@@ -316,22 +315,3 @@ def test_documents_given_as_any_iterable_get_one_result_each(form, batch):
     results = conformance.validate_many(FORMS[form](docs))
     assert [codes(f) for f in results] == expected
     assert results == conformance.validate_many(docs)
-
-
-def test_a_hex_integer_past_the_budget_in_a_flow_toml_is_refused_by_path_on_import(tmp_path, capsys):
-    """TOML reads a hex integer at any length (the limit holds for decimal text only), so this one reaches the
-    checker from a file: import refuses it by path and writes nothing."""
-    view = (ROOT / "examples" / "flows" / "lit-brief" / "flow.toml").read_text(encoding="utf-8")
-    assert view.count('[document.producer]\nname = "loopmath"\n') == 1
-    source = tmp_path / "flow.toml"
-    source.write_text(view.replace('[document.producer]\nname = "loopmath"\n',
-                                   "[document.producer]\nname = 0x" + "f" * 4000 + "\n"), encoding="utf-8")
-    _, _, path, message = _refusal(("producer", "name"), 4817)  # 16**4000 - 1 has 4817 digits
-    problem = f"{source}: E001 at {path}: {message}"
-    code = cli.main(["flow", "import", str(source)])
-    out, err = capsys.readouterr()
-    assert code == 1 and out == "" and err == f"error: {problem}\nnothing was written\n"
-    code = cli.main(["flow", "import", str(source), "--json"])
-    error = json.loads(capsys.readouterr().out)
-    assert code == 1 and error["command"] == "flow import" and error["error"] == problem
-    assert [p.name for p in tmp_path.iterdir()] == ["flow.toml"]

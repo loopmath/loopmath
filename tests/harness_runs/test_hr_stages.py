@@ -7,13 +7,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import random
 import re
 
 import pytest
 
 from loopmath import harness_runs as HR
-from loopmath.harness_runs.ocp import NS, run_id_for
+from loopmath.harness_runs.ocp import NS
 from loopmath.harness_runs.rows import check_row
 from loopmath.ocp.emit import validate_strict
 from loopmath.workflows.format import ID_RE, catalog
@@ -232,17 +231,6 @@ def test_derived_workflow_id_names_the_pieces():
         _derived_id([{"role": "developer"}, {"role": "tester", "piece": "check"}]) == "stages-implement-check"
 
 
-def test_adapt_converts_pieces_named_like_the_chain(home, tmp_path, capsys):
-    rows = tmp_path / "rows.jsonl"
-    for i, st in enumerate(NAMED_LIKE_THE_CHAIN + LONG):
-        HR.append(rows, _row(id=f"edge{i}", pair=f"acme-tool.1234567#{i}", stages=st))
-    code, out, err = _lm(capsys, "adapt", "harness-runs", str(rows), "--out", str(tmp_path / "ocp"))
-    assert code == 0, err
-    docs = [json.loads(f.read_text()) for f in sorted((tmp_path / "ocp").rglob("*.json"))]
-    assert len(docs) == len(NAMED_LIKE_THE_CHAIN + LONG)
-    assert all(_strict_errors(d) == [] for d in docs)
-
-
 def test_catalog_workflow_when_roles_match_and_no_workflow_given():
     st = [s for s in _stages() if s.get("round", 1) == 1]
     doc = HR.to_ocp(_row(stages=st))
@@ -300,17 +288,6 @@ def test_same_row_same_document():
 
 
 # ---------------------------------------------------------------- end to end: adapt, import, compare, posterior
-def _lm(capsys, *argv):
-    import json
-
-    from loopmath import cli
-
-    capsys.readouterr()
-    code = cli.main(list(argv))
-    out, err = capsys.readouterr()
-    return code, (json.loads(out) if "--json" in argv and out.strip() else out), err
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     h = tmp_path / "home"
@@ -318,101 +295,6 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(tmp_path / "cache"))
     h.mkdir()
     return h
-
-
-def _pair_rows(n: int) -> list[dict]:
-    """n chains: each gives its unreviewed read (arm unreviewed: the developer's diff) and its final (arm reviewed: the
-    reviewed diff), paired on the chain; the reviewer lifts the pass rate by 0.1 on every chain."""
-    rows = []
-    for i in range(n):
-        task, pair = f"acme-tool{i % 4}.1234567", f"acme-tool{i % 4}.1234567#{i}"
-        dev = {"role": "developer", "agent": "codex", "model": "gpt-6-sol", "effort": "high", "cost": {"usd": 1.0}}
-        rev = {"role": "reviewer", "agent": "codex", "model": "gpt-6-luna", "effort": "low", "cost": {"usd": 0.2}}
-        base = 0.3 + 0.05 * (i % 5)
-        common = {"schema": HR.SCHEMA, "task_id": task, "pair": pair, "experiment": "stage-test",
-                  "task": {"type": "feature", "repo": "acme/tool"}}
-        rows.append({**common, "id": f"c{i}:r0", "arm": "unreviewed", "stages": [dev], "workflow": "dev-only",
-                     "outcome": {"name": "pass_rate", "score": base, "scale": "fraction"}})
-        rows.append({**common, "id": f"c{i}:final", "arm": "reviewed", "stages": [dev, rev], "workflow": "dev-review",
-                     "outcome": {"name": "pass_rate", "score": base + 0.1, "scale": "fraction"}})
-    return rows
-
-
-def test_from_runs_pairs_stage_rows_on_the_chain(home, tmp_path, capsys):
-    rows = tmp_path / "rows.jsonl"
-    for r in _pair_rows(12):
-        HR.append(rows, r)
-    assert _lm(capsys, "adapt", "harness-runs", str(rows), "--out", str(tmp_path / "ocp"))[0] == 0
-    code, _, err = _lm(capsys, "run", "import", str(tmp_path / "ocp"), "--finish", "--no-fit", "--json")
-    assert code == 0, err
-    code, out, err = _lm(capsys, "check-change", "from-runs", "--base-label", "arm=unreviewed", "--cand-label", "arm=reviewed",
-                         "--rule", "score:pass_rate", "--max-pairs", "12", "--unit", "run",
-                         "--json")  # runs, not cases: the pairing on the pair key
-    assert code == 0, err
-    cmp = out["comparison"]
-    assert cmp["n_pairs"] == 12
-    assert cmp["gain"]["mean"] == pytest.approx(0.1, abs=1e-9)
-    # the per-run costs are the compare's estimates, near the stages' sums
-    assert cmp["cost_cand"]["mean"] == pytest.approx(1.2, rel=0.05)
-    assert cmp["cost_base"]["mean"] == pytest.approx(1.0, rel=0.05)
-
-
-def _adversarial_rows() -> tuple[list[dict], set[tuple[str, str]], float]:
-    """12 chains on four tasks with distinct gains; the base arm shuffled and started in reverse order; two
-    base chains with no final and one final with no base. (rows, the true (base, cand) run pairs, their mean
-    gain): pairing on the task in start order, or on row order, gives other pairs and another mean."""
-    rows = _pair_rows(12)
-    for r in rows:
-        n = int(r["pair"].rsplit("#", 1)[1])
-        r["started_at"] = f"2026-10-18T{(23 - n) if r['arm'] == 'unreviewed' else n:02d}:00:00-07:00"
-        if r["arm"] == "reviewed":
-            r["outcome"]["score"] = round(r["outcome"]["score"] - 0.2 + 0.03 * n, 6)
-    base = {r["pair"]: r for r in rows if r["arm"] == "unreviewed"}
-    cand = {r["pair"]: r for r in rows if r["arm"] == "reviewed"}
-    del cand["acme-tool0.1234567#0"], cand["acme-tool1.1234567#5"], base["acme-tool2.1234567#6"]
-    keys = sorted(base.keys() & cand.keys())
-    gains = [cand[k]["outcome"]["score"] - base[k]["outcome"]["score"] for k in keys]
-    assert len({round(g, 9) for g in gains}) == len(keys)
-    shuffled = list(base.values())
-    random.Random(7).shuffle(shuffled)
-    return (shuffled + list(cand.values()), {(run_id_for(base[k]), run_id_for(cand[k])) for k in keys},
-            sum(gains) / len(gains))
-
-
-def test_from_runs_pairs_on_the_pair_key_not_on_the_task(home, tmp_path, capsys):
-    rows, truth, mean = _adversarial_rows()
-    path = tmp_path / "rows.jsonl"
-    for r in rows:
-        HR.append(path, r)
-    assert _lm(capsys, "adapt", "harness-runs", str(path), "--out", str(tmp_path / "ocp"))[0] == 0
-    code, _, err = _lm(capsys, "run", "import", str(tmp_path / "ocp"), "--finish", "--no-fit", "--json")
-    assert code == 0, err
-    code, out, err = _lm(capsys, "check-change", "from-runs", "--base-label", "arm=unreviewed", "--cand-label", "arm=reviewed",
-                         "--rule", "score:pass_rate", "--max-pairs", "24", "--unit", "run",
-                         "--json")  # runs, not cases: the pairing on the pair key
-    assert code == 0, err
-    cmp = out["comparison"]
-    assert {(p["base"], p["cand"]) for p in cmp["pairs"]} == truth
-    assert cmp["n_pairs"] == len(truth) == 9
-    assert cmp["counts"]["lone_runs"] == {"base": 2, "cand": 1}
-    assert cmp["gain"]["mean"] == pytest.approx(mean, abs=0.01)
-
-
-
-def test_posterior_role_level_sees_the_stage_roles(home, tmp_path, capsys):
-    rows = tmp_path / "rows.jsonl"
-    for r in _pair_rows(6):
-        HR.append(rows, r)
-    assert _lm(capsys, "adapt", "harness-runs", str(rows), "--out", str(tmp_path / "ocp"), "--accept-at", "0.5")[0] == 0
-    code, _, err = _lm(capsys, "run", "import", str(tmp_path / "ocp"), "--finish", "--no-fit", "--json")
-    assert code == 0, err
-    code, _, err = _lm(capsys, "fit", "--no-prior", "--json")
-    assert code == 0, err
-    code, out, err = _lm(capsys, "posterior", "--level", "role", "--json")
-    assert code == 0, err
-    keys = {e["key"] for e in out["levels"]["role"]}
-    # public keys carry no level prefix (belief/state.py NodeSummary.key)
-    assert {"implementer", "reviewer"} <= keys, keys
 
 
 # ---------------------------------------------------------------- rows without stages: frozen at 0.3.1

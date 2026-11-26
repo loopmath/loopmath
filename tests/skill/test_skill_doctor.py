@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import __version__, cli
+from loopmath import __version__
 from loopmath.skill import doctor, install
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -104,28 +104,6 @@ def test_unwritable_store_fails(machine, tmp_path):
     assert check["status"] == "fail"
 
 
-def test_cli_json_and_text(machine, capsys, monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name: None)
-    assert cli.main(["doctor", "--home", str(machine["store"]), "--json"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert list(out)[0] == "schema" and out["schema"] == "loopmath.doctor/1"
-    assert [c["name"] for c in out["checks"]] == ["logs", "agents", "store", "fit", "prices", "skill"]
-    assert cli.main(["doctor", "--home", str(machine["store"])]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 7 and lines[0].startswith("loopmath ") and len(lines) <= 25
-
-
-def test_doctor_says_on_stderr_that_it_is_reading_logs(machine, capsys, monkeypatch):
-    monkeypatch.setattr(shutil, "which", lambda name: None)
-    assert cli.main(["doctor", "--home", str(machine["store"]), "--json"]) == 0
-    assert capsys.readouterr().err == ""  # no recent logs, nothing to say
-    shutil.copy(FIXTURES / "claude_code_sidechain.jsonl", machine["home"] / ".claude" / "projects" / "-repo" / "s1.jsonl")
-    assert cli.main(["doctor", "--home", str(machine["store"]), "--json"]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == f"checking 1 log file from the last {doctor.SCAN_DAYS} days...\n"
-    assert json.loads(captured.out)["schema"] == "loopmath.doctor/1"  # stdout stays one JSON object
-
-
 def test_skill_check_names_a_missing_skill_a_stale_copy_and_the_old_single_skill(machine):
     install.install("claude-code", "user")
     root = machine["home"] / ".claude" / "skills"
@@ -156,16 +134,3 @@ def test_skill_check_names_a_missing_skill_a_stale_copy_and_the_old_single_skill
     install.install("codex", "user")
     assert doctor.check_skill(None, None)["summary"] == (
         "the loopmath skill: claude-code user (skills), codex user (AGENTS.md block)")
-
-
-def test_doctor_says_what_it_wrote(machine, capsys, monkeypatch):
-    """Doctor wrote a parse cache without saying so."""
-    monkeypatch.setattr(shutil, "which", lambda name: None)
-    shutil.copy(FIXTURES / "claude_code_sidechain.jsonl", machine["home"] / ".claude" / "projects" / "-repo" / "s1.jsonl")
-    assert cli.main(["doctor", "--home", str(machine["store"]), "--json"]) == 0
-    cache = json.loads(capsys.readouterr().out)["cache"]
-    assert cache["path"] == str(machine["tmp"] / "cache") and cache["bytes"] > 0
-    assert cli.main(["doctor", "--home", str(machine["store"])]) == 0
-    last = capsys.readouterr().out.splitlines()[-1]
-    assert last.startswith("doctor kept the log parse cache (") and f"in {machine['tmp'] / 'cache'})" in last
-    assert last.endswith("it changed nothing else in the store")

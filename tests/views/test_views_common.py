@@ -55,7 +55,7 @@ def test_formatters():
 
 
 def test_assets_load_from_package_data():
-    for name in ("base.css", "common.js", "graph.js", "graph.css", "runs.js", "plans.js", "plans.css"):
+    for name in ("base.css", "common.js", "graph.js", "graph.css", "plans.js", "plans.css"):
         text = common.asset(name)
         assert text and "</script" not in text.lower() and "</style" not in text.lower()
 

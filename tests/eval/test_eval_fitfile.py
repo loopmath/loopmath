@@ -566,21 +566,6 @@ def test_nested_fit_refusals_are_pinned(built, tmp_path):
         "fit.json: draws.arrays.extra: unknown array; write only the arrays of fitfile.DRAW_SHAPES")
 
 
-def test_a_later_stage_refuses_a_fit_with_a_missing_member_by_place(built, tmp_path, capsys):
-    from loopmath import cli
-
-    value = tmp_path / "value.json"
-    value.write_text(json.dumps(testing.example_value()), encoding="utf-8")
-    assert cli.main(["eval", "value", str(built.path), "--value", str(value)]) == 0
-    capsys.readouterr()
-    meta = json.loads(built.path.read_text(encoding="utf-8"))
-    del meta["dimensions"][0]["scale"]
-    (tmp_path / "fit.json").write_text(json.dumps(meta), encoding="utf-8")
-    assert cli.main(["eval", "value", str(tmp_path / "fit.json"), "--value", str(value)]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == 'error: fit.json: dimensions[0]: missing member "scale"; add it\n'
-
-
 def test_write_fit_refuses_a_nested_record_and_writes_nothing(built, tmp_path):
     meta = {k: v for k, v in json.loads(built.path.read_text(encoding="utf-8")).items() if k != "draws"}
     meta["arms"][0]["dims"][0]["surprise"] = 1

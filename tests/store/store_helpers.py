@@ -8,7 +8,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from loopmath.cli import main
 from loopmath.types import Configuration, Task
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "v0_1"
@@ -79,16 +78,6 @@ def task(**over: Any) -> Task:
     data = {"id": "tsk_test01", "type": "feature", "repo": "acme/web", "title": "add a flag", "base_commit": None}
     data.update(over)
     return Task.from_dict(data)
-
-
-def cli(capsys, home: Path, *argv: str) -> tuple[int, Any, str]:
-    """Run `loopmath ARGV --home HOME [--json]` in process: (exit code, parsed JSON or text, stderr)."""
-    capsys.readouterr()
-    code = main([*argv, "--home", str(home)])
-    out, err = capsys.readouterr()
-    if "--json" in argv and out.strip():
-        return code, json.loads(out), err
-    return code, out, err
 
 
 def fake_settle(usd: float = 0.5, tokens: tuple[int, int, int, int] = (1000, 200, 0, 300), basis: str = "measured"):

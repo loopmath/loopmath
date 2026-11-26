@@ -16,7 +16,7 @@ from loopmath.belief import fit as F
 from loopmath.belief.design import parse_run
 from loopmath.belief.outcome import TIER_Q
 from loopmath.belief.state import load
-from loopmath.cli import main
+from loopmath.cmd import main
 from tests.belief import simdata
 
 NOW = datetime.fromisoformat("2026-09-23T12:00:00-07:00")
@@ -33,7 +33,7 @@ def _docs():
 
 def _fit(home, *settings):
     for key, value in (("belief.level", "shared"),) + settings:  # 0.3.5's fit, whose seed keys are 0.2.5's
-        assert main(["config", "set", key, value, "--home", str(home)]) == 0
+        assert main(["self", "config", "set", key, value, "--home", str(home)]) == 0
     path = F.fit(home, docs=_docs(), no_prior=True, now=NOW, bundle_dir=home / "no-bundle")
     return json.loads((path / "meta.json").read_text()), load(path)
 

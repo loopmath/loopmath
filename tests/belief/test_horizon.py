@@ -10,7 +10,6 @@ from datetime import datetime
 import pytest
 import simdata
 
-from loopmath import cli
 from loopmath.belief import fit as F
 from loopmath.belief import state as S
 from loopmath.belief.design import task_from_doc, task_terms
@@ -174,117 +173,6 @@ def test_no_timeboxed_run_means_no_horizon_terms(tmp_path):
     assert st.predict(plain, cfg).cost.usd.mean == pytest.approx(st.predict(timed, cfg).cost.usd.mean)
     assert st.task_notes(timed)[0] == ("horizon 8 h (given); no fitted run had a horizon, "
                                        "so it does not change the estimate")
-
-
-def _json(capsys, argv, code=0):
-    got = cli.main(argv)
-    out, err = capsys.readouterr()
-    assert got == code, err
-    return json.loads(out) if code == 0 else err
-
-
-def test_recommend_and_posterior_take_horizon(fitted, capsys):
-    home, _, _ = fitted
-    base = ["recommend", "--home", str(home), "--type", "feature", "--repo", API, "--json"]
-    two = _json(capsys, base)
-    assert two["task"]["horizon"] == {"seconds": 7200.0, "from": "repo", "used": True}
-    eight = _json(capsys, base + ["--horizon", "8h"])
-    assert eight["task"]["horizon"] == {"seconds": 28800.0, "from": "given", "used": True}
-    assert eight["task"]["features"]["horizon_s"] == "28800"
-    costs = [{r["config"]: r["prediction"]["cost"]["usd"]["mean"] for r in d["curve"] if r.get("prediction")}
-             for d in (two, eight)]
-    shared = set(costs[0]) & set(costs[1])
-    assert shared and all(costs[1][c] > costs[0][c] for c in shared)
-    assert "--horizon" in _json(capsys, base + ["--horizon", "soon"], code=1)
-    none = _json(capsys, base + ["--horizon", "none"])
-    assert none["task"]["horizon"] == {"seconds": None, "from": "given", "used": False}
-    cfg = two["curve"][0]["config"]
-    post = ["posterior", "--home", str(home), "--type", "feature", "--repo", API, "--level", "model",
-            "--workflow", cfg, "--json"]
-    usd = {}
-    for h, secs in (("90m", "5400"), ("8h", "28800")):
-        page = _json(capsys, post + ["--horizon", h])
-        assert page["task"]["features"]["horizon_s"] == secs
-        usd[h] = page["workflow"]["prediction"]["cost"]["usd"]["mean"]
-    assert usd["8h"] > usd["90m"]
-    assert "--horizon" in _json(capsys, post + ["--horizon", "soon"], code=1)
-
-
-def test_run_start_records_the_horizon(tmp_path, capsys):
-    home = tmp_path / "lm"
-    argv = ["run", "start", "--home", str(home), "--type", "feature", "--repo", "r", "--workflow", "solo",
-            "--set", "implement=codex:gpt-6-sol:low", "--source", "user_edit", "--json"]
-    out = _json(capsys, argv + ["--horizon", "90m"])
-    doc = json.loads(next((home / "runs").glob("*.ocp.json")).read_text())
-    assert doc["run"]["task"]["features"]["horizon_s"] == "5400", out
-    assert "--horizon" in _json(capsys, argv + ["--horizon", "8x"], code=1)
-
-
-def test_a_run_from_a_recommendation_keeps_the_horizon_it_priced(fitted, capsys, tmp_path):
-    """`run start --rec` (any form) stores the horizon the
-    recommendation priced, as it keeps its rule; `--feature horizon_s=none` is a given open-ended horizon."""
-    import shutil
-
-    home = tmp_path / "home"
-    shutil.copytree(fitted[0], home)
-    rec = _json(capsys, ["recommend", "--home", str(home), "--type", "feature", "--repo", API, "--json"])
-    assert rec["task"]["horizon"]["from"] == "repo" and "horizon_s" not in rec["task"]["features"]
-    assert {"goal", "pair"} <= {c["key"] for c in rec["choices"]}
-
-    def features(run_id):
-        return json.loads((home / "runs" / f"{run_id}.ocp.json").read_text())["run"]["task"].get("features", {})
-
-    start = ["run", "start", "--home", str(home), "--rec", rec["rec"], "--json"]
-    goal = _json(capsys, start + ["--choice", "goal"])
-    pair = _json(capsys, start + ["--choice", "pair"])
-    assert len(pair["runs"]) == 2
-    for r in goal["runs"] + pair["runs"]:
-        assert features(r["run"]) == {"horizon_s": "7200"}
-        task = json.loads((home / "runs" / f"{r['run']}.ocp.json").read_text())["run"]["task"]
-        assert not {"group_chain", "support", "horizon", "inherited_features", "notes"} & set(task)  # the view
-    plain = ["run", "start", "--home", str(home), "--rec", rec["rec"], "--type", "feature", "--repo", API,
-             "--config", rec["curve"][0]["config"], "--source", "alternative", "--json"]
-    assert features(_json(capsys, plain)["run"]) == {"horizon_s": "7200"}
-    assert features(_json(capsys, plain + ["--horizon", "8h"])["run"]) == {"horizon_s": "28800"}
-    assert features(_json(capsys, plain + ["--horizon", "none"])["run"]) == {"horizon_s": "none"}
-    other = [a if a != API else "acme/web" for a in plain]
-    assert features(_json(capsys, other)["run"]) == {}  # another repo: not the task it priced
-    explicit = _json(capsys, ["recommend", "--home", str(home), "--type", "feature", "--repo", API,
-                              "--feature", "horizon_s=none", "--json"])
-    assert explicit["task"]["horizon"] == {"seconds": None, "from": "given", "used": False}
-
-
-def test_a_task_file_run_from_a_recommendation_keeps_the_horizon_it_priced(fitted, capsys, tmp_path):
-    """Plain `run start --rec --task-file`, a flat task or one wrapped in
-    {"task": ...}, gets the priced horizon; the file's own value and the flags still win."""
-    import shutil
-
-    home = tmp_path / "home"
-    shutil.copytree(fitted[0], home)
-    rec = _json(capsys, ["recommend", "--home", str(home), "--type", "feature", "--repo", API, "--json"])
-    assert rec["task"]["horizon"]["from"] == "repo"
-    base = ["run", "start", "--home", str(home), "--rec", rec["rec"], "--config", rec["curve"][0]["config"],
-            "--source", "alternative", "--json"]
-
-    def stored(task, *flags):
-        path = tmp_path / "task.json"
-        path.write_text(json.dumps(task))
-        run = _json(capsys, base + ["--task-file", str(path), *flags])["run"]
-        return json.loads((home / "runs" / f"{run}.ocp.json").read_text())["run"]["task"]
-
-    def features(task, *flags):
-        return stored(task, *flags).get("features", {})
-
-    for wrap in (lambda t: t, lambda t: {"task": t}):
-        same = {"type": "feature", "repo": API, "title": "same task"}
-        assert features(wrap(same)) == {"horizon_s": "7200"}
-        assert features(wrap({**same, "features": {"horizon_s": "4h"}})) == {"horizon_s": "14400"}
-        assert features(wrap(same), "--horizon", "none") == {"horizon_s": "none"}
-        assert features(wrap(same), "--feature", "horizon_s=90m") == {"horizon_s": "5400"}
-        assert features(wrap({**same, "repo": "acme/web"})) == {}
-    task = stored(rec)  # a saved `recommend --json` as the task file: its task block, without the view keys
-    assert task["features"] == {"horizon_s": "7200"} and task["id"] == rec["task"]["id"]
-    assert not {"group_chain", "support", "horizon", "inherited_features", "notes"} & set(task)
 
 
 # ---------------------------------------------------------------- one horizon, one source (RQ1's shape)

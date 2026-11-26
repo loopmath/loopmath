@@ -22,7 +22,7 @@ SELECTOR_FORMS = ("digest:sha256:<hex> or sha256:<hex> (a prefix that matches on
                   "a cfg_ configuration id, or arm:<name> or arm=<name>")
 
 try:  # the harness record's ext key, read through its owner when present
-    from loopmath.harness import EXT_KEY as HARNESS_KEY
+    from loopmath.harness_record import EXT_KEY as HARNESS_KEY
 except ImportError:  # pragma: no cover - the record module is not in this tree yet
     HARNESS_KEY = "dev.loopmath.harness"
 

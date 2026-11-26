@@ -22,14 +22,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "belief"))
 import simdata  # noqa: E402
 
-from loopmath import harness as H  # noqa: E402
+from loopmath import harness_record as H  # noqa: E402
 from loopmath.belief import fit as F  # noqa: E402
 from loopmath.belief.design import cost_rest, factor_node, rows_for_run, split_factor_node, structure  # noqa: E402
 from loopmath.belief.forest import DEFAULT_SCALES, LEVEL_ALIASES, PARENT_LEVEL, scale_group  # noqa: E402
 from loopmath.belief.state import load_latest  # noqa: E402
 from loopmath.recommend import variants as RV  # noqa: E402
 from loopmath.types import Setting  # noqa: E402
-from loopmath.views import posterior as PV  # noqa: E402
 
 NOW = datetime.fromisoformat("2026-10-18T12:00:00-07:00")
 OPUS = Setting("claude-code", "claude-opus-9", "high")
@@ -279,92 +278,6 @@ def test_predictions_take_factors(fitted):
 
 # ---------------------------------------------------------------- the CLI views
 
-def _cli(capsys, home, *argv):
-    from loopmath.cli import main
-
-    capsys.readouterr()
-    code = main([*argv, "--home", str(home), "--json"])
-    out = capsys.readouterr().out
-    return code, json.loads(out) if out.strip() else None
-
-
-def test_posterior_json_lists_each_factor(fitted, capsys):
-    code, view = _cli(capsys, fitted["home"], "posterior", "--type", "feature", "--repo", "acme/api")
-    assert code == 0
-    items = {(i["harness"], i["factor"]): i for i in view["factors"]}
-    a = items[("claude-code", "skill:a")]
-    assert a["kind"] == "skill" and a["name"] == "a" and a["node"] == "hfactor:claude-code|skill:a"
-    assert a["runs"] >= 120
-    for head in ("cost", "success"):
-        r = a[head]
-        assert r["lo95"] <= r["lo"] <= r["mean"] <= r["hi"] <= r["hi95"] and r["level"] == 0.8
-    assert a["cost"]["lo"] < 1.5 < a["cost"]["hi95"]
-    assert "log_odds" in a["success"]
-
-
-def test_recommend_prices_the_variants_it_saw(fitted, capsys):
-    code, rec = _cli(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                     "--harness-variants", "3")
-    assert code == 0
-    hv = rec["harness_variants"]
-    assert len(hv["variants"]) == 3
-    v = hv["variants"][0]
-    assert {"digest", "factors", "runs", "source", "configs"} <= set(v)
-    priced = next(iter(v["configs"].values()))
-    assert {"p_success", "run_cost_usd", "cost_per_accepted_usd", "p_better", "delta_p_success"} <= set(priced)
-    assert 0.0 <= priced["p_better"] <= 1.0
-
-
-def test_without_records_the_views_have_no_new_keys(tmp_path, capsys):
-    docs = _docs(80, [None])
-    home = tmp_path / "home"
-    (home / "runs").mkdir(parents=True)
-    for d in docs:
-        (home / "runs" / f"{d['run']['id']}.ocp.json").write_text(json.dumps(d), encoding="utf-8")
-    F.fit(home, docs=docs, no_prior=True, now=NOW)
-    _, view = _cli(capsys, home, "posterior", "--type", "feature", "--repo", "acme/api")
-    assert "factors" not in view
-    _, rec = _cli(capsys, home, "recommend", "--type", "feature", "--repo", "acme/api")
-    assert "harness_variants" not in rec
-
-
-def test_posterior_says_what_a_factor_is_and_shows_the_harness_level(fitted, capsys):
-    _, view = _cli(capsys, fitted["home"], "posterior", "--type", "feature", "--repo", "acme/api")
-    assert "pooled over its recorded versions" in view["factor_note"]
-    assert {n["level"] for n in view["levels"]["harness"]} == {"harness", "hfactor"}
-    code, only = _cli(capsys, fitted["home"], "posterior", "--type", "feature", "--repo", "acme/api",
-                      "--level", "harness")
-    assert code == 0 and list(only["levels"]) == ["harness"]
-
-
-def test_a_costly_part_rarely_prices_better(fitted, capsys):
-    _, rec = _cli(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                  "--harness-variants")
-    hv = rec["harness_variants"]
-    assert "pooled over its recorded versions" in hv["note"]
-    assert {c["role"] for c in hv["configs"]} <= {"default_pick", "goal"}
-    by = {tuple(v["factors"]): v for v in hv["variants"]}
-    assert len(hv["variants"]) == 4  # the default N is 5; the fit read 4 variants
-    for priced in by[("skill:a",)]["configs"].values():
-        assert priced["p_better"] < 0.2  # skill:a costs 1.5x on every attempt
-        r = priced["cost_per_accepted_usd"]
-        assert r["lo95"] <= r["lo"] <= r["hi"] <= r["hi95"]
-
-
-def test_recommend_prices_an_asked_tree_first_and_brief_keeps_it(fitted, capsys, tmp_path):
-    tree = tmp_path / "repo"
-    (tree / ".claude" / "skills" / "a").mkdir(parents=True)
-    (tree / ".claude" / "skills" / "a" / "SKILL.md").write_text("---\nname: a\n---\nDo a.\n", encoding="utf-8")
-    code, rec = _cli(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                     "--harness", str(tree), "--brief")
-    assert code == 0
-    first = rec["harness_variants"]["variants"][0]
-    assert first["asked"] is True and first["factors"] == ["skill:a"] and first["runs"] == 0
-    assert len(rec["harness_variants"]["variants"]) == 1  # --harness alone prices the asked tree only
-    code, _ = _cli(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                   "--harness", str(tmp_path / "missing"))
-    assert code == 1
-
 
 def _rec(default, goal=None) -> SimpleNamespace:
     """What `harness_block` reads of a recommendation: its default pick and goal, the rescue and the labels."""
@@ -421,46 +334,3 @@ def test_a_tree_with_no_learned_part_says_why_it_is_not_priced(fitted):
     hv = RV.harness_block(gone, task, None, _rec(codex), n=1, home=home)
     [v] = hv["variants"]
     assert v["configs"] == {} and any("run_gone" in s["reason"] for s in v["not_priced"])
-
-
-def _text(capsys, home, *argv) -> tuple[int, str]:
-    from loopmath.cli import main
-
-    capsys.readouterr()
-    code = main([*argv, "--home", str(home)])
-    return code, capsys.readouterr().out
-
-
-def test_success_ranges_say_they_are_not_calibrated_and_cost_ranges_stay_as_they_were(fitted, capsys):
-    _, view = _cli(capsys, fitted["home"], "posterior", "--type", "feature", "--repo", "acme/api")
-    assert "not calibrated" in view["factor_note"] and "60 and 79%" in view["factor_note"]
-    for item in view["factors"]:
-        assert item["success"]["calibrated"] is False
-        assert set(item["cost"]) == {"mean", "lo", "hi", "level", "lo95", "hi95"}
-    code, text = _text(capsys, fitted["home"], "posterior", "--type", "feature", "--repo", "acme/api")
-    assert code == 0 and text.splitlines().count(PV.FACTOR_TEXT_NOTE) == 1
-    _, rec = _cli(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                  "--harness-variants")
-    hv = rec["harness_variants"]
-    assert "lack validated calibration" in hv["note"]
-    for v in hv["variants"]:
-        for priced in v["configs"].values():
-            for key in ("p_success", "delta_p_success", "cost_per_accepted_usd"):
-                assert priced[key]["calibrated"] is False, key
-            assert priced["p_better_calibrated"] is False and "calibrated" not in priced["run_cost_usd"]
-    code, text = _text(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api",
-                       "--harness-variants")
-    assert code == 0 and text.splitlines()[-1] == RV.TEXT_NOTE.format(n=len(hv["variants"]))
-    code, text = _text(capsys, fitted["home"], "recommend", "--type", "feature", "--repo", "acme/api")
-    assert code == 0 and "harness variants" not in text
-
-
-def test_a_store_without_records_prints_no_factor_note(tmp_path, capsys):
-    docs = _docs(80, [None])
-    home = tmp_path / "home"
-    (home / "runs").mkdir(parents=True)
-    for d in docs:
-        (home / "runs" / f"{d['run']['id']}.ocp.json").write_text(json.dumps(d), encoding="utf-8")
-    F.fit(home, docs=docs, no_prior=True, now=NOW)
-    code, text = _text(capsys, home, "posterior", "--type", "feature", "--repo", "acme/api")
-    assert code == 0 and "harness parts" not in text

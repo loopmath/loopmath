@@ -128,28 +128,6 @@ def test_meta_records_the_method(tmp_path):
     assert info["divergences"] == 0
 
 
-def test_the_fit_says_when_the_sampler_did_not_converge(tmp_path, short_chains, capsys):
-    from loopmath.belief import commands as BC
-
-    docs, *_ = paired_store(5, 40, 0.5)
-    path = F.fit(_home(tmp_path / "s", METHOD), docs=docs, no_prior=True, now=NOW)
-    meta = json.loads((path / "meta.json").read_text())
-    for ok in (True, False):
-        meta["heads"]["success"]["optimizer"].update(converged_draws=ok, max_rhat=1.021, divergences=63)
-        (path / "meta.json").write_text(json.dumps(meta))
-        s = BC._summary(path)
-        assert s["heads"]["success"]["sampler"]["divergences"] == 63
-        assert [n for n, h in s["heads"].items() if "sampler" in h] == ["success"]
-        BC._print_summary(s)
-        out = capsys.readouterr().out
-        assert ("the sampler did not converge (largest R-hat 1.021" in out) is not ok
-        assert ("63 divergent transitions" in out) is not ok
-    unset = BC._summary(F.fit(_home(tmp_path / "u", None), docs=docs, no_prior=True, now=NOW))
-    assert all("sampler" not in h for h in unset["heads"].values())  # unset: the summary is 0.3.1's
-    BC._print_summary(unset)
-    assert "sampler" not in capsys.readouterr().out
-
-
 # ---------------------------------------------------------------- unseen nodes, reload, the other opt-in
 
 

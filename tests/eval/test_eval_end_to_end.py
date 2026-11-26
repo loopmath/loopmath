@@ -29,21 +29,14 @@ install line when the optional modelling extra is missing. Every study here is s
 
 from __future__ import annotations
 
-import argparse
 import csv
-import functools
-import io
 import json
 import os
-import shlex
-import time
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import quality as Q
@@ -52,8 +45,6 @@ from loopmath.eval import simulate, specs, testing
 SMALL = Path(__file__).parent / "data" / "study-small"
 REPO = Path(__file__).parents[2]
 slow = pytest.mark.slow
-SHORT_INPUTS = 12          # inputs per study in the default version (the catalog's own size is 40)
-PILOT_N = 8                # assignments asked of the reviewer in the pilot batch
 STUDY_FILES = {"runs": C.RUNS_FILE, "scores": "scores.jsonl", "pairs": "pairs.jsonl", "items": "items.jsonl",
                "rubric": "rubric.json", "judges": "judges.json"}
 FORM_COLUMNS = ["assignment", "run", "step", "component", "judge", "item", "of", "value", "observed_at"]
@@ -69,62 +60,7 @@ INPUTS = env_int("LOOPMATH_EVAL_RECOVERY_INPUTS")    # inputs per slow study (de
 
 
 # ---------------------------------------------------------------------------------------------------
-# The commands
-
-
-def lm(*argv: object) -> tuple[int, str, str]:
-    """`loopmath ARGV` in this process: the exit code, stdout and stderr."""
-    out, err = io.StringIO(), io.StringIO()
-    try:
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main([str(word) for word in argv])
-    except SystemExit as exc:
-        code = exc.code if isinstance(exc.code, int) else 1
-    return code, out.getvalue(), err.getvalue()
-
-
-def js(*argv: object) -> dict:
-    """The one JSON object a command prints under `--json`. The command must exit 0."""
-    code, out, err = lm(*argv, "--json")
-    assert code == 0, (argv, code, err.strip()[-600:])
-    return json.loads(out)
-
-
-@functools.lru_cache(maxsize=None)
-def fit_state() -> str:
-    """`built` when `eval fit` can sample here, else why not: `not built`, or the engine's install line."""
-    code, _, err = lm("eval", "fit", SMALL, "--rubric", SMALL / "rubric.json", "--judges", SMALL / "judges.json",
-                      "--check-only")
-    if code == 3:
-        return "not built"
-    assert code == 0, err
-    from loopmath.eval import engine_pymc
-
-    if not engine_pymc.available():
-        return "the engine is not installed: " + engine_pymc.INSTALL
-    return "built"
-
-
-def need_fit(sampling: bool = True) -> None:
-    """Skip the calling test while `eval fit` is not built (or, for a sampling test, cannot sample)."""
-    state = fit_state()
-    if state == "not built" or (sampling and state != "built"):
-        pytest.skip(f"eval fit: {state}")
-
-
-# ---------------------------------------------------------------------------------------------------
 # A simulated study and its reviewer
-
-
-def simulate_study(name: str, folder: Path, seed: int = 0, inputs: int | None = None) -> dict:
-    """`eval simulate` of a catalog spec into `folder`; with `inputs`, the same design on that many inputs."""
-    spec: object = name
-    if inputs is not None:
-        spec = folder.parent / f"{folder.name}.spec.json"
-        Path(spec).write_text(json.dumps(specs.get(name, inputs=inputs)), encoding="utf-8")
-    got = js("eval", "simulate", spec, "--out", folder, "--seed", seed)
-    assert got["simulated"] is True and got["counts"]["runs"] > 0
-    return got
 
 
 def value_file(folder: Path) -> Path:
@@ -214,106 +150,8 @@ def fit_from_truth(folder: Path, seed: int = 0) -> dict:
     return {"converged": True, "seconds": 0.0, "flags": [], "fit": built.fit}
 
 
-def fit_by_sampling(folder: Path, seed: int = 0, draws: int | None = DRAWS) -> dict:
-    """`eval fit` on the study, on 2 chains. Returns the diagnostics, and the flag a later stage needs."""
-    argv = ["eval", "fit", folder, "--rubric", folder / "rubric.json", "--judges", folder / "judges.json",
-            "--seed", seed, "--out", folder / "fit.json", "--allow-simulated", "--chains", 2, "--engine", "pymc"]
-    if draws is not None:
-        argv += ["--draws", draws]
-    start = time.monotonic()
-    code, _, err = lm(*argv)
-    assert code == 0, err.strip()[-800:]
-    meta = json.loads((folder / "fit.json").read_text(encoding="utf-8"))
-    converged = bool(meta["diagnostics"]["converged"])
-    if draws is None:
-        assert converged, ("the fit did not converge at the command's own draws", meta["diagnostics"])
-    return {"converged": converged, "seconds": time.monotonic() - start, "diagnostics": meta["diagnostics"],
-            "flags": [] if converged else ["--allow-unconverged"]}
-
-
 # ---------------------------------------------------------------------------------------------------
 # The walk
-
-
-def walk(name: str, root: Path, fit, seed: int = 0, inputs: int | None = None) -> dict:
-    """The walk of `docs/eval.md` on one catalog spec. `fit(folder, seed)` is the fit step. Returns what it counted."""
-    folder = root / "study"
-    simulated = simulate_study(name, folder, seed, inputs)
-    rubric, judges = folder / "rubric.json", folder / "judges.json"
-    value = value_file(folder)
-    n_judges = len(json.loads(judges.read_text(encoding="utf-8"))["judges"])
-
-    # 0. The user's files against each other.
-    argv = ["eval", "rubric", "check", rubric, "--judges", judges, "--value", value]
-    if (folder / "items.jsonl").exists():
-        argv += ["--items", folder / "items.jsonl"]
-    assert js(*argv)["ok"] is True
-
-    # 1. The study against the rubric and the judges.
-    checked = js("eval", "scores", "check", folder, "--rubric", rubric, "--judges", judges)
-    assert checked["ok"] is True and checked["problems"] == [], checked["problems"]
-    assert checked["counts"]["runs"] == simulated["counts"]["runs"]
-
-    # 2. Fit, and read the judges.
-    first = fit(folder, seed)
-    flags = first["flags"]
-    fit_json = folder / "fit.json"
-    report = js("eval", "judges", fit_json, *flags)
-    assert report["schema"] == "loopmath.eval-judges-report/1" and len(report["judges"]) == n_judges
-
-    # 3. A blind random pilot for the reviewer, then their scores come back.
-    plan_path, form = folder / "labels-001.json", root / "labels-001.csv"
-    js("eval", "labels", "next", fit_json, "--mode", "pilot", "--n", PILOT_N, "--seed", 0, "--out", plan_path,
-       "--form", form, *flags)
-    plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    assert plan["schema"] == C.SCHEMA_LABELS and plan["assignments"]
-    for assignment in plan["assignments"]:
-        assert not {"arm", "model", "family", "judge_scores"} & set(assignment), assignment
-    rows = fill_form(form, folder, seed)
-    assert rows and {row["assignment"] for row in rows} <= {a["id"] for a in plan["assignments"]}
-    imported = js("eval", "scores", "import", "--csv", form, "--labels", plan_path, "--rubric", rubric,
-                  "--out", folder)
-    assert imported["readings"] == {"new": len(rows), "unchanged": 0, "refused": 0}, imported
-    again = js("eval", "scores", "import", "--csv", form, "--labels", plan_path, "--rubric", rubric, "--out", folder)
-    assert again["readings"] == {"new": 0, "unchanged": len(rows), "refused": 0} and again["written"] == []
-    rechecked = js("eval", "scores", "check", folder, "--rubric", rubric, "--judges", judges)
-    assert rechecked["ok"] is True
-    assert rechecked["counts"]["readings"] == checked["counts"]["readings"] + len(rows)
-    asked = {a["id"] for a in plan["assignments"]}
-    labelled = [row for row in C.read_study(folder).scores if row.get("assignment") in asked]
-    assert len(labelled) == len(rows)
-
-    # 4. Refit, now with the reviewer's new readings.
-    second = fit(folder, seed)
-    flags = second["flags"]
-
-    # 5. Value and gates, the step report, and the next, targeted batch of labels.
-    arms = json.loads(fit_json.read_text(encoding="utf-8"))["index"]["arms"]
-    valued = js("eval", "value", fit_json, "--value", value, *flags)
-    assert [arm["arm"] for arm in valued["arms"]] == arms
-    assert len(valued["comparisons"]) == len(arms) - 1
-    for arm in valued["arms"]:
-        assert arm["value"]["lo"] <= arm["value"]["mean"] <= arm["value"]["hi"]
-        assert 0.0 <= arm["p_pass"]["mean"] <= 1.0
-    steps = js("eval", "steps", fit_json, "--value", value, "--reference", arms[0], *flags)
-    assert steps["reference"] == arms[0]
-    assert all(isinstance(steps[part], list) for part in ("measured", "hint", "not_run"))
-    assert all(entry["basis"].startswith("measured") for entry in steps["measured"])
-    assert all(entry["basis"].startswith("correlational") for entry in steps["hint"])
-    active_path = folder / "labels-002.json"
-    js("eval", "labels", "next", fit_json, "--value", value, "--mode", "active", "--minutes", 60, "--seed", 1,
-       "--out", active_path, *flags)
-    active = json.loads(active_path.read_text(encoding="utf-8"))
-    assert active["schema"] == C.SCHEMA_LABELS and active["assignments"]
-    assert sum(a["minutes"] for a in active["assignments"]) <= 60 * 1.25
-    for assignment in active["assignments"]:
-        assert not {"arm", "model", "family", "judge_scores"} & set(assignment), assignment
-        assert 0.0 < assignment["inclusion_probability"] <= 1.0
-    return {"spec": name, "seed": seed, "counts": simulated["counts"], "pilot_rows": len(rows),
-            "active_assignments": len(active["assignments"]), "measured_swaps": len(steps["measured"]),
-            "hints": len(steps["hint"]), "swaps_not_run": len(steps["not_run"]),
-            "fits": [{key: one[key] for key in ("converged", "seconds", "diagnostics") if key in one}
-                     for one in (first, second)]}
 
 
 def write_report(name: str, payload: dict) -> None:
@@ -328,25 +166,6 @@ def write_report(name: str, payload: dict) -> None:
 # The tests
 
 
-def real_parser() -> argparse.ArgumentParser:
-    """The top-level parser, as `cli.main` builds it."""
-    class Built(Exception):
-        pass
-
-    def grab(self, *args, **kwargs):
-        raise Built(self)
-
-    real = argparse.ArgumentParser.parse_args
-    argparse.ArgumentParser.parse_args = grab
-    try:
-        cli.main(["--help"])
-    except Built as got:
-        return got.args[0]
-    finally:
-        argparse.ArgumentParser.parse_args = real
-    raise AssertionError("cli.main did not build a parser")
-
-
 def written_commands(text: str) -> list[str]:
     """Every `loopmath eval ...` line of the code blocks of a document."""
     found, inside = [], False
@@ -358,62 +177,9 @@ def written_commands(text: str) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize("document, at_least", [("docs/eval.md", 12), ("README.md", 6)])
-def test_every_eval_command_the_guide_and_the_readme_show_parses(document, at_least, capsys):
-    """Each `loopmath eval` line shown in `docs/eval.md` and the README names a real command with real flags."""
-    top = real_parser()
-    lines = written_commands((REPO / document).read_text(encoding="utf-8"))
-    assert len(lines) >= at_least, lines
-    for line in lines:
-        try:
-            top.parse_args(shlex.split(line)[1:])
-        except SystemExit:
-            raise AssertionError(f"{document}: does not parse: {line}: {capsys.readouterr().err.strip()[-300:]}")
-    if document == "docs/eval.md":      # the guide shows the whole walk
-        for command in ("rubric check", "scores import", "scores check", "simulate", "fit", "judges",
-                        "labels next", "value", "steps"):
-            assert any(line.startswith(f"loopmath eval {command} ") for line in lines), command
-
-
 def test_the_catalog_is_the_one_the_walk_covers():
     """Every spec the release names is in the catalog, so the parametrised tests below reach it."""
     named = {"one-component", "halo", "own-family", "reference-family", "gated", "cheap-vs-strong-judge",
              "levels-5", "levels-3", "binary-checks", "case-items", "pairs", "overall-vs-criteria",
              "panel-vs-per-component", "steps-swap", "mixed-rubric"}
     assert named <= set(specs.names())
-
-
-@pytest.mark.parametrize("name", specs.names())
-def test_the_walk_without_the_sampler_on_every_catalog_spec(name, tmp_path):
-    """The default version: every stage but the sampler, on a fit file written from the simulated truth."""
-    got = walk(name, tmp_path, fit_from_truth, inputs=SHORT_INPUTS)
-    assert got["pilot_rows"] >= PILOT_N - 2 and got["active_assignments"] >= 1
-
-
-@pytest.mark.parametrize("name", specs.names())
-def test_the_identification_report_on_every_catalog_spec(name, tmp_path, capsys):
-    """`eval fit --check-only` reads every catalog study, prints the report of what the design can
-    identify, and writes nothing. Skips with "not built" while `eval fit` is a stub."""
-    need_fit(sampling=False)
-    folder = tmp_path / "study"
-    simulate_study(name, folder, inputs=SHORT_INPUTS)
-    before = sorted(path.name for path in folder.iterdir())
-    code, out, err = lm("eval", "fit", folder, "--rubric", folder / "rubric.json", "--judges",
-                        folder / "judges.json", "--check-only", "--allow-simulated")
-    assert code == 0, err
-    assert "terms" in out and "anchor" in out
-    assert sorted(path.name for path in folder.iterdir()) == before
-    refused, _, err = lm("eval", "fit", folder, "--rubric", folder / "rubric.json", "--judges",
-                         folder / "judges.json", "--check-only")
-    assert refused == 1 and "--allow-simulated" in err   # a simulated study is never fitted by accident
-
-
-@slow
-@pytest.mark.parametrize("name", specs.names())
-def test_the_full_walk_with_eval_fit_on_every_catalog_spec(name, tmp_path):
-    """The full version: the walk with `eval fit` itself, twice per spec (before and after the pilot labels)."""
-    need_fit()
-    got = walk(name, tmp_path, fit_by_sampling, inputs=INPUTS)
-    got["draws"], got["inputs"] = DRAWS, INPUTS
-    write_report(f"end-to-end-{name}", got)
-    assert got["pilot_rows"] >= PILOT_N - 2 and got["active_assignments"] >= 1

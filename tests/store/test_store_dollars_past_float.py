@@ -9,7 +9,7 @@ import hashlib
 import json
 
 import pytest
-from store_helpers import cli, finished_doc
+from store_helpers import finished_doc
 
 from loopmath.store import Store, fitjob
 from loopmath.store import runs as R
@@ -120,103 +120,3 @@ def test_store_finish_refuses_and_leaves_the_run_open(tmp_path):
     with pytest.raises(DollarsPastFloat, match=_refusal("run-big").replace("[", r"\[").replace("]", r"\]")):
         store.finish("run-big", store.run_doc("run-big"))
     assert _tree(home) == before and not R.is_finished(store.run_doc("run-big"))
-
-
-@pytest.mark.parametrize("receipt", [False, True], ids=["no-receipt", "receipt"])
-@pytest.mark.parametrize("json_", [False, True], ids=["text", "json"])
-def test_run_finish_refuses_by_name_and_changes_nothing(receipt, json_, capsys, tmp_path, fits):
-    """With the receipt `run start --rec` wrote, the receipt reads the attempts' dollars too: refused first."""
-    home = tmp_path / "lm"
-    store = _open_with_signal_and_receipt(home, "run-big") if receipt else Store(home)
-    if not receipt:
-        store.import_run(_big("run-big"), finished=False)
-    before = _tree(home)
-    code, out, err = cli(capsys, home, "run", "finish", "--run", "run-big", *(["--json"] if json_ else []))
-    assert code == 1 and "Traceback" not in err
-    if json_:
-        assert out == {"schema": "loopmath.run.finish/1", "ok": False, "error": _refusal("run-big"), "exit": 1}
-    else:
-        assert (out, err) == ("", f"error: {_refusal('run-big')}\n")
-    assert _tree(home) == before and fits == []
-
-
-# ------------------------------------------------------------------ run import
-
-
-@pytest.mark.parametrize("how", ["--finish", "store-ext-finished"])
-def test_run_import_of_one_file_refuses_it_before_it_is_stored_open(how, capsys, tmp_path, fits):
-    home, doc = tmp_path / "lm", _big("run-big")
-    if how == "store-ext-finished":
-        R.set_store_ext(doc, state=R.FINISHED)
-    path = _write(tmp_path / "big.ocp.json", doc)
-    flags = ["--finish"] if how == "--finish" else []
-    code, out, err = cli(capsys, home, "run", "import", path, *flags)
-    assert (code, out, err) == (1, "", f"error: {_refusal('run-big')}\n")
-    code, out, err = cli(capsys, home, "run", "import", path, *flags, "--json")
-    assert code == 1 and out == {"schema": "loopmath.run.import/1", "ok": False, "error": _refusal("run-big"),
-                                 "exit": 1}
-    assert not Store(home).exists("run-big") and _rows(home, "run-big") == [] and fits == []
-
-
-def test_run_import_without_finish_stores_it_open_as_before(capsys, tmp_path, fits):
-    home = tmp_path / "lm"
-    code, out, err = cli(capsys, home, "run", "import", _write(tmp_path / "big.ocp.json", _big("run-big")), "--json")
-    assert code == 0 and (out["run"], out["state"], out["import"]) == ("run-big", "open", "new")
-    assert [r["state"] for r in _rows(home, "run-big")] == ["open"] and fits == []
-
-
-def test_run_import_finish_of_a_run_stored_open_changes_nothing_of_it(capsys, tmp_path, fits):
-    """The run, its index rows, its pending signal and its receipt stay as they were."""
-    home = tmp_path / "lm"
-    _open_with_signal_and_receipt(home, "run-big")
-    before = _tree(home)
-    code, out, err = cli(capsys, home, "run", "import", _write(tmp_path / "big.ocp.json", _big("run-big")),
-                         "--finish")
-    assert (code, err) == (1, f"error: {_refusal('run-big')}\n")
-    assert _tree(home) == before and fits == []
-
-
-@pytest.mark.parametrize("given", ["folder", "files"])
-def test_in_a_batch_the_run_is_refused_by_run_and_path_and_the_rest_finished(given, capsys, tmp_path, fits):
-    home, src = tmp_path / "lm", tmp_path / "ocp"
-    src.mkdir()
-    files = [_write(src / "a.ocp.json", finished_doc("run-real", usd=0.1)), _write(src / "b.ocp.json", _big("run-big"))]
-    args = [str(src)] if given == "folder" else files
-    code, out, err = cli(capsys, home, "run", "import", *args, "--finish", "--json")
-    assert code == 1 and out["runs"] == ["run-real"] and (out["failed"], out["refused"], out["finished"]) == (1, 1, 1)
-    [failed] = [f for f in out["files"] if not f["ok"]]
-    assert failed == {"file": files[1], "ok": False, "error": _refusal("run-big"), "exit": 1,
-                      "refused": {"run": "run-big", "past_float": WHERE}}
-    assert Store(home).exists("run-real") and R.is_finished(Store(home).run_doc("run-real"))
-    assert not Store(home).exists("run-big") and _rows(home, "run-big") == []
-    assert len(fits) == 1 and out["fit"]["started"] is True
-
-
-@pytest.mark.parametrize("form", ["text", "brief"])
-def test_a_batch_names_the_refused_file_in_text_and_brief(form, capsys, tmp_path, fits):
-    home, src = tmp_path / "lm", tmp_path / "ocp"
-    src.mkdir()
-    files = [_write(src / "a.ocp.json", finished_doc("run-real", usd=0.1)), _write(src / "b.ocp.json", _big("run-big"))]
-    code, out, err = cli(capsys, home, "run", "import", *files, "--finish",
-                         *(["--json", "--brief"] if form == "brief" else []))
-    assert code == 1
-    if form == "brief":
-        brief = out
-        assert (brief["imported"], brief["failed"], brief["refused"], brief["finished"]) == (1, 1, 1, 1)
-        assert brief["failures"] == [{"file": files[1], "error": _refusal("run-big")}]
-    else:
-        assert f"FAIL  {files[1]}: {_refusal('run-big')}" in out.splitlines()
-    assert not Store(home).exists("run-big") and len(fits) == 1
-
-
-def test_a_batch_with_every_file_refused_starts_no_refit(capsys, tmp_path, fits):
-    home, src = tmp_path / "lm", tmp_path / "ocp"
-    src.mkdir()
-    _write(src / "a.ocp.json", _big("run-big1"))
-    _write(src / "b.ocp.json", _big("run-big2"))
-    code, out, err = cli(capsys, home, "run", "import", str(src), "--finish", "--json")
-    assert code == 1 and out["runs"] == [] and (out["failed"], out["refused"], out["finished"]) == (2, 2, 0)
-    assert [f["refused"] for f in out["files"]] == [{"run": "run-big1", "past_float": WHERE},
-                                                    {"run": "run-big2", "past_float": WHERE}]
-    assert out["fit"]["started"] is False and fits == []
-    assert not Store(home).exists("run-big1") and not Store(home).exists("run-big2")

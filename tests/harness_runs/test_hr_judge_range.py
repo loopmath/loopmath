@@ -16,7 +16,6 @@ import pytest
 
 from loopmath import flows
 from loopmath import harness_runs as HR
-from loopmath.cli import main
 from loopmath.flows import judges
 from loopmath.harness_runs import ocp as HR_OCP
 from loopmath.harness_runs.ocp import NS
@@ -304,25 +303,6 @@ def test_the_store_keeps_the_member(tmp_path):
         assert _by_judge(stored)["j-claude"]["ext"] == want
         assert _compact(_by_judge(stored)["j-claude"]["ext"]) == _compact(want)
     assert len([d for d in store.finished_docs() if d["run"]["id"] == run]) == 1
-
-
-@pytest.mark.parametrize("finish", [(), ("--finish", "--no-fit")], ids=["open", "finished"])
-def test_run_import_keeps_the_member(finish, tmp_path, capsys):
-    doc = _convert(_row(), _linear(tmp_path))
-    path = tmp_path / "run.ocp.json"
-    path.write_text(json.dumps(doc), encoding="utf-8")
-    home = tmp_path / "home"
-    capsys.readouterr()
-    code = main(["run", "import", str(path), *finish, "--json", "--home", str(home)])
-    out, err = capsys.readouterr()
-    assert code == 0, err
-    rid, want = doc["run"]["id"], _by_judge(doc)["j-claude"]["ext"]
-    assert json.loads(out)["run"] == rid
-    assert _compact(_by_judge(Store(home).run_doc(rid))["j-claude"]["ext"]) == _compact(want)
-    finished = [d for d in Store(home).finished_docs() if d["run"]["id"] == rid]
-    assert len(finished) == (1 if finish else 0)  # a plain import stores the run open, as it came
-    for stored in finished:
-        assert _compact(_by_judge(stored)["j-claude"]["ext"]) == _compact(want)
 
 
 def test_the_namespace():

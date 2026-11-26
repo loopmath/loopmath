@@ -12,7 +12,7 @@ import unicodedata
 
 import pytest
 
-from loopmath import harness as H
+from loopmath import harness_record as H
 
 SHA = "sha256:" + "0" * 64
 

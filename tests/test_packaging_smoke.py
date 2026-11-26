@@ -10,6 +10,7 @@ fresh virtual environment and builds and installs a wheel. Run it with:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -24,14 +25,6 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = (
-    ROOT
-    / "tests"
-    / "fixtures"
-    / "graph"
-    / "packaging_smoke"
-    / "packaging-smoke.jsonl"
-)
 RUNTIME_SITE_PACKAGES = Path(sysconfig.get_paths()["purelib"]).resolve()
 SOURCE_COPY_IGNORE = shutil.ignore_patterns(
     ".git",
@@ -150,8 +143,6 @@ def _run_failure(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
 @pytest.mark.packaging
 def test_built_wheel_installs_and_runs_from_a_fresh_venv() -> None:
     """Build, install, and exercise only the wheel, never the source tree."""
-    assert FIXTURE.is_file(), f"packaging fixture is missing: {FIXTURE}"
-
     clean_env = os.environ.copy()
     clean_env.pop("PYTHONPATH", None)
     clean_env.pop("PYTHONHOME", None)
@@ -283,24 +274,24 @@ def test_built_wheel_installs_and_runs_from_a_fresh_venv() -> None:
                 held.rename(installed_artifact)
 
         smoke_home = temp_root / "home"
-        logs = smoke_home / ".claude" / "projects" / "packaging-smoke"
-        logs.mkdir(parents=True)
-        shutil.copyfile(FIXTURE, logs / FIXTURE.name)
+        smoke_home.mkdir()
 
         command_env = clean_env.copy()
         command_env["HOME"] = str(smoke_home)
+        command_env["LOOPMATH_HOME"] = str(temp_root / "store")
         command_env["LOOPMATH_CACHE_DIR"] = str(temp_root / "cache")
+        command_env["LOOPMATH_NO_UPDATE_CHECK"] = "1"
         command_env["PYTHONNOUSERSITE"] = "1"
 
         help_result = _run([str(console), "--help"], cwd=temp_root, env=command_env)
         assert "usage: loopmath" in help_result.stdout
-        assert "analyze" in help_result.stdout
+        for group in ("experiment", "record", "score", "next", "describe", "prior", "generate", "route", "guide",
+                      "ui", "self"):
+            assert group in help_result.stdout, group
 
-        analyze_result = _run(
-            [str(console), "analyze", "--since", "1"], cwd=temp_root, env=command_env
-        )
-        assert "1 session file, 1 parsed, 0 skipped" in analyze_result.stdout
-        assert "graded 1 of 1 runs" in analyze_result.stdout
-        assert "Local only. Nothing uploaded." in analyze_result.stdout
+        guide_result = _run([str(console), "guide", "--json"], cwd=temp_root, env=command_env)
+        assert json.loads(guide_result.stdout)["schema"] == "loopmath.guide/1"
+        listed = _run([str(console), "experiment", "list", "--json"], cwd=temp_root, env=command_env)
+        assert json.loads(listed.stdout)["schema"] == "loopmath.experiment_list/1"
 
     assert not temp_root.exists(), f"temporary environment was not removed: {temp_root}"

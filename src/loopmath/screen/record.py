@@ -122,7 +122,7 @@ def tree(store: Store, rec: dict[str, Any], on: list[str]) -> Path:
 
 def harness_digest(path: Path) -> str | None:
     try:
-        from ..harness import record_from_tree
+        from ..harness_record import record_from_tree
     except ImportError:  # pragma: no cover
         return None
     rec = record_from_tree(path)

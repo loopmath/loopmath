@@ -3,8 +3,8 @@
 Once a day, after any command, loopmath asks pypi.org for its latest version; an answer is kept 24 h
 in the cache folder's update.json, a failure 6 h. A newer version gives one line on stderr, only on a
 terminal; stdout and the exit code never change. LOOPMATH_NO_UPDATE_CHECK (non-empty) or CI turns
-it off. `status --json` carries `update`, and `loopmath update` shows the upgrade command for how
-loopmath was installed and never runs it. The suite runs with the check off (conftest); each test
+it off. `self status --json` carries `update`, and `loopmath self update` shows the upgrade command for
+how loopmath was installed and never runs it. The suite runs with the check off (conftest); each test
 here turns it on and replaces `update.fetch`.
 """
 
@@ -22,7 +22,8 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import __version__, cli, update
+from loopmath import __version__, update
+from loopmath.cmd import main
 from loopmath.output import fmt_time
 
 NEWER = "99.0.0"
@@ -168,7 +169,8 @@ def test_the_cache_write_is_atomic_and_leaves_no_temp_file(on, monkeypatch):
 
 def test_the_cache_follows_the_store_when_no_cache_folder_is_set(on, monkeypatch, tmp_path, capsys):
     monkeypatch.delenv("LOOPMATH_CACHE_DIR")
-    assert cli.main(["update", "--home", str(tmp_path / "other"), "--json"]) == 0
+    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "other"))
+    assert main(["self", "update", "--json"]) == 0
     assert (tmp_path / "other" / "cache" / "update.json").is_file() and on["calls"] == 1
 
 
@@ -193,10 +195,10 @@ def test_off_means_no_request_no_file_and_no_line(on, monkeypatch, capsys, name,
     monkeypatch.setenv(name, value)
     tty = Tty()
     monkeypatch.setattr(sys, "stderr", tty)
-    assert cli.main(["task-types", "--json"]) == 0
+    assert main(["route", "task-types", "--json"]) == 0
     assert on["calls"] == 0 and not on["path"].exists() and tty.getvalue() == ""
     capsys.readouterr()
-    assert cli.main(["status", "--json"]) == 0
+    assert main(["self", "status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["update"] is None
     assert on["calls"] == 0 and not on["path"].exists()
 
@@ -229,17 +231,17 @@ def test_no_line_when_up_to_date_or_after_update_itself(on):
     assert tty.getvalue() == "" and on["calls"] == 1
 
 
-@pytest.mark.parametrize("argv", [["task-types", "--json"], ["prices"], ["status", "--json"], ["guide"]])
+@pytest.mark.parametrize("argv", [["route", "task-types", "--json"], ["self", "prices"], ["self", "status", "--json"], ["guide"]])
 def test_stdout_is_the_same_with_the_check_on(on, monkeypatch, capsys, argv):
     monkeypatch.setenv("LOOPMATH_NO_UPDATE_CHECK", "1")
-    assert cli.main(list(argv)) == 0
+    assert main(list(argv)) == 0
     off = capsys.readouterr().out
     monkeypatch.delenv("LOOPMATH_NO_UPDATE_CHECK")
     tty = Tty()
     monkeypatch.setattr(sys, "stderr", tty)
-    assert cli.main(list(argv)) == 0
+    assert main(list(argv)) == 0
     out = capsys.readouterr().out
-    if argv[0] == "status":  # the one difference: `update` filled in
+    if argv[:2] == ["self", "status"]:  # the one difference: `update` filled in
         a, b = json.loads(off), json.loads(out)
         assert a.pop("update") is None and b.pop("update")["latest"] == NEWER
         for d in (a, b):
@@ -250,17 +252,15 @@ def test_stdout_is_the_same_with_the_check_on(on, monkeypatch, capsys, argv):
     assert tty.getvalue().count("\n") == 1 and f"loopmath {NEWER} is out" in tty.getvalue()
 
 
-# ---------------------------------------------------------------- failures never change a command
-
 @pytest.mark.parametrize("answer", [OSError("no route to host"), ValueError("bad json"), KeyboardInterrupt(),
                                     SystemExit(3)])
 def test_a_failing_fetch_never_changes_the_exit_code_or_stdout(on, monkeypatch, capsys, answer):
     monkeypatch.setenv("LOOPMATH_NO_UPDATE_CHECK", "1")
-    assert cli.main(["task-types", "--json"]) == 0
+    assert main(["route", "task-types", "--json"]) == 0
     off = capsys.readouterr()
     monkeypatch.delenv("LOOPMATH_NO_UPDATE_CHECK")
     on["answer"] = answer
-    assert cli.main(["task-types", "--json"]) == 0
+    assert main(["route", "task-types", "--json"]) == 0
     assert capsys.readouterr() == off and on["calls"] == 1
     assert json.loads(on["path"].read_text())["error"]
 
@@ -276,7 +276,7 @@ def test_a_slow_fetch_is_cut_at_the_timeout_and_changes_nothing(on, monkeypatch,
 
     monkeypatch.setattr(update, "fetch", slow)
     start = time.monotonic()
-    code = cli.main(["task-types", "--json"])
+    code = main(["route", "task-types", "--json"])
     took = time.monotonic() - start
     release.set()
     assert code == 0 and took < 2 and json.loads(capsys.readouterr().out)["schema"]
@@ -288,7 +288,7 @@ def test_a_broken_check_is_silent(on, monkeypatch, capsys):
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(update, "cache_path", boom)
-    assert cli.main(["task-types", "--json"]) == 0
+    assert main(["route", "task-types", "--json"]) == 0
     assert capsys.readouterr().err == ""
 
 
@@ -296,38 +296,34 @@ def test_exit_codes_of_failed_commands_and_of_help_are_kept(on, monkeypatch, cap
     tty = Tty()
     monkeypatch.setattr(sys, "stderr", tty)
     with pytest.raises(SystemExit) as exc:
-        cli.main(["--version"])
-    assert exc.value.code == 0 and on["calls"] == 1 and f"loopmath {NEWER} is out" in tty.getvalue()
+        main(["--version"])
+    assert exc.value.code == 0  # loopmath.cmd stops at --version before the check runs, as at --help
     with pytest.raises(SystemExit) as exc:
-        cli.main(["no-such-command"])
+        main(["no-such-command"])
     assert exc.value.code == 2
-    assert cli.main(["guide", "nope"]) == 2
+    assert main(["guide", "nope"]) == 2
 
-
-# ---------------------------------------------------------------- status --json
 
 def test_status_json_has_the_update_object(on, monkeypatch, capsys):
     monkeypatch.setattr(update, "installer", lambda prefix=None: "pipx")
-    assert cli.main(["status", "--json"]) == 0
+    assert main(["self", "status", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)["update"]
     assert set(got) == {"latest", "installed", "available", "command", "checked_at"}
     assert got["latest"] == NEWER and got["installed"] == __version__ and got["available"] is True
-    assert got["command"] == "pipx upgrade loopmath && loopmath skill install" and got["checked_at"].endswith("Z")
+    assert got["command"] == "pipx upgrade loopmath && loopmath self skill install" and got["checked_at"].endswith("Z")
     assert on["calls"] == 1  # status asked; the check after it reused the answer
 
 
 def test_status_json_update_is_null_until_pypi_has_answered(on, capsys):
     on["answer"] = OSError("offline")
-    assert cli.main(["status", "--json"]) == 0
+    assert main(["self", "status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["update"] is None
     on["path"].unlink()
     on["answer"] = __version__
-    assert cli.main(["status", "--json"]) == 0
+    assert main(["self", "status", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)["update"]
     assert got["available"] is False and got["latest"] == __version__
 
-
-# ---------------------------------------------------------------- loopmath update
 
 @pytest.mark.parametrize("marker, kind, upgrade", [
     ("uv-receipt.toml", "uv", "uv tool upgrade loopmath"),
@@ -342,61 +338,61 @@ def test_update_gives_the_command_for_each_installer(on, monkeypatch, tmp_path, 
     monkeypatch.setattr(sys, "prefix", str(prefix))
     monkeypatch.setattr(sys, "executable", "/opt/my python/bin/python3")
     assert update.installer() == kind and update.upgrade_command() == upgrade
-    assert cli.main(["update", "--json"]) == 0
+    assert main(["self", "update", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)
     assert got["schema"] == "loopmath.update/1" and got["ok"] is True and got["available"] is True
-    assert (got["installer"], got["upgrade"], got["then"]) == (kind, upgrade, "loopmath skill install")
-    assert got["command"] == f"{upgrade} && loopmath skill install"
+    assert (got["installer"], got["upgrade"], got["then"]) == (kind, upgrade, "loopmath self skill install")
+    assert got["command"] == f"{upgrade} && loopmath self skill install"
     assert (got["installed"], got["latest"]) == (__version__, NEWER)
     assert got["changes"] == f"https://github.com/loopmath/loopmath/blob/v{NEWER}/CHANGELOG.md"
-    assert cli.main(["update"]) == 0
+    assert main(["self", "update"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"loopmath {NEWER} is out (you have {__version__}; pypi.org, checked "
         f"{fmt_time(got['checked_at'])})",
         f"what changed: {got['changes']}",
         f"upgrade: {upgrade}",
-        "then: loopmath skill install",
+        "then: loopmath self skill install",
         "loopmath never upgrades itself; run these yourself, or have your agent run them",
     ]
 
 
 def test_update_never_upgrades(on, monkeypatch, capsys):
     def refuse(*a, **k):
-        raise AssertionError("loopmath update ran a command")
+        raise AssertionError("loopmath self update ran a command")
 
     for name in ("run", "Popen", "call", "check_call", "check_output"):
         monkeypatch.setattr(subprocess, name, refuse)
     for name in ("system", "execv", "execvp", "spawnv"):
         monkeypatch.setattr(os, name, refuse)
-    assert cli.main(["update", "--refresh", "--json"]) == 0 and json.loads(capsys.readouterr().out)["available"]
+    assert main(["self", "update", "--refresh", "--json"]) == 0 and json.loads(capsys.readouterr().out)["available"]
 
 
 def test_update_up_to_date_and_ahead_exit_0(on, capsys):
     on["answer"] = __version__
-    assert cli.main(["update"]) == 0
+    assert main(["self", "update"]) == 0
     assert capsys.readouterr().out.startswith(f"loopmath {__version__} is the latest (pypi.org, checked ")
     on["answer"] = "0.0.1"
-    assert cli.main(["update", "--refresh"]) == 0
+    assert main(["self", "update", "--refresh"]) == 0
     assert capsys.readouterr().out.startswith(f"loopmath {__version__} is newer than the latest on pypi.org, 0.0.1")
 
 
 def test_update_failed_exits_1_and_refresh_asks_again(on, capsys):
     on["answer"] = OSError("offline")
-    assert cli.main(["update"]) == 1
+    assert main(["self", "update"]) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err == "error: could not get the latest version from pypi.org: OSError: offline\n"
-    assert cli.main(["update", "--json"]) == 1  # the failure is reused
+    assert main(["self", "update", "--json"]) == 1  # the failure is reused
     got = json.loads(capsys.readouterr().out)
     assert (got["ok"], got["error"], got["exit"], got["cached"]) == (False, "OSError: offline", 1, True)
     assert on["calls"] == 1
     on["answer"] = NEWER
-    assert cli.main(["update", "--refresh", "--json"]) == 0 and on["calls"] == 2
+    assert main(["self", "update", "--refresh", "--json"]) == 0 and on["calls"] == 2
 
 
 def test_update_asks_even_with_the_automatic_check_off(on, monkeypatch, capsys):
     """The opt-out stops the check after each command; `loopmath update` is asked for by name."""
     monkeypatch.setenv("LOOPMATH_NO_UPDATE_CHECK", "1")
-    assert cli.main(["update", "--json"]) == 0 and on["calls"] == 1
+    assert main(["self", "update", "--json"]) == 0 and on["calls"] == 1
 
 
 # ---------------------------------------------------------------- doctor and the skill

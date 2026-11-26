@@ -5,6 +5,7 @@ No test starts Claude Code."""
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,9 @@ import pefixture as F  # noqa: E402
 
 from loopmath import harness_runs as HR  # noqa: E402
 from adapters_cli import main  # noqa: E402
+from loopmath.app import build  # noqa: E402
+from loopmath.belief.fit import collect_rows  # noqa: E402
+from loopmath.contracts import pipeline  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -65,10 +69,10 @@ def test_the_text_summary_names_the_plugin_the_suite_cost_and_the_next_commands(
     assert "plugin lint-helper 0.4.0" in stdout and "4 cases" in stdout and "12 pairs" in stdout
     assert "suite cost $1.84 (list price, with judge calls; not split over runs)" in stdout
     assert "cost unknown" in stdout and "--cost-from" in stdout
-    assert f"loopmath run import {tmp_path / 'ocp'} --finish" in stdout
-    lines = stdout.splitlines()
-    assert "loopmath check-change from-runs --base-label arm:without --cand-label arm:with" in lines   # its own cap
-    assert "loopmath gate --base arm:without --cand arm:with --rule accept --r-max 24" in lines   # the store's runs
+    lines = [line.strip() for line in stdout.splitlines()]
+    assert "# loopmath record add takes the runs as rows: --rows FILE writes them" in lines   # no rows file given
+    assert any(line.startswith("# to compare with against without: define an experiment") for line in lines), lines
+    assert not any(word in stdout for word in ("run import", "check-change", "loopmath gate "))   # the old commands
 
 
 def test_a_results_folder_finds_its_aggregate_result(suite, tmp_path, capsys):
@@ -119,34 +123,102 @@ def test_privacy_full_exits_2_writing_nothing_and_points_to_keep_text(suite, tmp
     assert "--keep-text" in err and "rows file" not in err
 
 
-def _next(capsys, tmp_path, built: F.Built, *flags: str) -> list[str]:
+def _pe(capsys, tmp_path, built: F.Built, *flags: str) -> dict:
     out = tmp_path / f"o-{built.root.name}-{len(flags)}"
     code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(built.path), "--out", str(out), "--json", *flags)
     assert code == 0, err
-    return json.loads(stdout)["plugin_eval"]["next"]
+    return json.loads(stdout)["plugin_eval"]
 
 
-def test_the_next_commands_give_the_gate_its_own_cap_and_both_the_rule(tmp_path, capsys):
+def test_the_next_commands_define_the_experiment_and_record_its_runs_on_one_home(tmp_path, capsys):
     twin = F.write(tmp_path / "twin", F.twin_suite())
-    rows = str(tmp_path / "rows.jsonl")
-    nxt = _next(capsys, tmp_path, twin, "--rows", rows)
-    check = next(line for line in nxt if line.startswith("loopmath check-change from-runs "))
-    gate = next(line for line in nxt if line.startswith("loopmath gate "))
-    assert "--max-pairs" not in check and "--rule" not in check   # from-runs picks its cap; the runs' own rule
-    assert gate == f"loopmath gate --base arm:without --cand arm:with --runs {rows} --rule accept --r-max 6"
-    nxt = _next(capsys, tmp_path, twin, "--outcome", "score")
-    check = next(line for line in nxt if line.startswith("loopmath check-change from-runs "))
-    gate = next(line for line in nxt if line.startswith("loopmath gate "))
-    assert check.endswith("--rule score:plugin-eval") and "--rule score:plugin-eval --r-max 6" in gate
-    assert not any("calibrated" in line and "bound" in line and "gate" in line for line in nxt)   # the gate says
+    rows, root = tmp_path / "rows.jsonl", tmp_path / "root"
+    pe = _pe(capsys, tmp_path, twin, "--rows", str(rows))
+    defined = tmp_path / "rows.experiment.json"
+    assert pe["next"][:4] == [f"# experiment {pe['experiment']}: candidates without (the base) and with, as "
+                              f"{defined.name} defines it", f"loopmath experiment define --file {defined}",
+                              f"loopmath record add {rows}", "loopmath describe"], pe["next"]
+    assert (pe["cap"]["max_pairs"], pe["cap"]["from"], pe["cap"]["pairs"]) == (6, "auto", pe["pairs"])
+    for line in pe["next"]:   # every printed command, as printed, on one home
+        if not line.startswith("#"):
+            code, stdout, err = _run(capsys, *shlex.split(line)[1:], "--home", str(root))
+            assert code == 0, (line, stdout, err)
+            if line.startswith("loopmath record add"):
+                assert f"written {len(HR.read(rows))}, unchanged 0, refused 0" in stdout, stdout
+    code, stdout, err = _run(capsys, "experiment", "show", pe["experiment"], "--home", str(root), "--json")
+    assert code == 0, err
+    shown = json.loads(stdout)
+    assert [(c["name"], c["base"], c["own_runs"]) for c in shown["candidates"]] == [("without", True, 3),
+                                                                                    ("with", False, 3)]
+    scored = _pe(capsys, tmp_path, twin, "--outcome", "score")
+    assert scored["cap"]["max_pairs"] == 6 and not any("gate" in line for line in scored["next"])
+
+
+def _follow(capsys, nxt: list[str], root) -> list[dict]:
+    """Run every printed command, as printed, on one home; the store's runs after them."""
+    for line in nxt:
+        if not line.startswith("#"):
+            code, stdout, err = _run(capsys, *shlex.split(line)[1:], "--home", str(root))
+            assert code == 0, (line, stdout, err)
+    app = build(home=root)
+    pipeline.refresh(app)
+    return app.store.runs(None)
+
+
+def _rule_and_success(docs: list[dict]) -> tuple:
+    """The acceptance rules of some runs, and the success observations the carried fit reads from them."""
+    success = collect_rows([("user", d) for d in docs])[0]["success"]
+    return sorted({d["run"]["acceptance_rule"]["name"] for d in docs}), sorted(zip(success.runs, success.y))
+
+
+@pytest.mark.parametrize("flags", [(), ("--accept-at", "0.7", "--type", "feature", "--repo", "fixture/review")])
+def test_the_printed_commands_keep_the_rule_and_the_success_of_the_ocp_runs(tmp_path, capsys, flags):
+    twin = F.write(tmp_path / "twin", F.twin_suite())
+    out, rows = tmp_path / "ocp", tmp_path / "rows.jsonl"
+    code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(twin.path), *flags, "--out", str(out),
+                             "--rows", str(rows), "--json")
+    assert code == 0, err
+    stored = _follow(capsys, json.loads(stdout)["plugin_eval"]["next"], tmp_path / "root")
+    given = _rule_and_success([json.loads(p.read_text(encoding="utf-8")) for p in out.glob("*.ocp.json")])
+    assert given[0] == ["accepted"] and len(given[1]) == 6 and {y for _, y in given[1]} == {0.0, 1.0}, given
+    assert len(stored) == 6 and _rule_and_success(stored) == given
+
+
+def test_the_definition_takes_no_other_file_s_name(tmp_path, capsys):
+    """The input saved where the definition would go stays as it was, byte for byte: the definition takes the next
+    free name, and the printed define command names it. A second import uses that file again, as it holds the same
+    definition."""
+    given = tmp_path / "review.experiment.json"
+    given.write_bytes(F.write(tmp_path / "twin", F.twin_suite()).path.read_bytes())
+    before, rows, defined = given.read_bytes(), tmp_path / "review.jsonl", tmp_path / "review.experiment-2.json"
+    for _ in range(2):
+        code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(given), "--rows", str(rows), "--json")
+        assert code == 0, err
+        pe = json.loads(stdout)["plugin_eval"]
+        assert given.read_bytes() == before
+        assert f"loopmath experiment define --file {defined}" in pe["next"], pe["next"]
+        assert json.loads(defined.read_text(encoding="utf-8"))["id"] == pe["experiment"]
+        assert sorted(p.name for p in tmp_path.glob("review.experiment*")) == [defined.name, given.name]
+
+
+def test_a_case_with_one_arm_gets_its_define_step_and_its_run_is_stored(tmp_path, capsys):
+    one = F.write(tmp_path / "one", F.document([F.case("c1", [F.run([F.grader("g", True)])], None)]))
+    rows = tmp_path / "rows.jsonl"
+    code, stdout, err = _run(capsys, "adapt", "plugin-eval", str(one.path), "--rows", str(rows), "--json")
+    assert code == 0, err
+    pe = json.loads(stdout)["plugin_eval"]
+    assert pe["next"][:2] == [f"# experiment {pe['experiment']}: candidate with, as rows.experiment.json defines it",
+                              f"loopmath experiment define --file {tmp_path / 'rows.experiment.json'}"], pe["next"]
+    stored = _follow(capsys, pe["next"], tmp_path / "root")
+    assert [d["run"]["labels"]["arm"] for d in stored] == ["with"]
 
 
 def test_past_the_largest_calibrated_cap_the_next_block_says_so(tmp_path, capsys):
     many = F.document([F.case(f"c{i}", [F.run([F.grader("g", True)])] * 10, [F.run([F.grader("g", False)])] * 10)
                        for i in range(5)])
-    nxt = _next(capsys, tmp_path, F.write(tmp_path / "many", many))
-    assert any("--r-max 96" in line for line in nxt if line.startswith("loopmath gate ")), nxt   # 50 pairs
-    assert any("50 pairs" in line and "past the largest calibrated cap, 48" in line for line in nxt), nxt
+    pe = _pe(capsys, tmp_path, F.write(tmp_path / "many", many))
+    assert pe["cap"]["max_pairs"] == 96, pe["cap"]   # 50 pairs
+    assert any("50 pairs" in line and "past the largest calibrated cap, 48" in line for line in pe["next"]), pe
 
 
 def test_a_withheld_case_is_named_and_left_out_of_the_rows(suite, tmp_path, capsys):

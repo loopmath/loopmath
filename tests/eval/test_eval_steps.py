@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import json
 
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import quality as Q
 from loopmath.eval import steps as ST
 from loopmath.eval import testing
-from loopmath.eval import value as V
 
 SMALL = {"model": {"id": "model-small", "family": "beta"}, "effort": "low"}
 LARGE = {"model": {"id": "model-large", "family": "alpha"}, "effort": "high"}
@@ -266,69 +263,3 @@ def test_runs_file_overrides_the_fit_record_and_other_steps_are_listed(swap):
                                         "with the same steps"}]
     assert out["measured"] == [] and out["not_run"] == []
     assert ST.arm_table(exact.fit, runs)[2]["cost_usd"] == 1.5
-
-
-def run_json(capsys, *argv):
-    code = cli.main(["eval", "steps", *argv, "--json"])
-    captured = capsys.readouterr()
-    return code, (json.loads(captured.out) if captured.out else None), captured.err
-
-
-def test_command_json_and_text(swap, tmp_path, capsys):
-    _, noisy, folder = swap
-    value = str(C.write_document(folder / "value.json", depth_value(objective={"kind": "best_value",
-                                                                               "reference": "strong-all"})))
-    code, out, err = run_json(capsys, str(noisy.path), "--value", value, "--pool", "--seed", "1")
-    assert code == 0 and out["schema"] == ST.REPORT_SCHEMA == "loopmath.eval-steps/1"
-    assert list(out) == ["schema", "experimental", "options", "reference_source", "weights", "gates", "gated_value",
-                         "objective", "reference", "measured", "pooled", "hint", "hint_note", "not_run", "skipped",
-                         "method", "inputs", "warnings"]
-    assert out["reference"] == "strong-all" and out["reference_source"] == "objective"
-    assert out["options"] == {"reference": "strong-all", "pool": True, "seed": 1}
-    warning = f"no runs.jsonl in {folder}: step settings and costs are read from the fit file"
-    assert out["warnings"] == [warning] and err == f"warning: {warning}\n"
-    assert sorted(out["inputs"]) == ["draws", "fit", "value"]
-    # with a runs file: by --runs, or in the study folder
-    runs = C.write_lines(tmp_path / "runs.jsonl", C.SCHEMA_RUNS, testing.example_runs())
-    code, with_runs, err = run_json(capsys, str(noisy.path), "--value", value, "--pool", "--seed", "1", "--runs",
-                                    str(runs), "--reference", "baseline")
-    assert code == 0 and with_runs["reference_source"] == "option" and sorted(with_runs["inputs"]) == [
-        "draws", "fit", "runs", "value"]
-    assert with_runs["warnings"] == ["runs: runs.jsonl was not read by the earlier stage"]
-    code, in_study, _ = run_json(capsys, str(noisy.path), "--value", value, "--study", str(tmp_path), "--reference",
-                                 "baseline", "--pool", "--seed", "1")
-    assert code == 0 and {k: v for k, v in in_study.items() if k != "inputs"} == {
-        k: v for k, v in with_runs.items() if k != "inputs"}
-    code, out, _ = run_json(capsys, str(noisy.path), "--value", value, "--runs", str(tmp_path / "none.jsonl"))
-    assert code == 1 and out["error"].startswith("none.jsonl: no such file")
-    code, out, _ = run_json(capsys, str(noisy.path), "--value", value, "--reference", "nothing")
-    assert code == 1 and out["error"].startswith('fit.json: index.arms: unknown arm "nothing"')
-    assert cli.main(["eval", "steps", str(noisy.path), "--value", value, "--reference", "baseline", "--pool"]) == 0
-    text = capsys.readouterr().out
-    assert text.splitlines()[0] == "eval steps (experimental): reference baseline"
-    for heading in ("measured (the swap was run):", "pooled (model-based, main effects across arms):",
-                    "hint (correlational, not a measured effect):",
-                    "not run (single-step swaps against the reference):"):
-        assert heading in text.splitlines()
-    assert "  draft: model-small/low (baseline) to model-large/high (strong-draft): value" in text
-    assert "  1. final: model-small/low to model-large/high  expected cost +0.5" in text
-
-
-def test_a_stale_runs_file_warns_and_strict_refuses(tmp_path, capsys):
-    files = testing.write_study_files(tmp_path, rubric=step_rubric())
-    built = testing.build_fit(tmp_path / "fit.json", rubric=step_rubric(), n_draws=10, truth=swap_truth(),
-                              inputs=C.input_digests(files))
-    value = str(C.write_document(tmp_path / "value.json", depth_value()))
-    code, out, err = run_json(capsys, str(built.path), "--value", value)
-    assert code == 0 and out["warnings"] == [] and err == "" and sorted(out["inputs"]) == ["draws", "fit", "runs",
-                                                                                          "value"]
-    C.write_lines(tmp_path / C.RUNS_FILE, C.SCHEMA_RUNS, mixed_runs())
-    code, out, _ = run_json(capsys, str(built.path), "--value", value)
-    assert code == 0 and out["warnings"] == ["runs: runs.jsonl changed since the earlier stage read it"]
-    assert out["skipped"] == [{"arm": "strong-draft", "reason": "mixed_arm"}]
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--strict")
-    assert code == 1 and out["error"].startswith("fit.json: inputs: runs: runs.jsonl changed")
-    poor = testing.build_fit(tmp_path / "poor" / "fit.json", rubric=step_rubric(), converged=False, n_draws=10)
-    code, out, _ = run_json(capsys, str(poor.path), "--value", value)
-    assert code == 1 and "the fit did not converge" in out["error"]
-    assert V.REPORT_SCHEMA != ST.REPORT_SCHEMA

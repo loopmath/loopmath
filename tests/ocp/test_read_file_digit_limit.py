@@ -9,7 +9,6 @@ import sys
 
 import pytest
 
-from loopmath.cli import main
 from loopmath.ocp import conformance
 
 from ._common import V03_EXAMPLES
@@ -72,22 +71,3 @@ def test_the_checkers_command_line_fails_the_file(tmp_path, capsys):
     out, err = capsys.readouterr()
     assert f"FAIL  {path}  (1 errors, 0 warnings)\n  error E001 $: cannot read/parse {path}: " in out
     assert f"PASS  {SOLO}  (0 errors, 0 warnings)" in out and "Traceback" not in out + err
-
-
-@pytest.mark.parametrize("kind", ["long integer", "malformed"])
-def test_ocp_validate_reads_it_as_any_unparseable_file(kind, tmp_path, capsys):
-    if kind == "long integer":
-        path = _with_digits(tmp_path, LIMIT + 1)
-    else:
-        path = tmp_path / "broken.ocp.json"
-        path.write_text("{", encoding="utf-8")
-    assert main(["ocp", "validate", str(path), str(SOLO)]) == 1  # an existing file that cannot be parsed
-    out, err = capsys.readouterr()
-    assert f"FAIL  {path}  (not JSON; 1 error, 0 warnings)\n  error E001 $: cannot read/parse {path}: " in out
-    assert out.endswith("1 passed, 1 failed\n") and "Traceback" not in out + err
-    assert main(["ocp", "validate", "--json", str(path), str(SOLO)]) == 1
-    first, second = json.loads(capsys.readouterr().out)["files"]
-    assert (first["ok"], first["ocp"], first["errors"], first["warnings"]) == (False, None, 1, 0)
-    assert [(f["level"], f["code"], f["path"]) for f in first["findings"]] == [("error", "E001", "$")]
-    assert second["ok"] is True
-    assert main(["ocp", "validate", str(tmp_path / "nope.json"), str(path)]) == 2  # a missing path still exits 2

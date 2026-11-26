@@ -1,4 +1,4 @@
-"""`python -m loopmath` runs the same CLI as the `loopmath` command."""
+"""`python -m loopmath` runs the same command line as the `loopmath` command (`loopmath.cmd`)."""
 
 from __future__ import annotations
 
@@ -22,11 +22,19 @@ def test_python_dash_m_prints_the_version():
 
     result = _run("--version")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == f"loopmath {__version__}"
+    assert result.stdout.strip() == __version__
 
 
 def test_python_dash_m_runs_a_command_and_passes_its_exit_code():
-    result = _run("task-types", "--json")
+    result = _run("guide", "--json")
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["schema"] == "loopmath.task-types/1"
+    assert json.loads(result.stdout)["schema"] == "loopmath.guide/1"
     assert _run("no-such-command").returncode == 2
+
+
+def test_python_dash_m_lists_the_eleven_groups():
+    result = _run("--help")
+    assert result.returncode == 0, result.stderr
+    for group in ("experiment", "record", "score", "next", "describe", "prior", "generate", "route", "guide", "ui",
+                  "self"):
+        assert group in result.stdout, group

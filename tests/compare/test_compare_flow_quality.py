@@ -52,15 +52,6 @@ def far(tmp_path_factory):
     return docs, load(directory).flow, level
 
 
-@pytest.fixture(autouse=True)
-def no_pooled_reading(monkeypatch):
-    """Compare never reads the pooled posterior: `combined_quality` raises in every test here."""
-    def refuse(*args, **kwargs):
-        raise AssertionError("compare read judges.combined_quality")
-
-    monkeypatch.setattr(judges, "combined_quality", refuse)
-
-
 def _id(doc: dict) -> str:
     return doc["run"]["id"]
 
@@ -910,38 +901,6 @@ def test_coding_and_flow_runs_in_one_compare(cal, monkeypatch):
     assert c.n_pairs == 16 and c.verdict in ("adopt", "reject", "more")
 
 
-# The compare command
-
-
-def test_the_command_reads_one_fit_per_call_site(cal, monkeypatch, tmp_path, capsys):
-    """`check-change from-runs` on a store holding the flow's runs: one fit for its rule check, one for its own
-    read of both arms, and one in `paired` when it pairs runs (none when it pairs cases, which carry their
-    runs' readings). The warnings reach its reasons."""
-    from tests.compare.test_check_change_cli import home as _home  # noqa: F401
-    from tests.compare.test_check_change_cli import lm
-
-    docs, _ = cal
-    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(tmp_path / "cache"))
-    (tmp_path / "home").mkdir()
-    changed = _changed(docs, "run_cal-drop-critic-q02-0", lambda d: _linear(d, ranged=False))
-    src = tmp_path / "ocp"
-    src.mkdir()
-    for d in changed:
-        (src / f"{_id(d)}.ocp.json").write_text(json.dumps(d), encoding="utf-8")
-    code, _, err = lm(capsys, "run", "import", str(src), "--finish", "--no-fit", "--allow-simulated", "--json")
-    assert code == 0, err
-    arms = ("--base-label", "arm=base", "--cand-label", "arm=drop-critic", "--rule", RULE, "--json")
-    n = Counter(monkeypatch)
-    for unit, fits in (("case", 2), ("run", 3)):
-        n.reset()
-        code, out, err = lm(capsys, "check-change", "from-runs", *arms, "--unit", unit)
-        assert code == 0, err
-        assert out["unit"]["unit"] == unit and n.calls() == fits, (unit, n.current)
-        assert "1 candidate run gets no score from the judges: unfitted:quality (no unpooled estimate from the " \
-               "judges fit)" in out["comparison"]["reasons"]
-
-
 # Admission comes before the flow runs are taken
 
 
@@ -1177,38 +1136,6 @@ def test_a_comparison_whose_candidate_rules_are_all_refused_names_them(cal, monk
                             "rule is refused: rule:window_days past 999999999")
     assert _warnings(c) == ["10 candidate runs get no score from the judges: rule:window_days past 999999999 (the "
                             "run's stored rule is refused, so no score is read from its judges)"]
-
-
-def test_the_command_still_refuses_a_refused_stored_rule_by_name(cal, monkeypatch, tmp_path, capsys):
-    """The rule check stays strict: `check-change from-runs` on a store holding one run whose stored rule the
-    resolver refuses (a run stored before validation refused that rule) exits on the resolver's named refusal,
-    with no traceback, byte for byte as before; under --json the error is the one object."""
-    from loopmath import cli
-
-    docs, _ = cal
-    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(tmp_path / "cache"))
-    (tmp_path / "home").mkdir()
-    src = tmp_path / "ocp"
-    src.mkdir()
-    for d in docs:
-        (src / f"{_id(d)}.ocp.json").write_text(json.dumps(d), encoding="utf-8")
-    assert cli.main(["run", "import", str(src), "--finish", "--no-fit", "--allow-simulated", "--json"]) == 0
-    stored = tmp_path / "home" / "runs" / f"{CALIBRATED_PROBE}.ocp.json"
-    doc = json.loads(stored.read_text(encoding="utf-8"))
-    REFUSED["window_days 10**10"][0](doc["run"]["acceptance_rule"])
-    stored.write_text(json.dumps(doc), encoding="utf-8")
-    with pytest.raises(Unusable, match="window_days past 999999999"):
-        compare.check_rule(RULE, *_by_arm([doc if _id(d) == CALIBRATED_PROBE else d for d in docs]))
-    arms = ["check-change", "from-runs", "--base-label", "arm=base", "--cand-label", "arm=drop-critic", "--rule", RULE]
-    seen = []
-    for extra in ([], ["--json"]):
-        capsys.readouterr()
-        code = cli.main(arms + extra)
-        seen.append((code, *capsys.readouterr()))
-    assert seen == [(1, "", "error: window_days past 999999999\n"),
-                    (1, '{\n "schema": "loopmath.check-change/1",\n "ok": false,\n "error": "window_days past '
-                        '999999999",\n "exit": 1\n}\n', "error: window_days past 999999999\n")]
 
 
 def test_the_all_refused_comparison_guards_only_the_rule_call(cal, monkeypatch):
@@ -1535,38 +1462,3 @@ def test_an_error_in_the_shape_test_is_not_caught(cal, monkeypatch):
         with pytest.raises(TypeError) as info:
             read()
         assert info.value is fault
-
-
-def test_the_command_reads_a_stored_run_whose_signals_are_not_a_list(cal, monkeypatch, tmp_path, capsys):
-    """`check-change from-runs` on a store holding one run whose `run.signals` is not a list: under each rule it
-    exits 0 with the comparison it gives with the signals left out, plus the one line."""
-    from tests.compare.test_check_change_cli import lm
-
-    docs, _ = cal
-    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(tmp_path / "cache"))
-    (tmp_path / "home").mkdir()
-    src = tmp_path / "ocp"
-    src.mkdir()
-    for d in docs:
-        (src / f"{_id(d)}.ocp.json").write_text(json.dumps(d), encoding="utf-8")
-    code, _, err = lm(capsys, "run", "import", str(src), "--finish", "--no-fit", "--allow-simulated", "--json")
-    assert code == 0, err
-    stored = tmp_path / "home" / "runs" / f"{CALIBRATED_PROBE}.ocp.json"
-    doc = json.loads(stored.read_text(encoding="utf-8"))
-    arms = ("check-change", "from-runs", "--base-label", "arm=base", "--cand-label", "arm=drop-critic", "--json")
-    seen = {}
-    for shape in ["absent"] + list(UNREADABLE):
-        stored.write_text(json.dumps(_shaped([doc], {**UNREADABLE, **READABLE}[shape], CALIBRATED_PROBE)[0]),
-                          encoding="utf-8")
-        for rule in (RULE, "accept"):
-            code, out, err = lm(capsys, *arms, "--rule", rule)
-            assert code == 0, (shape, rule, err)
-            seen[shape, rule] = out
-    for (shape, rule), out in seen.items():
-        reasons = out["comparison"]["reasons"]
-        assert [r for r in reasons if r.endswith(NO_SIGNALS)] == ([] if shape == "absent" else
-                                                                   [f"1 candidate run {NO_SIGNALS}"])
-        unnamed = {**out, "comparison": {**out["comparison"],
-                                         "reasons": [r for r in reasons if not r.endswith(NO_SIGNALS)]}}
-        assert unnamed == seen["absent", rule], (shape, rule)

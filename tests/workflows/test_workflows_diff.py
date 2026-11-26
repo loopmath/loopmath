@@ -3,15 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 
-from loopmath.cli import main
 from loopmath.types import Setting
 from loopmath.workflows.candidates import one_step_edits
 from loopmath.workflows.diff import diff, diff_workflows
 from loopmath.workflows.format import catalog
 from loopmath.workflows.ids import make_config
-from loopmath.workflows.ocp import configuration_to_ocp
 
 OPUS = Setting("claude-code", "claude-opus-5-5", "high")
 ASTRA = Setting("codex", "gpt-6-astra", "xhigh")
@@ -88,18 +85,3 @@ def test_every_one_step_edit_has_a_line():
     for edit in one_step_edits(usual, {"models": ["claude-opus-5-5", "gpt-6-astra", "claude-fable-5-1"]}):
         lines = diff(usual, edit)
         assert lines and not any("changed (same" in x for x in lines), edit.workflow.id
-
-
-def test_detail_names_settings_that_only_one_side_has(tmp_path, capsys):
-    # a bare shape against a configuration of it is not "no differences"
-    wf = catalog()["implement_review"]
-    s = {"implement": OPUS, "review": ASTRA}
-    assert diff_workflows(wf, wf, settings_b=s) == ()  # recommend's lines stay as they were
-    assert diff_workflows(wf, wf, detail=True, settings_b=s) == (
-        "implementer: unset to claude-opus-5-5/high", "reviewer: unset to gpt-6-astra/xhigh")
-    assert diff_workflows(wf, wf, detail=True, settings_a={"implement": OPUS}) == ("implementer: claude-opus-5-5/high to unset",)
-    path = tmp_path / "cfg.json"
-    path.write_text(json.dumps(configuration_to_ocp(make_config(wf, s))), encoding="utf-8")
-    assert main(["workflows", "diff", "implement_review", str(path), "--home", str(tmp_path)]) == 0
-    out = capsys.readouterr().out
-    assert "no differences" not in out and "implementer: unset to claude-opus-5-5/high" in out

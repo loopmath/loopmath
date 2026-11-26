@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import cli
+from loopmath.cmd import main
 from loopmath.skill import install as inst
 
 
@@ -41,12 +41,12 @@ def test_dry_run_writes_nothing_and_matches_install(env, capsys):
     (env["home"] / ".claude").mkdir()
     (env["home"] / ".codex").mkdir()
     before = _tree(env["tmp"])
-    assert cli.main(["skill", "install", "--dry-run"]) == 0
+    assert main(["self", "skill", "install", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert _tree(env["tmp"]) == before
     claude, codex = env["home"] / ".claude" / "skills", env["home"] / ".codex" / "loopmath"
     assert out.splitlines() == [
-        "dry run: nothing written. loopmath skill install (same options, without --dry-run) would do this:",
+        "dry run: nothing written. loopmath self skill install (same options, without --dry-run) would do this:",
         "claude-code user:",
         f"  to write {claude / 'loopmath' / 'SKILL.md'}, the loopmath skill",
         f"  to write {claude / '.loopmath-skills.json'}, the list of the files install wrote",
@@ -55,13 +55,13 @@ def test_dry_run_writes_nothing_and_matches_install(env, capsys):
         f"  to write {codex / '.loopmath-skills.json'}, the list of the files install wrote",
         f"  AGENTS.md block to write in {env['home'] / '.codex' / 'AGENTS.md'}"]
 
-    assert cli.main(["skill", "install", "--dry-run", "--json"]) == 0
+    assert main(["self", "skill", "install", "--dry-run", "--json"]) == 0
     dry = json.loads(capsys.readouterr().out)["results"]
     assert all(r["dry_run"] for r in dry) and _tree(env["tmp"]) == before
     real = inst.install()
     assert _actions(dry) == _actions(real) and not any("dry_run" in r for r in real)
 
-    assert cli.main(["skill", "install", "--dry-run"]) == 0
+    assert main(["self", "skill", "install", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert f"  unchanged {claude / 'loopmath' / 'SKILL.md'}, the loopmath skill\n" in out
     assert "to write" not in out and "to remove" not in out
@@ -84,31 +84,31 @@ def test_dry_run_with_a_file_in_the_way(env, capsys):
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("mine\n")
     before = _tree(env["tmp"])
-    assert cli.main(["skill", "install", "--dry-run"]) == 1
+    assert main(["self", "skill", "install", "--dry-run"]) == 1
     assert "nothing installed" in capsys.readouterr().err and _tree(env["tmp"]) == before
 
 
 def test_uninstall_says_plainly_what_it_did(env, capsys):
     (env["home"] / ".codex" / "skills").mkdir(parents=True)
-    assert cli.main(["skill", "uninstall", "--target", "codex"]) == 0
+    assert main(["self", "skill", "uninstall", "--target", "codex"]) == 0
     out = capsys.readouterr().out
     assert out == f"codex user: not installed in {env['home'] / '.codex' / 'skills'}, nothing to remove\n"
     inst.install("codex")
-    assert cli.main(["skill", "uninstall", "--target", "codex"]) == 0
+    assert main(["self", "skill", "uninstall", "--target", "codex"]) == 0
     out = capsys.readouterr().out
     skill = env["home"] / ".codex" / "skills" / "loopmath" / "SKILL.md"
     assert out == f"codex user:\n  removed {skill}, the loopmath skill\n"
 
     (env["home"] / ".codex" / "skills").rmdir()
     inst.install("codex")  # the AGENTS.md block form
-    assert cli.main(["skill", "uninstall", "--target", "codex"]) == 0
+    assert main(["self", "skill", "uninstall", "--target", "codex"]) == 0
     out = capsys.readouterr().out
     assert f"removed the loopmath block from {env['home'] / '.codex' / 'AGENTS.md'}" in out
-    assert cli.main(["skill", "uninstall", "--target", "codex", "--json"]) == 0
+    assert main(["self", "skill", "uninstall", "--target", "codex", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)["results"][0]
     assert result["block"] == "absent" and result["block_file"] == str(env["home"] / ".codex" / "AGENTS.md")
 
 
 def test_uninstall_has_no_dry_run_flag():
     with pytest.raises(SystemExit):
-        cli.main(["skill", "uninstall", "--dry-run"])
+        main(["self", "skill", "uninstall", "--dry-run"])

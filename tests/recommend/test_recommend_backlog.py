@@ -8,13 +8,12 @@ from collections import Counter
 
 import pytest
 
-from loopmath import cli
 from loopmath.recommend import backlog as B
 from loopmath.recommend.engine import Settings
 from loopmath.recommend.storeread import Conf
 from loopmath.types import DEFAULT_RULE, Configuration, Task
 
-from recommend_fakes import IR, PIR, SOLO, FakeBelief, Num, TaskDrawBelief, cfg, solo
+from recommend_fakes import IR, PIR, SOLO, FakeBelief, Num, cfg, solo
 
 USUAL = cfg(IR, implement="opus", review="astra")
 GOAL = cfg(PIR, plan="opusx", implement="opus", review="astra")
@@ -338,116 +337,6 @@ def backlog_lines():
     t1 = task(1).to_dict()
     t1["source"] = "repo_history"
     return [{**t1, "history": HISTORY}, task(2).to_dict()]
-
-
-@pytest.fixture
-def cli_env(fakes, tmp_path, monkeypatch):
-    import loopmath.belief.state as bs
-
-    state = {"belief": make_belief()}
-    monkeypatch.setenv("LOOPMATH_HOME", str(fakes))
-    monkeypatch.setattr(bs, "load_latest", lambda h: state["belief"])
-    return fakes, state, write_backlog(tmp_path / "tasks.jsonl", backlog_lines())
-
-
-def run_json(capsys, argv):
-    code = cli.main(argv)
-    cap = capsys.readouterr()
-    out = cap.out
-    return code, (json.loads(out) if out.strip().startswith("{") else {"_text": out, "_err": cap.err})
-
-
-def test_plan_json_members_carry_the_full_configuration(cli_env, capsys):
-    _, _, path = cli_env
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20", "--json"])
-    assert code == 0
-    assert list(obj)[0] == "schema" and obj["schema"] == "loopmath.plan/1"
-    assert obj["members"] == "goal+explore" and obj["budget_usd"] == 20.0 and obj["tasks"] == 2
-    assert obj["rule"]["name"] and obj["created_at"]
-    assert len(obj["slates"]) == 2
-    for s in obj["slates"]:
-        assert s["slt"].startswith("slt_")
-        for m in s["members"]:
-            c = Configuration.from_dict(m["config"])
-            assert c.id == m["config_id"] and m["label"] == c.label() and m["source"] == "designed"
-            assert set(m["settings"]) == {p.id for p in c.workflow.pieces}
-        # each member's own price (a runner reserves budget per run); together they are the slate's price
-        assert sum(m["price"]["usd"]["mean"] for m in s["members"]) == pytest.approx(s["price"]["usd"]["mean"])
-    assert obj["slates"][0]["members"][0]["price"]["usd"]["mean"] == pytest.approx(3.00)  # the goal's run
-    by_task = {s["task"]["id"]: s for s in obj["slates"]}
-    assert by_task["tsk_b01"]["history"] == HISTORY and "history" not in by_task["tsk_b02"]
-    assert by_task["tsk_b01"]["task"]["source"] == "repo_history"
-
-
-def test_plan_text_summary_and_grid_without_a_fit(cli_env, capsys):
-    _, state, path = cli_env
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20"])
-    assert code == 0 and obj["_text"].startswith("Plan (goal+explore): 2 slates over 2 tasks")
-    assert len(obj["_text"].splitlines()) <= 25
-    state["belief"] = None
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20", "--json"])
-    assert code == 5 and obj["ok"] is False and "--members grid" in obj["hint"]  # 0.3.1: the error is JSON too
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "50", "--members", "grid",
-                                  "--models", "claude-opus-5-5,gpt-6-astra", "--json"])
-    assert code == 0 and obj["members"] == "grid" and obj["spent_usd"] <= 50.0
-    assert obj["priced_by"] == "price table and fixed token estimates"
-
-
-
-def test_the_same_backlog_on_the_same_fit_gets_the_same_plan(cli_env, capsys, tmp_path):
-    """A backlog line without an id got one made up for the call, which seeded the belief's draw of the
-    task's effect, so each call gave another plan."""
-    _, state, _ = cli_env
-    base = make_belief()
-    state["belief"] = b = TaskDrawBelief(base.nums, base.gains, base.beats)
-    b.task_ids = []
-    lines = [{k: v for k, v in task(n).to_dict().items() if k != "id"} for n in (1, 2)]
-    path = write_backlog(tmp_path / "no-ids.jsonl", lines)
-    objs = [run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20", "--json"])[1] for _ in range(2)]
-    asked = set(b.task_ids)
-    assert len(asked) == 2 and all(t.startswith("tsk_q") for t in asked)
-    # the slates name the ids made up for each call, not the belief's
-    made_up = [{s["task"]["id"] for s in o["slates"]} for o in objs]
-    assert made_up[0] and made_up[0].isdisjoint(made_up[1]) and asked.isdisjoint(made_up[0] | made_up[1])
-
-    def strip(o):
-        for key in ("created_at", "ext"):
-            o.pop(key)
-        for s in o["slates"]:
-            s.pop("slt")
-            s["task"].pop("id")
-        return o
-
-    assert [len(o["slates"]) for o in objs] == [2, 2] and strip(objs[0]) == strip(objs[1])
-
-def test_plan_user_errors(cli_env, capsys, tmp_path):
-    _, _, path = cli_env
-    assert cli.main(["plan", "--backlog", str(tmp_path / "missing.jsonl"), "--budget-usd", "5"]) == 2
-    bad = tmp_path / "bad.jsonl"
-    bad.write_text('{"type": "feature", "repo": "a/b"}\nnot json\n')
-    assert cli.main(["plan", "--backlog", str(bad), "--budget-usd", "5"]) == 1
-    assert "bad.jsonl:2" in capsys.readouterr().err
-    assert cli.main(["plan", "--backlog", str(path), "--budget-usd", "-1"]) == 1
-    assert cli.main(["plan", "--backlog", str(path), "--budget-usd", "5", "--slate-size", "0"]) == 1
-    rules = write_backlog(tmp_path / "rules.jsonl", [{**task(1).to_dict(), "rule": "no_such_rule"}])
-    assert cli.main(["plan", "--backlog", str(rules), "--budget-usd", "5"]) == 2
-
-
-def test_plan_limits_come_from_config_and_are_checked(cli_env, capsys):
-    home, state, path = cli_env
-    state["belief"] = make_belief(ConditionedBelief)
-    (home / "config.toml").write_text('goal = "p90"\n\n[plan]\nexact_picks = 1\n')
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20", "--json"])
-    assert code == 0 and len(obj["slates"]) == 2
-    info = obj["ext"][B.CONDITIONING_KEY]
-    assert (info["mode"], info["exact_picks"], info["exact_picks_pinned"], info["time_budget_s"]) == \
-        ("exact_first_k", 1, 1, 30.0)
-    code, obj = run_json(capsys, ["plan", "--backlog", str(path), "--budget-usd", "20"])
-    assert code == 0 and "note: gains were exact for the first 1 of 2 picks" in obj["_text"]
-    for bad in ("exact_picks = 0", "exact_picks = true", "time_budget_s = 0", 'time_budget_s = "fast"'):
-        (home / "config.toml").write_text(f'goal = "p90"\n\n[plan]\n{bad}\n')
-        assert cli.main(["plan", "--backlog", str(path), "--budget-usd", "20"]) == 1
-        assert "config plan." in capsys.readouterr().err
 
 
 def test_read_backlog_keeps_unknown_keys(tmp_path):

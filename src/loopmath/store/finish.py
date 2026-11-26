@@ -610,7 +610,7 @@ def record_harness(doc: dict[str, Any], value: str | None, *, default: bool = Fa
     ValueError when `auto` finds two trees or no git working tree, or the path is not a folder. `default`: the
     value is the config key `harness.record`, not the flag; then `auto` without one tree writes nothing and
     returns `{"note": ...}`, so the run finishes as it would without the key."""
-    from .. import harness as H
+    from .. import harness_record as H
 
     try:
         tree = H.resolve_tree(value, R.attempt_cwds(doc), cwd=Path.cwd())

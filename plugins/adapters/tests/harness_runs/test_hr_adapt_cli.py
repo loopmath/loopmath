@@ -4,7 +4,6 @@ its experiments and its unpriced models, and imported runs count as the user's h
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -16,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import h2fixture as F  # noqa: E402
 
 from adapters_cli import main  # noqa: E402
+from loopmath.app import build  # noqa: E402
+from loopmath.contracts import pipeline  # noqa: E402
 from loopmath.recommend import storeread  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[4]  # the repository
@@ -79,6 +80,33 @@ def test_an_unknown_type_flag_exits_2_and_a_known_one_fills_rows(tmp_path, capsy
     assert code == 0, err
     doc = json.loads(next((tmp_path / "o").glob("*.ocp.json")).read_text(encoding="utf-8"))
     assert doc["run"]["task"]["type"] == "docs"
+
+
+
+def _facts(doc: dict) -> tuple:
+    run = doc["run"]
+    return run["id"], run["task"]["type"], run["task"].get("repo"), json.dumps(run["acceptance_rule"], sort_keys=True)
+
+
+def test_rows_carry_type_and_repo_as_the_ocp_runs_do_and_refuse_accept_at(tmp_path, capsys):
+    """`--rows` then `record add` gives the runs `--out` gives: the same type, repo and rule, or a refusal."""
+    path = _rows(tmp_path / "runs.jsonl", *(
+        _row("t1", task={}, arm=arm, pair=f"t1#{j}", outcome={"score": 0.5 + 0.1 * j, "judge": "judge-x",
+                                                             "scale": "fraction"})
+        for j in range(3) for arm in ("base", "candidate")))
+    ocp, rows, root = tmp_path / "ocp", tmp_path / "rows.jsonl", tmp_path / "root"
+    flags = ["--type", "feature", "--repo", "fixture/review", "--out", str(ocp), "--rows", str(rows)]
+    code, out, err = _run(capsys, "adapt", "harness-runs", str(path), "--accept-at", "0.7", *flags)
+    assert code == 2 and "--accept-at" in err and "use the OCP output" in err, (out, err)
+    assert not ocp.exists() and not rows.exists()
+    assert _run(capsys, "adapt", "harness-runs", str(path), *flags)[0] == 0
+    code, out, err = _run(capsys, "record", "add", str(rows), "--home", str(root), "--json")
+    assert code == 0 and _one_json(out)["written"] == 6, (out, err)
+    app = build(home=root)
+    pipeline.refresh(app)
+    recorded = sorted(_facts(d) for d in app.store.runs(None))
+    assert recorded == sorted(_facts(json.loads(p.read_text(encoding="utf-8"))) for p in ocp.glob("*.ocp.json"))
+    assert {(f[1], f[2]) for f in recorded} == {("feature", "fixture/review")} and len(recorded) == 6
 
 
 # N9: the summary names the experiments
@@ -266,22 +294,3 @@ def test_harness2_unpriced_rollouts_name_their_model(tmp_path, capsys):
     assert [(e["model"], e["runs"]) for e in got["unpriced_models"]] == [("gemini-3.5-flash", len(built.rollouts))]
     code, out, err = _run(capsys, "adapt", "harness2", str(built.root), "--out", str(tmp_path / "o"))
     assert any(x.startswith(f"  unpriced: {len(built.rollouts)} gemini-3.5-flash (") for x in out.splitlines()), out
-
-
-# N21: imported harness2 runs are the user's habit runs
-
-
-def test_imported_harness2_runs_are_habit_runs_of_their_type_and_repo(tmp_path, capsys):
-    built = F.build(tmp_path / "runs")
-    home = tmp_path / "lm"
-    assert _run(capsys, "adapt", "harness2", str(built.root), "--out", str(tmp_path / "o"))[0] == 0
-    assert _run(capsys, "run", "import", str(tmp_path / "o"), "--finish", "--no-fit", "--home", str(home))[0] == 0
-    rows = storeread.run_rows(home)
-    assert rows and all(storeread.is_habit(r) and r["config"] for r in rows)
-    started = max(storeread.parse_ts(r["started_at"]) for r in rows)
-    cfg, level = storeread.usual_from_history(home, rows[0]["task_type"], rows[0]["repo"],
-                                              now=started + dt.timedelta(days=1))
-    assert (cfg, level) == (rows[0]["config"], "repo")
-    # the usual counts habit runs of the last 90 days: the fixture's rollouts ran long before today
-    assert storeread.usual_from_history(home, rows[0]["task_type"], rows[0]["repo"],
-                                        now=started + dt.timedelta(days=storeread.HISTORY_DAYS + 1)) == (None, None)

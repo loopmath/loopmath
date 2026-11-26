@@ -28,11 +28,10 @@ def errors(doc):
 
 
 def _validate(capsys, paths) -> tuple[int, str]:
-    """One `loopmath ocp validate` over all the files a migration wrote, which runs the rules across files too
-    (E194); the core's command line has that command."""
-    from loopmath.cli import main as core_main
-
-    code = core_main(["ocp", "validate", *map(str, paths)])
+    """One check of all the files a migration wrote, which runs the rules across files too (E194): the core's
+    validator (`loopmath.ocp.conformance`), which the old `loopmath ocp validate` ran."""
+    capsys.readouterr()
+    code = conformance.main([str(p) for p in paths])
     return code, capsys.readouterr().out
 
 
@@ -55,7 +54,7 @@ def test_migrate_out_dir_writes_one_file_per_input(capsys, tmp_path):
 
 def test_the_written_files_are_checked_together(capsys, tmp_path):
     """The review's probe (round 1): two documents, each valid alone, whose slate members disagree on their task.
-    `ocp validate` over both files exits 1 with E194, so the check above refuses them."""
+    The check over both files exits 1 with E194, so the check above refuses them."""
     from ocp.test_rules_v03 import _pair
 
     paths = []

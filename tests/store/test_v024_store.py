@@ -9,16 +9,12 @@ from datetime import datetime, timezone
 
 import pytest
 
-from loopmath import cli as loopmath_cli
 from loopmath.output import fmt_time, fmt_usd
 from loopmath.store import Store
-from loopmath.store import finish as finish_mod
-from loopmath.store import fitjob
 from loopmath.store.budget import spend
-from loopmath.store.home import StoreError
 from loopmath.store.ids import now_iso, utc_iso
 
-from store_helpers import EXPLORE_CFG, REC_ID, cli, fake_settle, finished_doc, install_rec
+from store_helpers import finished_doc
 
 
 def test_small_costs_print_with_one_significant_digit_and_zero_as_dollar_zero():
@@ -54,45 +50,6 @@ def _now_stamp() -> str:
     return datetime.now().astimezone().replace(microsecond=0).isoformat()
 
 
-def test_status_shows_the_period_spend_with_labelling_and_onboard_history_on_its_own_line(tmp_path, capsys):
-    store = Store(tmp_path / "lm")
-    stamp = _now_stamp()
-    store.import_run(finished_doc("run_u1", source="usual", usd=2.0, started=stamp))
-    store.import_run(finished_doc("run_h1", source="habit", usd=50.0, started=stamp))  # written by onboard
-    store.import_run(finished_doc("run_c1", source="habit", usd=0.059, started=stamp, history=False))  # a loop run
-    spd = store.add_spend("labeling", usd=0.0016, tokens=900, detail={"labeler": "claude:haiku", "calls": 3})
-    assert spd.startswith("spd_") and store.spend_records()[0]["at"].endswith("Z")
-    s = spend(store, "month")
-    assert s["usd"] == pytest.approx(2.0 + 0.059 + 0.0016) and s["runs"] == 2
-    assert s["labeling"]["usd"] == pytest.approx(0.0016) and s["labeling"]["calls"] == 3
-    assert s["history_runs"] == 1 and s["history_usd"] == pytest.approx(50.0)
-    code, out, err = cli(capsys, store.home, "status")
-    assert code == 0, err
-    lines = out.splitlines()
-    spent = next(i for i, ln in enumerate(lines) if ln.startswith("spend"))
-    assert "$2.06" in lines[spent]
-    assert "onboard labelling $0.002" in lines[spent + 1] and "runs $2.06 over 2 runs" in lines[spent + 1]
-    assert lines[spent + 2].strip().startswith("history from onboard") and "$50.00 over 1 run" in lines[spent + 2]
-    code, out, err = cli(capsys, store.home, "budget", "--json")
-    assert out["spent"]["labeling"]["usd"] == pytest.approx(0.0016) and out["spent"]["since"].endswith("Z")
-    with pytest.raises(StoreError):
-        store.add_spend("labeling", usd=-1)
-
-
-def test_a_loop_run_with_source_habit_counts_in_spend_and_report(tmp_path, capsys):
-    store = Store(tmp_path / "lm")
-    stamp = _now_stamp()
-    store.import_run(finished_doc("run_h1", source="habit", usd=5.0, started=stamp))
-    store.import_run(finished_doc("run_c1", source="habit", usd=0.5, started=stamp, history=False))
-    rows = store.index_rows()
-    assert rows["run_h1"]["history"] is True and rows["run_c1"]["history"] is False
-    code, rep, err = cli(capsys, store.home, "report", "--json")
-    assert code == 0, err
-    assert rep["runs"]["history"] == 1 and rep["cost_per_accepted"]["by_source"]["habit"]["runs"] == 1
-    code, text, err = cli(capsys, store.home, "report")
-    assert "1 of them from onboard history" in text
-
-
 def test_an_old_index_row_without_the_flag_reads_the_run(tmp_path):
     store = Store(tmp_path / "lm")
     stamp = _now_stamp()
@@ -116,41 +73,6 @@ def _fit(home, fit_id, options):
     os.symlink(fit_id, link)
 
 
-def test_background_refits_keep_the_last_fits_exclusions_and_status_says_so(tmp_path, capsys, monkeypatch):
-    home = tmp_path / "lm"
-    Store(home).ensure()
-    _fit(home, "fit_20260928070000", {"no_prior": False, "without": ["shared"], "full": False})
-    assert fitjob.exclusions(home) == {"no_prior": False, "without": ["shared"], "fit": "fit_20260928070000"}
-    seen = []
-
-    def fake_fit(h, **opts):
-        seen.append(opts)
-        _fit(h, "fit_20260928070100", {"no_prior": opts["no_prior"], "without": opts["without"], "full": opts["full"]})
-        return h / "fits" / "fit_20260928070100"
-
-    assert fitjob.run_job(home, fit_fn=fake_fit, inherit=True)["ran"] == 1
-    assert seen == [{"no_prior": False, "without": ["shared"], "full": False}]
-    job = json.loads((home / "fits" / "job.json").read_text())
-    assert job["opts"]["as_fit"] == "fit_20260928070000" and job["opts"]["without"] == ["shared"]
-    assert job["started_at"].endswith("Z")
-    cmds = []
-
-    class FakePopen:
-        def __init__(self, cmd, **kw):
-            cmds.append(cmd)
-            self.pid = 4242
-
-    monkeypatch.setattr(fitjob.subprocess, "Popen", FakePopen)
-    assert fitjob.spawn_fit(home)["started"] is True  # a store refit: decided when it runs
-    assert fitjob.spawn_fit(home, without=[])["started"] is True  # fit --background: its own flags
-    assert "--as-last-fit" in cmds[0] and "--as-last-fit" not in cmds[1]
-    code, out, err = cli(capsys, home, "status")
-    assert code == 0, err
-    assert "sources left out of fits: shared" in out and "background refits keep this" in out
-    code, out, err = cli(capsys, home, "status", "--json")
-    assert out["fit"]["background_exclusions"]["without"] == ["shared"]
-
-
 def _receipt(store, run, usd, lo, hi, *, after=True, inside=None):
     rc = {"id": f"rct_{run[4:]}", "rec": None, "run": run, "fit": "fit_1",
           "before": {"config": "cfg_aaaaaaaaaaaa", "p_success": {"mean": 0.7, "lo": 0.6, "hi": 0.8, "level": 0.8},
@@ -166,65 +88,4 @@ def _receipt(store, run, usd, lo, hi, *, after=True, inside=None):
     return rc["id"]
 
 
-def test_verify_receipts_checks_the_store_without_an_argument(tmp_path, capsys, monkeypatch):
-    home = tmp_path / "lm"
-    store = Store(home)
-    stamp = _now_stamp()
-    store.import_run(finished_doc("run_a1", usd=1.0, started=stamp))
-    store.import_run(finished_doc("run_a2", usd=3.0, started=stamp, open_=True), finished=False)
-    _receipt(store, "run_a1", 1.0, 0.5, 2.5)
-    _receipt(store, "run_a2", None, 0.5, 2.5, after=False)
-    monkeypatch.chdir(tmp_path)  # no e2-receipts.jsonl here: the store is what is checked
-    code = loopmath_cli.main(["verify-receipts", "--home", str(home)])
-    out = capsys.readouterr().out
-    assert code == 0 and out.startswith("OK: 2 receipt(s)") and "1 scored, 1 waiting" in out
-    bad = _receipt(store, "run_a1", 1.0, 1.5, 2.5, inside=True)  # 1.0 is outside 1.5 to 2.5
-    (home / "receipts" / "rct_zz.json").write_text(json.dumps({"id": "rct_other", "run": "run_a1"}))
-    code = loopmath_cli.main(["verify-receipts", "--home", str(home)])
-    out = capsys.readouterr().out
-    assert code == 1 and out.startswith("FAIL: 2 of 3 receipt(s)")
-    assert "rct_zz: its id 'rct_other' is not its file name" in out and f"{bad}: cost_in_interval is True" in out
     # A research ledger, named explicitly, is the research plugin's: plugins/research/tests/test_receipts.py
-
-
-def test_verify_receipts_passes_receipts_that_run_start_and_run_finish_wrote(tmp_path, capsys, monkeypatch):
-    home = tmp_path / "lm"
-    install_rec(home)
-    monkeypatch.setattr(finish_mod, "default_settle", lambda: fake_settle(usd=0.0016))
-    for n in range(2):
-        code, out, err = cli(capsys, home, "run", "start", "--type", "feature", "--repo", "acme/web", "--config",
-                             EXPLORE_CFG, "--rec", REC_ID, "--source", "exploration", "--json")
-        assert code == 0, err
-        if n == 0:
-            cli(capsys, home, "run", "attempt", "--run", out["run"], "--piece", "implement", "--harness", "codex",
-                "--model", "m", "--cwd", str(tmp_path))
-            code, fin, err = cli(capsys, home, "run", "finish", "--run", out["run"], "--no-fit", "--json")
-            assert code == 0 and fin["receipt"], err
-    code = loopmath_cli.main(["verify-receipts", "--home", str(home)])
-    out = capsys.readouterr().out
-    assert code == 0 and "OK: 2 receipt(s)" in out and "1 scored, 1 waiting" in out, out
-
-
-def test_verify_receipts_on_an_empty_store(tmp_path, capsys):
-    code = loopmath_cli.main(["verify-receipts", "--home", str(tmp_path / "none")])
-    assert code == 0 and "OK: no receipts yet" in capsys.readouterr().out
-
-
-def test_run_artifact_and_outcome_print_a_one_line_summary(tmp_path, capsys):
-    home = tmp_path / "lm"
-    store = Store(home)
-    store.import_run(finished_doc("run_o1", started=_now_stamp(), open_=True), finished=False)
-    code, _, err = cli(capsys, home, "run", "attempt", "--run", "run_o1", "--piece", "n", "--harness", "codex",
-                       "--model", "m", "--cwd", str(tmp_path))
-    assert code == 0, err
-    att = [a["id"] for a in store.run_doc("run_o1")["attempts"] if a["id"] != "att_run_o1"][0]
-    code, out, err = cli(capsys, home, "run", "artifact", "--run", "run_o1", "--kind", "commit",
-                         "--path", "d0296af1234567890abcdef", "--by", att)
-    assert code == 0, err
-    line = out.strip()
-    assert line.startswith("art_") and line.endswith(f": commit d0296af123 on run run_o1, by {att}")
-    code, out, err = cli(capsys, home, "outcome", "--run", "run_o1", "--signal", "tests=pass", "--tier", "verified")
-    assert code == 0, err
-    assert out.strip().startswith("sig_") and out.strip().endswith(": verdict tests=pass (verified) on run run_o1")
-    code, out, err = cli(capsys, home, "outcome", "--run", "run_o1", "--signal", "perf=", "--kind", "score")
-    assert out.strip().endswith(": score perf=not measured yet (reported) on run run_o1")

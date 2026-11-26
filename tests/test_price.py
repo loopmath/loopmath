@@ -952,25 +952,6 @@ output = 20.00
     assert validation_lines(clean)[-1] == "price table is valid (no warnings)."
 
 
-def test_cli_validate_prices_exit_status(tmp_path, capsys):
-    from loopmath.cli import main
-
-    assert main(["validate-prices"]) == 0
-    assert "price table is valid" in capsys.readouterr().out
-
-    bad = _write(tmp_path, "bad.toml", VALID_TABLE + """
-["broken-model"]
-input = -4.00
-cache_read = 0.40
-cache_write = 1.00
-output = 20.00
-""")
-    assert main(["validate-prices", "--prices", str(bad)]) == 1
-    # A failed check reports on stderr, so a pipeline reading stdout is not
-    # handed a verdict that never came.
-    assert "INVALID" in capsys.readouterr().err
-
-
 def test_warning_lines_pluralize_run_counts():
     table = load_prices()
     base = {

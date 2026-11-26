@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "harness_runs"))
 import h2fixture as F  # noqa: E402
 
-from loopmath import harness, harness_runs as HR  # noqa: E402
+from loopmath import harness_record as harness, harness_runs as HR  # noqa: E402
 from loopmath_adapters.adapters import harness2 as H2  # noqa: E402
 
 H2NS = "dev.loopmath.adapter.harness2"

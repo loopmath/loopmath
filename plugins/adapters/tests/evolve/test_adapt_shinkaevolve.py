@@ -216,22 +216,6 @@ def test_copies_of_a_root_added_later_never_change_a_row_id(tmp_path):
         assert got.counts["copies"] == b.counts["copies"] + 2
 
 
-def test_an_export_after_copies_are_added_imports_as_the_same_runs(tmp_path, capsys):
-    # The same queries exported before and after a copy of the root appears are one set of runs in the store.
-    b = F.build(tmp_path)
-    _import = lambda out: [_run(capsys, *argv)[0] for argv in (   # noqa: E731
-        ("adapt", "shinkaevolve", str(b.results_dir), "--out", str(out)),
-        ("run", "import", str(out), "--finish", "--no-fit", "--json"))]
-    assert _import(tmp_path / "before") == [0, 0]
-    with contextlib.closing(F.connect(b.db)) as con, con:
-        F.insert_program(con, "00000000-0000-4000-8000-000000000001", parent=None, generation=0, score=0.50,
-                         correct=True, island=3, metadata=F.spawned("s0", island=3, strategy="initial"))
-    assert _import(tmp_path / "after") == [0, 0]
-    names = lambda d: sorted(p.name for p in (tmp_path / d).glob("*.ocp.json"))   # noqa: E731
-    assert names("before") == names("after")
-    assert len(list((tmp_path / "lm-home" / "runs").glob("*.ocp.json"))) == len(b.expect)
-
-
 def test_no_root_or_two_roots_that_are_not_copies_need_experiment(tmp_path, capsys):
     from loopmath_adapters.adapters.evolve import NeedsFlag
 

@@ -11,7 +11,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import engine_laplace
 from loopmath.eval import engine_pymc as engine
@@ -59,7 +58,8 @@ def chains(rng, shape=(2, 400)) -> dict:
 # ---------------------------------------------------------------------------------------------------
 # The saved draws carry the reported uncertainty, and the diagnostics describe them
 
-def test_keep_draws_below_the_minimum_is_refused_before_anything_is_sampled(loaded, monkeypatch, tmp_path, capsys):
+
+def test_keep_draws_below_the_minimum_is_refused_before_anything_is_sampled(loaded, monkeypatch):
     design = M.build(*loaded)
     monkeypatch.setattr(engine, "sample", lambda *args, **kwargs: pytest.fail("the engine ran"))
     monkeypatch.setattr(engine_laplace, "sample", lambda *args, **kwargs: pytest.fail("the engine ran"))
@@ -68,11 +68,6 @@ def test_keep_draws_below_the_minimum_is_refused_before_anything_is_sampled(load
         assert found.code == "bad_option" and found.where == "--keep-draws"
         assert str(found) == (f"eval fit: --keep-draws: {keep} is below 400: the reported 90% intervals are read "
                               "from the saved draws and need that many; give 400 or more (the default is 1000)")
-    out = tmp_path / "fit.json"
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--out", str(out),
-                     "--keep-draws", "1"]) == 1
-    assert capsys.readouterr().err.startswith("error: eval fit: --keep-draws: 1 is below 400")
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_thinning_keeps_every_chain_and_the_spread_of_the_draws():

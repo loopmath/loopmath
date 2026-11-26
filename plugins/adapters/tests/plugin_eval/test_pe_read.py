@@ -270,7 +270,7 @@ def test_a_partial_reason_the_docs_do_not_list_is_free_text(tmp_path):
 def test_replicate_runs_get_the_these_cases_note_and_one_run_cases_do_not(tmp_path):
     path = F.write(tmp_path / "r", F.docs_suite()).path
     for outcome, says in (("accept", "acceptance rows are compared run by run: the answer is about these cases"),
-                          ("score", "check-change from-runs compares the cases, one pair each")):
+                          ("score", "a comparison by case takes one pair per case")):
         got = PE.read(path, outcome=outcome)
         note = [n for n in got.notes if "add cases rather than runs" in n]
         assert len(note) == 1 and note[0].startswith("12 pairs from 4 compared cases:"), got.notes

@@ -130,33 +130,11 @@ SHIPPED = REPO / "src" / "loopmath" / "priors" / "bundle"
 
 
 # ---------------------------------------------------------------- CLI
-def _cli(argv, capsys):
-    from loopmath.cli import main
-
-    code = main(argv)
-    out = capsys.readouterr()
-    return code, out.out, out.err
-
-
 def _research(argv, capsys):
     """`prior build` left loopmath's old command line for the plugin's `research prior-build`."""
     code = research_main(argv)
     out = capsys.readouterr()
     return code, out.out, out.err
-
-
-def test_prior_show_json_and_text(capsys, monkeypatch, tmp_path):
-    import loopmath.priors as priors
-
-    build_bundle(tmp_path, [SourceResult("sweep", _sweep_docs(), {"files": 2, "sha256": "ab"}, "sweep/1")], salt="x")
-    monkeypatch.setattr(priors, "BUNDLE_DIR", tmp_path)
-    code, out, _ = _cli(["prior", "show", "--json"], capsys)
-    assert code == 0
-    data = json.loads(out)
-    assert data["schema"] == "loopmath.prior.show/1"
-    assert data["manifest"]["sources"]["sweep"]["runs"] == 2
-    code, out, _ = _cli(["prior", "show"], capsys)
-    assert code == 0 and "sweep: 2 runs" in out and len(out.splitlines()) <= 25
 
 
 def test_prior_build_from_a_fixture_folder(capsys, monkeypatch, tmp_path):

@@ -61,8 +61,8 @@ DONE_STATUSES = frozenset({"done", "settled_unverified"})
 ZERO_USD = 1e-6  # a run priced at $0 enters the log-cost model at a millionth of a dollar
 ACCEPT = "accept"
 
-try:  # the harness record's ext key; this fallback until `loopmath.harness` is in the tree
-    from ..harness import EXT_KEY as HARNESS_EXT  # type: ignore[attr-defined]
+try:  # the harness record's ext key; this fallback until `loopmath.harness_record` is in the tree
+    from ..harness_record import EXT_KEY as HARNESS_EXT  # type: ignore[attr-defined]
 except ImportError:  # pragma: no cover
     HARNESS_EXT = "dev.loopmath.harness"
 HARNESS_EXT_ALIASES = (HARNESS_EXT, "harness")

@@ -81,9 +81,12 @@ def test_a_command_imports_one_station_at_most():
 
 
 def test_the_code_of_today_imports_nothing_new():
-    """Carried code keeps working without the new folders, so the two can be told apart until the old one goes."""
+    """The package entry point loads the command line. Carried modules still work without the new folders."""
     new = {*STATIONS, "contracts", "app", "cmd", "kit"}
-    files = [p for p in sorted(ROOT.rglob("*.py")) if p.relative_to(ROOT).parts[0].removesuffix(".py") not in new]
+    entry = ROOT / "__main__.py"
+    assert list(imports(entry)) == ["cmd"]
+    files = [p for p in sorted(ROOT.rglob("*.py"))
+             if p != entry and p.relative_to(ROOT).parts[0].removesuffix(".py") not in new]
     assert len(files) > 100
     bad = bad_imports(files, lambda _, used: within(used, ("contracts", "app", "cmd", "kit")))
     assert not bad, "\n".join(bad)

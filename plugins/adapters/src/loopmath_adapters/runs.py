@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from loopmath.harness_runs.ocp import NS, to_ocp
-from loopmath.harness_runs.rows import SCHEMA, experiment_problem, read_numbered, task_type_problem
+from loopmath.harness_runs.rows import SCHEMA, experiment_problem, read_numbered, row_id, task_type_problem
 from loopmath.ocp.emit import validate_strict
 
 IMPORTERS = ("harness2", "harness-runs", "plugin-eval", "openevolve", "shinkaevolve")
@@ -155,7 +155,7 @@ def _text(s: dict[str, Any]) -> str:
             lines += ["next:", *pe["next"]]
         return "\n".join(lines)
     if s["out"]:
-        lines.append(f"next: loopmath run import {s['out']} --finish")
+        lines.append("next: loopmath record add FILE takes the runs as rows (--rows FILE writes them)")
     return "\n".join(lines)
 
 
@@ -187,29 +187,74 @@ def _plugin_lines(pe: dict[str, Any]) -> list[str]:
     return lines
 
 
-def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None) -> tuple[list[str], dict[str, Any] | None]:
-    """The commands after a plugin eval import, and the gate's cap: the cap from-runs picks for these pairs."""
-    from loopmath.compare.calibration import TABLE
-    from loopmath.compare.commands import auto_cap
+def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None,
+                 defined: Path | None = None) -> tuple[list[str], dict[str, Any] | None]:
+    """The commands after a plugin eval import, and compare's cap for its pairs (`compare.calibration.auto_cap`).
+    `loopmath record add` takes the rows into the log. Their runs wait for their experiment, so with the two arms the
+    experiment is defined first, from `defined` (`_plugin_experiment`)."""
+    from loopmath.compare.calibration import TABLE, auto_cap
 
-    lines = [f"loopmath run import {shlex.quote(str(out))} --finish"] if out is not None else []
+    if rows is not None:
+        lines = [f"loopmath record add {shlex.quote(str(rows))}", "loopmath describe"]
+        if defined is not None:
+            arms = [shown for arm, shown in (("without", "without (the base)"), ("with", "with")) if pe["runs"][arm]]
+            lines[:0] = [f"# experiment {pe['experiment']}: candidate{'s' if len(arms) > 1 else ''} "
+                         f"{' and '.join(arms)}, as {defined.name} defines it",
+                         f"loopmath experiment define --file {shlex.quote(str(defined))}"]
+    elif out is not None:
+        lines = ["# loopmath record add takes the runs as rows: --rows FILE writes them"]
+    else:
+        lines = []
     if not pe["compared"]:
         return lines, None
-    score = pe["outcome"] == "score"
-    lines.append("loopmath check-change from-runs --base-label arm:without --cand-label arm:with"
-                 + (" --rule score:plugin-eval" if score else ""))
     cap = auto_cap(pe["pairs"])
-    runs = f" --runs {shlex.quote(str(rows))}" if rows is not None else ""
-    lines.append(f"loopmath gate --base arm:without --cand arm:with{runs} --rule "
-                 f"{'score:plugin-eval' if score else 'accept'} --r-max {cap['max_pairs']}")
-    if score and pe["pairs"] > pe["compared"]:
-        lines.append(f"# gate pairs runs, not cases: its answer is about these cases; check-change from-runs "
-                     f"compares the {_counted(pe['compared'], 'case')}, one pair each")
+    if defined is None:
+        lines.append("# to compare with against without: define an experiment whose candidates are without (the base) "
+                     "and with, and record its runs (loopmath guide check)")
     largest = max(int(c) for entry in TABLE.values() for by_cap in entry["thresholds"].values() for c in by_cap)
     if cap["max_pairs"] > largest:
         lines.append(f"# {_counted(pe['pairs'], 'pair')}: the cap is past the largest calibrated cap, {largest}, so "
                      f"no false adopt bound is stated and adopting needs the strictest calibrated threshold")
     return lines, cap
+
+
+def _plugin_experiment(rows: list[dict[str, Any]], outcome: str) -> dict[str, Any]:
+    """The experiment a plugin eval's rows name, as `loopmath experiment define --file` takes it: its cases are the
+    tasks, the arms present the candidates (without the base), and the grade the score plugin eval gives. Under
+    `--outcome accept` each run's verdict is read as 1 or 0, so a goal of 0.5 accepts the runs the OCP output's rule
+    `accepted` accepts, and the store has the same success observations."""
+    from .adapters.plugin_eval import SCORE_NAME, TOOL
+
+    [ident] = {r["experiment"] for r in rows}
+    arms = {r["arm"] for r in rows}
+    goal = {"kind": "best_under_cost", "score": SCORE_NAME, **({"accept_at": 0.5} if outcome == "accept" else {})}
+    return {"id": ident, "tasks": {"ids": sorted({r["task_id"] for r in rows})},
+            "candidates": [c for c in ({"name": "without", "base": True}, {"name": "with"}) if c["name"] in arms],
+            "goal": goal, "scoring": [{"name": SCORE_NAME, "scale": "fraction"}],
+            "judges": [{"id": TOOL, "score": SCORE_NAME}]}
+
+
+def _definition_path(rows_path: Path, text: str, out: Path | None) -> Path:
+    """Where a plugin eval's definition goes: ROWS.experiment.json, else ROWS.experiment-2.json and on, the first name
+    that is no file yet or a file that holds this very definition. Never a file with other bytes, such as the input,
+    and never --out."""
+    data, n = text.encode("utf-8"), 1
+    while True:
+        path = rows_path.with_name(rows_path.stem + (".experiment.json" if n == 1 else f".experiment-{n}.json"))
+        if not (out is not None and path.resolve() == out.resolve()):
+            if not path.exists() and not path.is_symlink():
+                return path
+            if path.is_file() and path.stat().st_size == len(data) and path.read_bytes() == data:
+                return path
+        n += 1
+
+
+def _carried(row: dict[str, Any], task_type: str | None, repo: str | None) -> dict[str, Any]:
+    """A row as `--rows` writes it: `--type` and `--repo` go into its task where it has none, as `to_ocp` reads them
+    for the OCP output, and its id stays the one its run has there."""
+    task = row.get("task") if isinstance(row.get("task"), dict) else {}
+    filled = {k: v for k, v in (("type", task_type), ("repo", repo)) if v is not None and not task.get(k)}
+    return {**row, "id": row_id(row), "task": {**task, **filled}} if filled else row
 
 
 def evolve_price(path: str | Path) -> Any:
@@ -264,6 +309,9 @@ def adapt_runs(args: argparse.Namespace) -> int:
     if name in EVOLVE_TAKES and args.accept_at is not None:
         return _fail(args, name, f"adapt {name}: --accept-at is not taken: a row's outcome is whether the call "
                      f"wrote a child that beat its parent (use --min-delta for a margin)", 2)
+    if name != "plugin-eval" and args.rows and args.accept_at is not None:
+        return _fail(args, name, f"adapt {name}: --rows cannot carry --accept-at, a row has no field for an accept "
+                     "threshold; leave out --rows and use the OCP output (--out DIR)", 2)
     if name == "shinkaevolve" and args.model is not None:
         return _fail(args, name, "adapt shinkaevolve: --model is not taken: ShinkaEvolve records the model of "
                      "every query", 2)
@@ -362,6 +410,10 @@ def adapt_runs(args: argparse.Namespace) -> int:
     if out is not None and out.exists() and not out.is_dir():
         return _fail(args, name, f"adapt {name}: --out {out} is a file; give a folder", 2)
     written = 0
+    defined = definition = None   # with the rows of a plugin eval, the file that defines their experiment
+    if args.rows and "plugin_eval" in extra:
+        definition = json.dumps(_plugin_experiment(rows, args.outcome or "accept"), indent=1, ensure_ascii=False) + "\n"
+        defined = _definition_path(Path(args.rows).expanduser(), definition, out)
     try:
         if out is not None:
             out.mkdir(parents=True, exist_ok=True)
@@ -371,7 +423,10 @@ def adapt_runs(args: argparse.Namespace) -> int:
         if args.rows:
             rows_path = Path(args.rows).expanduser()
             rows_path.parent.mkdir(parents=True, exist_ok=True)
-            _write_atomic(rows_path, "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows))
+            _write_atomic(rows_path, "".join(json.dumps(_carried(r, args.type, args.repo), ensure_ascii=False,
+                                                        sort_keys=True) + "\n" for r in rows))
+            if defined is not None and not defined.exists():   # one that is there holds this definition
+                _write_atomic(defined, definition)
     except OSError as exc:
         return _fail(args, name, f"adapt {name}: cannot write: {exc} ({written} of {len(docs)} run files written)", 1,
                      written=written)
@@ -379,7 +434,8 @@ def adapt_runs(args: argparse.Namespace) -> int:
         for doc in docs:
             sys.stdout.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
     if "plugin_eval" in extra:
-        nxt, cap = _plugin_next(extra["plugin_eval"], out, Path(args.rows).expanduser() if args.rows else None)
+        nxt, cap = _plugin_next(extra["plugin_eval"], out, Path(args.rows).expanduser() if args.rows else None,
+                                defined)
         extra["plugin_eval"] = {**extra["plugin_eval"], "cap": cap, "next": nxt}
     summary = _summary(name, fmt, rows, docs, out, extra)
     if out is None and args.json:   # one object on stdout: the documents go inside it

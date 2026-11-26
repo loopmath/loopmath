@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 from scipy.special import ndtr
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import judges as J
@@ -325,32 +324,6 @@ def test_items_r2_with_a_number_of_items_per_target(tmp_path):
                               replaces="extra")]
     row = dim_row(J.report(fit, scores=fixed), "strong", "final/quality")
     assert row["r2"]["one_call"]["mean"] == pytest.approx(_two_point_r2(3), abs=1e-6)
-
-
-def test_the_command_reads_the_calls_from_the_study_folder(tmp_path, capsys):
-    import hashlib
-    built = exact(tmp_path)
-    assert cli.main(["eval", "judges", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert dim_row(payload, "strong", "final/coverage")["r2"]["reason"] == NO_READINGS
-    # The list of items written for the inputs does not count as what a call read.
-    C.write_lines(tmp_path / C.ITEMS_FILE, C.SCHEMA_ITEMS, [
-        {"schema": C.SCHEMA_ITEMS, "id": f"it-{i}-{x}", "input": name, "component": "coverage"}
-        for i, name in enumerate(built.fit.index["inputs"]) for x in range(100)])
-    assert cli.main(["eval", "judges", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert dim_row(payload, "strong", "final/coverage")["r2"]["measured"] is False
-    assert "items" not in payload["inputs"] and "scores" not in payload["inputs"]
-    scores = C.write_lines(tmp_path / C.SCORES_FILE, C.SCHEMA_SCORES, _count_rows(built.fit, of=1))
-    assert cli.main(["eval", "judges", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    one = dim_row(payload, "strong", "final/coverage")["r2"]
-    assert one["measured"] is True
-    assert one["one_call"]["mean"] == pytest.approx(
-        dim_row(J.report(built.fit, scores=_count_rows(built.fit, of=1)), "strong", "final/coverage")["r2"]
-        ["one_call"]["mean"])
-    assert payload["inputs"]["scores"] == {"file": "scores.jsonl",
-                                           "sha256": hashlib.sha256(scores.read_bytes()).hexdigest()}
 
 
 def test_no_disagreement_means_no_limit_on_repeats(tmp_path):
@@ -1013,117 +986,6 @@ def test_bias_says_what_it_is_relative_to(tmp_path):
 
 # ---------------------------------------------------------------------------------------------------
 # The command
-
-def test_json_is_one_object_and_the_same_every_time(tmp_path, capsys):
-    built = testing.build_fit(tmp_path / "fit.json")
-    assert cli.main(["eval", "judges", str(built.path), "--json", "--target-error", "0.1"]) == 0
-    first = capsys.readouterr()
-    assert first.err == ""
-    payload = json.loads(first.out, parse_constant=lambda name: pytest.fail(f"{name} in the output"))
-    assert list(payload)[:4] == ["schema", "fit", "converged", "draws"]
-    assert payload["schema"] == "loopmath.eval-judges-report/1" == J.SCHEMA
-    assert payload["fit"] == "fit.json" and payload["converged"] is True and payload["draws"] == 200
-    assert payload["stale"] == {"study": None, "changes": [], "not_checked": []}
-    assert set(payload) == {"schema", "fit", "converged", "draws", "anchor", "repeats", "judges", "family_flag",
-                            "choices", "batching_loss", "reference_effect", "not_measured", "stale", "inputs",
-                            "options"}
-    assert payload["family_flag"]["rule"] == "holm" and payload["family_flag"]["level"] == 0.10
-    assert payload["family_flag"]["contrasts"] == len(J.family_rows(payload["judges"]))
-    import hashlib
-    draws_file = tmp_path / "fit.draws.npz"
-    assert payload["inputs"] == {
-        "draws": {"file": "fit.draws.npz", "sha256": hashlib.sha256(draws_file.read_bytes()).hexdigest()},
-        "fit": {"file": "fit.json", "sha256": hashlib.sha256(built.path.read_bytes()).hexdigest()}}
-    assert payload["options"] == {"target_error": 0.1, "budget_usd": None, "allow_unconverged": False,
-                                  "strict": False, "study": None, "repeats": [1, 2, 3, 4, 5], "max_pairs": 4000}
-    assert cli.main(["eval", "judges", str(built.path), "--json", "--target-error", "0.1"]) == 0
-    assert capsys.readouterr().out == first.out
-    lo, hi = (dim_row(payload, "strong", "final/depth")["sigma"]["fitting"][name] for name in ("lo", "hi"))
-    assert lo < built.truth["sigma"][1, 2] < hi                  # the 90% interval of 200 noisy draws
-
-
-def test_text_output(tmp_path, capsys):
-    built = exact(tmp_path)
-    assert cli.main(["eval", "judges", str(built.path), "--budget-usd", "0.02"]) == 0
-    out = capsys.readouterr().out
-    lines = out.splitlines()
-    assert lines[0] == "eval judges (experimental): fit.json, 3 judges, 3 draws"
-    assert lines[1] == "Figures are posterior means on the fitting scale; intervals are 90%. A dash is not measured."
-    assert "judge strong (model, model-large, effort high, per_component, 0.05 USD per call)" in lines
-    assert "judge reviewer (person, per_component, anchor)" in lines
-    header = "  dimension                       bias     tau   sigma   mse(1)   mse(3)     r2  eff(3)"
-    assert lines.count(header) == 3
-    # r2 of the reviewer on final/depth: the variance of the 36 targets over itself plus tau^2 + sigma^2.
-    q = built.truth["q_run"][:, 2]
-    assert f"{q.var() / (q.var() + 0.025 ** 2 + 0.05 ** 2):.2f}" == "0.82"
-    assert "  final/depth                   +0.000   0.025   0.050   0.0031   0.0015   0.82    2.14" in lines
-    assert "  final/coverage                +0.000   0.150   1.000   1.0225   0.3558      -    2.87" in lines
-    assert any(line.startswith("  final/numbers_right: false pass ") for line in lines)
-    assert any(line.startswith("  final/coverage per item: false pass ") for line in lines)
-    assert "final/depth: best choice within USD 0.02: cheap x 4, error 0.119, 0.02 USD" in lines
-    assert cli.main(["eval", "judges", str(built.path), "--target-error", "0.1"]) == 0
-    assert ("final/depth: cheapest choice for error 0.1: strong x 3, error 0.095, 0.15 USD; adding cheap beats one "
-            "more repeat") in capsys.readouterr().out.splitlines()
-    assert chr(0x2014) not in out
-
-
-def test_an_unconverged_fit_is_refused_unless_allowed(tmp_path, capsys):
-    built = testing.build_fit(tmp_path / "fit.json", converged=False)
-    assert cli.main(["eval", "judges", str(built.path)]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == (
-        "error: fit.json: diagnostics.converged: the fit did not converge; fit again with more draws, or pass "
-        "--allow-unconverged\n")
-    assert cli.main(["eval", "judges", str(built.path), "--allow-unconverged"]) == 0
-    assert capsys.readouterr().out.splitlines()[0].endswith("200 draws, NOT CONVERGED")
-
-
-def test_bad_options_and_missing_files_are_refusals(tmp_path, capsys):
-    built = testing.build_fit(tmp_path / "fit.json")
-    assert cli.main(["eval", "judges", str(built.path), "--target-error", "0"]) == 1
-    assert capsys.readouterr().err == "error: fit.json: --target-error: 0 is not above 0; give a number above 0\n"
-    assert cli.main(["eval", "judges", str(built.path), "--budget-usd", "-1"]) == 1
-    assert capsys.readouterr().err == "error: fit.json: --budget-usd: -1 is not above 0; give a number above 0\n"
-    assert cli.main(["eval", "judges", str(tmp_path / "none.json")]) == 1
-    assert capsys.readouterr().err.startswith("error: none.json: no such file; check the path ")
-    F.draws_path(built.path).rename(tmp_path / "moved.npz")
-    assert cli.main(["eval", "judges", str(built.path)]) == 1
-    assert capsys.readouterr().err == ("error: fit.json: draws.file: the draws file fit.draws.npz is missing; keep it "
-                                       "beside fit.json, or fit again\n")
-
-
-def test_stale_inputs_warn_and_strict_refuses(tmp_path, capsys):
-    study = tmp_path / "study"
-    files = testing.write_study_files(study)
-    built = testing.build_fit(study / "fit.json", inputs=C.input_digests(files))
-    assert cli.main(["eval", "judges", str(built.path), "--json", "--strict"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["stale"] == {"study": str(study), "changes": [], "not_checked": []}
-    runs = testing.example_runs(n_inputs=13)
-    C.write_lines(study / C.RUNS_FILE, C.SCHEMA_RUNS, runs)
-    assert cli.main(["eval", "judges", str(built.path), "--json"]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == "warning: fit.json: runs: runs.jsonl changed since the earlier stage read it\n"
-    assert json.loads(captured.out)["stale"]["changes"] == ["runs: runs.jsonl changed since the earlier stage read it"]
-    assert cli.main(["eval", "judges", str(built.path), "--strict"]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == "" and captured.err == (
-        "error: fit.json: inputs: runs: runs.jsonl changed since the earlier stage read it; fit again, or drop "
-        "--strict\n")
-    # The rubric and the judges file may live elsewhere: then they are named as not checked, not as missing.
-    other = tmp_path / "other"
-    C.write_lines(other / C.RUNS_FILE, C.SCHEMA_RUNS, testing.example_runs())
-    assert cli.main(["eval", "judges", str(built.path), "--json", "--study", str(other), "--strict"]) == 0
-    assert json.loads(capsys.readouterr().out)["stale"] == {"study": str(other), "changes": [],
-                                                            "not_checked": ["judges", "rubric"]}
-
-
-def test_the_command_writes_nothing(tmp_path, capsys):
-    built = testing.build_fit(tmp_path / "fit.json")
-    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
-    assert cli.main(["eval", "judges", str(built.path), "--json"]) == 0
-    capsys.readouterr()
-    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
 def test_many_pairs_are_thinned_evenly(tmp_path, monkeypatch):

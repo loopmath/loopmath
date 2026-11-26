@@ -1,7 +1,7 @@
-"""`python -m loopmath` runs the CLI, as the `loopmath` command does."""
+"""`python -m loopmath` runs the command line, as the `loopmath` command does (`loopmath.cmd`)."""
 
 import sys
 
-from .cli import main
+from .cmd import main
 
 sys.exit(main())

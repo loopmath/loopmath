@@ -83,7 +83,7 @@ PATH_LIKE = ("/", "./", "../", "~")  # an arm that starts so is a path, never a 
 
 def arm_spec(value: str, flag: str = "the arm") -> dict[str, Any]:
     """An arm: a free label, or a path to the harness tree it runs (its CLAUDE.md, skills, hooks). A tree gets
-    its harness record when `loopmath.harness` is present. A value that looks like a path (`PATH_LIKE`, `.`,
+    its harness record when `loopmath.harness_record` is present. A value that looks like a path (`PATH_LIKE`, `.`,
     `..`) must be a folder; a label may hold a slash inside, as a branch name does."""
     if not value or not value.strip():
         raise UserError("an arm is a label or a path to its harness tree")
@@ -98,7 +98,7 @@ def arm_spec(value: str, flag: str = "the arm") -> dict[str, Any]:
     if path.is_dir():
         arm["path"] = str(path.resolve())
         try:
-            from ..harness import record_from_tree  # type: ignore[attr-defined]
+            from ..harness_record import record_from_tree  # type: ignore[attr-defined]
         except ImportError:
             pass
         else:

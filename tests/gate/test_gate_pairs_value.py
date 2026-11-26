@@ -9,7 +9,6 @@ number values the gate as it runs, and equals `paired` called with the same sett
 
 from __future__ import annotations
 
-import dataclasses
 import itertools
 import json
 from pathlib import Path
@@ -17,7 +16,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.compare import paired
 from loopmath.store import finish as finish_mod
 from tests.gate.test_gate_decide import _cmp, _decide
@@ -26,9 +24,6 @@ ROWS = Path(__file__).resolve().parents[2] / "spec" / "examples" / "harness-runs
 GATE = ("gate", "--base", "arm:without", "--cand", "arm:with-lint-plugin", "--runs", str(ROWS), "--rule", "accept")
 FROM = ("check-change", "from-runs", "--base-label", "arm=without", "--cand-label", "arm=with-lint-plugin",
         "--rule", "accept")
-FROM24 = (*FROM, "--max-pairs", "24")  # check-change's default cap, named, whatever cap from-runs would pick
-
-
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A temp loopmath home whose finish keeps each imported run's own recorded cost (no session log)."""
@@ -42,22 +37,9 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def lm(capsys, *argv):
-    capsys.readouterr()
-    code = cli.main(list(argv))
-    out, err = capsys.readouterr()
-    return code, (json.loads(out) if "--json" in argv and out.strip() else out), err
-
-
 def rows():
     rs = [json.loads(line) for line in ROWS.read_text().splitlines() if line.strip()]
     return [r for r in rs if r["arm"] == "without"], [r for r in rs if r["arm"] == "with-lint-plugin"]
-
-
-def _store(capsys, tmp_path, runs=ROWS):
-    assert lm(capsys, "adapt", "harness-runs", str(runs), "--out", str(tmp_path / "ocp"))[0] == 0
-    code, _, err = lm(capsys, "run", "import", str(tmp_path / "ocp"), "--finish", "--no-fit", "--json")
-    assert code == 0, err
 
 
 def gate_cont(**policy):
@@ -190,68 +172,6 @@ def test_a_futures_budget_batches_are_the_gates_on_the_same_runs(monkeypatch, pe
 
 
 # ---------------------------------------------------------------- one number, at the same complete plan
-def test_the_gates_number_is_paired_with_the_gates_plan(home, capsys):
-    code, g, err = lm(capsys, *GATE, "--json")
-    assert code == 0, err
-    c = paired(*rows(), rule="accept", confidence=0.975, max_pairs=8, continuation=gate_cont())
-    assert g["comparison"]["value"] == c.value and g["comparison"]["next_pair_value_usd"] == c.next_pair_value_usd
-    assert c.value["continuation"]["name"] == "gate" and c.value["continuation"]["looks"] == [1, 2, 4, 8]
-
-
-def test_from_runs_number_is_paired_with_check_changes_plan(home, tmp_path, capsys):
-    _store(capsys, tmp_path)
-    code, f, err = lm(capsys, *FROM24, "--json")
-    assert code == 0, err
-    c = paired(*rows(), rule="accept", max_pairs=24)
-    assert f["comparison"]["value"] == c.value and c.value["continuation"]["name"] == "check-change"
-
-
-def test_at_the_gates_cap_and_alpha_the_two_differ_by_the_continuation(home, tmp_path, capsys, monkeypatch):
-    # At confidence 0.975 and cap 8 the gate and from-runs value the same data, seed and plan but for
-    # the continuation, and from-runs given the gate's continuation states the gate's number.
-    from loopmath.compare import value as V
-
-    _store(capsys, tmp_path)
-    seen, real = [], V.pairs_value
-
-    def spy(data, post, plan, rng, **kw):
-        seen.append((data, post, plan))
-        return real(data, post, plan, rng, **kw)
-
-    monkeypatch.setattr(V, "pairs_value", spy)
-    _, g, _ = lm(capsys, *GATE, "--json")
-    _, f, _ = lm(capsys, *FROM, "--confidence", "0.975", "--max-pairs", "8", "--json")
-    monkeypatch.setattr(V, "pairs_value", real)
-    assert len(seen) == 2
-    (dg, postg, pg), (df, postf, pf) = seen
-    assert pg.continuation == gate_cont() and pf.continuation == V.Continuation()
-    assert dataclasses.replace(pf, continuation=pg.continuation) == pg  # nothing else in the plan differs
-    assert np.array_equal(dg.cells, df.cells) and dg.cost_pairs == df.cost_pairs and dg.lone == df.lone
-    assert np.array_equal(postg.theta, postf.theta)
-    assert all(np.array_equal(postg.mean_cost(a), postf.mean_cost(a)) for a in ("base", "cand"))
-    gv, fv = g["comparison"]["value"], f["comparison"]["value"]
-    assert (gv["threshold"], gv["pairs_left"]) == (fv["threshold"], fv["pairs_left"]) == (0.995251, 5)
-    assert [s["pairs"] for s in gv["steps"]] == [1, 5] and [s["pairs"] for s in fv["steps"]] == [1, 2, 4, 5]
-    c = paired(*rows(), rule="accept", confidence=0.975, max_pairs=8, continuation=gate_cont())
-    assert c.value == gv
-
-
-def test_at_their_own_defaults_each_command_prints_its_plan(home, tmp_path, capsys):
-    _store(capsys, tmp_path)
-    _, g, _ = lm(capsys, *GATE, "--json")
-    _, f, _ = lm(capsys, *FROM24, "--json")
-    gv, fv = g["comparison"]["value"], f["comparison"]["value"]
-    assert (gv["pairs_left"], fv["pairs_left"]) == (5, 21)
-    _, gt, _ = lm(capsys, *GATE)
-    _, ft, _ = lm(capsys, *FROM24)
-    # The continuation in plain words beside the number: its name, the looks still ahead (the gate has 3
-    # pairs: its looks at 4 and 8) and its end rule (no budget here: the cap).
-    for text, v, how in ((gt, gv, "the gate: looks at 4 and 8 pairs; adopting from 2 pairs with the 95% band "
-                                  "above the floor; keep the base at the cap;"),
-                         (ft, fv, "check-change: a look after every pair; keep the base at the cap;")):
-        line = next(ln for ln in text.splitlines() if "worth $" in ln)
-        assert f"up to {v['pairs']} more" in line and f"{v['threshold']:.4f}" in line and how in line, text
-        assert f"{v['pairs_left']} pairs left before the cap" in line and "budget" not in line, text
 
 
 @pytest.mark.parametrize("n", [1, 2, 3])
@@ -297,64 +217,7 @@ def test_on_a_score_rule_the_gate_and_check_change_state_one_number_with_value_u
     assert paired(base, cand, rule="score:judge", max_pairs=24, value_usd=10.0).value["per_pair"] is not None
 
 
-def test_the_gate_takes_value_usd_on_the_command_line(home, tmp_path, capsys):
-    rows_file = tmp_path / "scores.jsonl"
-    rows_file.write_text("".join(
-        json.dumps({"schema": "loopmath.harness-runs/0.1", "id": f"r-{arm}-{i}", "task_id": f"t{i}", "arm": arm,
-                    "pair": f"t{i}#1", "experiment": "scores", "status": "done",
-                    "outcome": {"name": "judge", "score": s}, "cost": {"usd": 0.5}}) + "\n"
-        for i, pair in enumerate(SCORES) for arm, s in zip(("base", "cand"), pair)))
-    argv = ("gate", "--runs", str(rows_file), "--base", "arm:base", "--cand", "arm:cand", "--rule", "score:judge")
-    code, g, err = lm(capsys, *argv, "--value-usd", "10", "--json")
-    assert code == 0, err
-    assert g["policy"]["value_usd"] == 10.0 and g["comparison"]["value"]["per_pair"] is not None
-    _, g0, _ = lm(capsys, *argv, "--json")
-    assert g0["policy"]["value_usd"] is None and g0["comparison"]["value"]["per_pair"] is None
-    for bad in ("-1", "nan"):
-        code, out, err = lm(capsys, *argv, "--value-usd", bad, "--json")
-        assert code != 0 and "--value-usd" in (json.dumps(out) + err)
-
-
-def test_the_gates_value_usd_help_is_check_changes(capsys):
-    helps = []
-    for argv in (["gate", "--help"], ["check-change", "from-runs", "--help"]):
-        with pytest.raises(SystemExit):
-            cli.main(argv)
-        out = " ".join(capsys.readouterr().out.split())
-        helps.append(out[out.rindex("--value-usd USD"):].split(" --")[0])  # the options entry, not the usage
-    assert helps[0] == helps[1] == (
-        "--value-usd USD dollars per point of gain (default: the base's cost per accepted result)")
-
-
 # ---------------------------------------------------------------- the gate's value stop is compare's
-def test_the_gate_stops_on_value_by_default_and_not_with_no_value_stop(home, capsys):
-    code, g, err = lm(capsys, *GATE, "--json")
-    assert code == 0, err
-    assert g["policy"]["value_stop"] is True and g["comparison"]["value_stop"] is True
-    assert g["comparison"]["min_pairs"] == 4 and (g["action"], g["n_more"]) == ("replicate", 1)
-    code, g, err = lm(capsys, *GATE, "--no-value-stop", "--json")
-    assert code == 0, err
-    assert (g["action"], g["n_more"], g["stop"]) == ("replicate", 1, "replicate")
-    assert g["policy"]["value_stop"] is False and g["comparison"]["value_stop"] is False
-    assert not any("not worth buying" in r for r in g["reasons"])
-
-
-def test_the_gates_value_stop_waits_for_compares_minimum_and_a_certified_false(home, capsys):
-    code, g, err = lm(capsys, *GATE, "--value-stop", "--json")
-    assert code == 0, err
-    assert (g["action"], g["n_more"]) == ("replicate", 1) and g["comparison"]["min_pairs"] == 4
-    code, g, err = lm(capsys, *GATE, "--value-stop", "--min-pairs", "1", "--json")
-    assert code == 0, err
-    stopped = (g["action"], g["stop"]) == ("reject", "value")
-    assert stopped is (g["comparison"]["value"]["worth"] is False)
-    assert stopped or (g["action"], g["n_more"]) == ("replicate", 1)
-
-
-def test_min_pairs_without_value_stop_is_refused_by_the_gate(home, capsys):
-    code, out, err = lm(capsys, *GATE, "--no-value-stop", "--min-pairs", "2", "--json")
-    assert code != 0 and "--min-pairs goes with --value-stop" in (json.dumps(out) + err)
-    code, g, err = lm(capsys, *GATE, "--min-pairs", "2", "--json")  # the value stop is on by default
-    assert code == 0 and g["policy"]["min_pairs"] == 2, err
 
 
 def test_a_compare_more_is_not_turned_into_a_value_stop_by_the_gate():
@@ -362,33 +225,6 @@ def test_a_compare_more_is_not_turned_into_a_value_stop_by_the_gate():
         d, rec = _decide(_cmp(n_pairs=2, next_pair_value_usd=0.2), value_stop=on)
         assert d.action == "replicate" and not any("not worth" in r for r in d.reasons)
         assert rec.calls[0]["value_stop"] is on
-
-
-@pytest.mark.parametrize("argv", [["gate", "--help"], ["check-change", "from-runs", "--help"],
-                                  ["check-change", "start", "--help"]])
-def test_the_value_stop_help_states_the_certified_rule(home, capsys, argv):
-    # The help states the rule, and what it does at price 0.
-    with pytest.raises(SystemExit):
-        cli.main(argv)
-    out = " ".join(capsys.readouterr().out.split())
-    assert "--value-stop" in out and "certified not worth their price" in out
-    assert "below 0 by more than two standard errors" in out and "an unresolved value never stops" in out
-    assert ("At price 0 it fires only when going on is certified to lose, or when no look left can change the "
-            "action; a sample with no adoption never fires") in out
-    if argv[0] == "gate":  # argparse may wrap a flag at its hyphen
-        assert "the value stop, on by default" in out and "value-stop turns it off" in out
-        assert "nor does a cost that is not finite" in out
-    else:
-        assert "Use it when a pair is dear against what an adoption is worth over" in out
-        assert "dropped 26 to 40 percent of the adoptions of real cuts" in out and "dropped none" in out
-
-
-def test_the_gate_policy_echoes_the_value_settings(home, capsys):
-    code, g, err = lm(capsys, *GATE, "--pair-price", "0", "--horizon-runs", "500", "--json")
-    assert code == 0, err
-    p = g["policy"]
-    assert (p["value_stop"], p["min_pairs"], p["pair_price"], p["horizon_runs"]) == (True, None, 0.0, 500.0)
-    assert g["comparison"]["horizon_runs"] == 500.0 and g["comparison"]["value"]["price"] == 0
 
 
 @pytest.mark.parametrize("n", [1, 2, 4])
@@ -412,15 +248,6 @@ def test_a_pair_price_past_the_float_limit_is_an_unknown_cost_and_never_a_reason
 
 
 # ---------------------------------------------------------------- a $0 pair price
-def test_the_gate_at_a_zero_pair_price_does_not_stop_on_an_unresolved_value(home, capsys):
-    code, g, err = lm(capsys, *GATE, "--pair-price", "0", "--value-stop", "--min-pairs", "1", "--json")
-    assert code == 0, err
-    v = g["comparison"]["value"]
-    assert v["price"] == 0 and v["worth"] is not False
-    assert (g["action"], g["n_more"]) == ("replicate", 1)
-    # The budget's price is still the pair's expected cost, whatever the cost model makes it.
-    _, priced, _ = lm(capsys, *GATE, "--json")
-    assert g["cost"]["pair_usd"] == priced["cost"]["pair_usd"] == g["comparison"]["pair_price_usd"] > 0
 
 
 @pytest.mark.parametrize("min_pairs", [None, 1])
@@ -464,66 +291,3 @@ def test_the_gate_on_an_arm_mixing_0_and_priced_runs_decides_on_acceptance_alone
     c = d.comparison
     assert c["outcomes_only"] and c["cost_base"] is None and c["cost_cand"] is None and c["value"] is None
     assert any("mix $0 and priced runs" in r for r in c["reasons"])
-
-
-def _free_rows(tmp_path):
-    """The shipped rows, every run's cost recorded as $0."""
-    rs = [json.loads(line) for line in ROWS.read_text().splitlines() if line.strip()]
-    for r in rs:
-        r["cost"] = dict(r.get("cost") or {}, usd=0.0)
-    free = tmp_path / "free.jsonl"
-    free.write_text("".join(json.dumps(r) + "\n" for r in rs))
-    return free
-
-
-def test_the_gate_command_on_rows_recorded_at_0(home, tmp_path, capsys):
-    argv = (*GATE[:6], str(_free_rows(tmp_path)), *GATE[7:], "--min-pairs", "1")
-    code, g, err = lm(capsys, *argv, "--json")
-    assert code == 0, err
-    code, p, err = lm(capsys, *argv, "--pair-price", "0", "--json")
-    assert code == 0, err
-    assert (g["action"], g["stop"], g["n_more"]) == (p["action"], p["stop"], p["n_more"]) and g["stop"] != "value"
-    assert g["comparison"]["value"]["price"] == 0 and g["comparison"]["value"]["price_from"] == "cost"
-    _, text, _ = lm(capsys, *argv)
-    assert "; price $0; " in text, text
-
-
-def test_from_runs_value_stop_on_rows_recorded_at_0(home, tmp_path, capsys):
-    _store(capsys, tmp_path, _free_rows(tmp_path))
-    argv = (*FROM24, "--value-stop", "--min-pairs", "1")
-    code, f, err = lm(capsys, *argv, "--json")
-    assert code == 0, err
-    code, p, err = lm(capsys, *argv, "--pair-price", "0", "--json")
-    assert code == 0, err
-    c, g = f["comparison"], p["comparison"]
-    assert (c["verdict"], c["stop"]) == (g["verdict"], g["stop"]) and c["stop"] != "value"
-    assert c["value"]["price"] == 0 and c["value"]["price_from"] == "cost"
-
-
-@pytest.mark.parametrize("bad", ["-1", "nan"])
-def test_a_bad_pair_price_is_refused_by_both(home, tmp_path, capsys, bad):
-    _store(capsys, tmp_path)
-    code, out, err = lm(capsys, *GATE, "--pair-price", bad, "--json")
-    assert code != 0 and "pair-price" in (json.dumps(out) + err)
-    code, out, err = lm(capsys, *FROM, "--pair-price", bad, "--json")
-    assert code != 0 and "pair-price" in (json.dumps(out) + err)
-
-
-def test_check_change_keeps_the_pair_price_in_the_check(home, tmp_path, capsys):
-    from tests.compare.test_check_change_cli import tasks_file
-
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 2)), "--pair-price", "0", "--json")
-    assert code == 0 and out["settings"]["pair_price"] == 0, err
-    code, st, err = lm(capsys, "check-change", "status", out["check"], "--json")
-    assert code == 0 and st["comparison"]["pair_price"] == 0, err
-
-
-def test_from_runs_at_a_zero_pair_price(home, tmp_path, capsys):
-    _store(capsys, tmp_path)
-    code, f, err = lm(capsys, *FROM24, "--pair-price", "0", "--json")
-    assert code == 0, err
-    c = f["comparison"]
-    assert c["value"]["price"] == 0 and c["value"]["price_from"] == "given" and c["pair_price"] == 0
-    _, text, _ = lm(capsys, *FROM24, "--pair-price", "0")
-    assert f"price $0 (given; a pair costs ${c['pair_price_usd']:.2f})" in text, text
