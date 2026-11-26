@@ -148,14 +148,10 @@ def user_store_changes(pytestconfig):
 
 
 def pytest_collection_modifyitems(config, items):
-    import old_pages
-
     for item in items:
         for prefix, need in NEEDS_PRIVATE_PATH.items():
             if item.nodeid.startswith(prefix) and not os.path.exists(os.path.join(_ROOT, need)):
                 item.add_marker(pytest.mark.skip(reason=f"needs {need}, which the public tree leaves out"))
-        if old_pages.pins(item.nodeid):  # until wave C removes it
-            item.add_marker(pytest.mark.xfail(reason=old_pages.REASON, strict=False))
     # The guard compares ~/.loopmath with its listing from before the run, so it runs last.
     items.sort(key=lambda item: item.nodeid.startswith(HOME_GUARD_TEST))
 

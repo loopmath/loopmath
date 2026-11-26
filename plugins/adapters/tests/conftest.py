@@ -25,11 +25,9 @@ _HERE = "plugins/adapters/tests/"
 
 def pytest_collection_modifyitems(config, items):
     """loopmath's own rules, and the same rules for the tests that moved here, under the names they had in loopmath's
-    test folder: a test that needs a part of the private tree skips without it, and a test pinned to a page of 0.4
-    (tests/old_pages.py) is expected to fail."""
+    test folder: a test that needs a part of the private tree skips without it."""
     import os
 
-    import old_pages
     import pytest
 
     _core.pytest_collection_modifyitems(config, items)
@@ -40,5 +38,3 @@ def pytest_collection_modifyitems(config, items):
         for prefix, need in _core.NEEDS_PRIVATE_PATH.items():
             if was.startswith(prefix) and not os.path.exists(os.path.join(_core._ROOT, need)):
                 item.add_marker(pytest.mark.skip(reason=f"needs {need}, which the public tree leaves out"))
-        if old_pages.pins(was):
-            item.add_marker(pytest.mark.xfail(reason=old_pages.REASON, strict=False))
