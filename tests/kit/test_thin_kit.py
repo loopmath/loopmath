@@ -250,6 +250,28 @@ def test_wait_lists_only_unscored_fillers_when_two_logs_join(tmp_path):
         assert len(problems) == 1 and "`next` waits for" in problems[0]
 
 
+def test_earlier_scores_cover_the_candidates_listed_before_a_late_join(tmp_path, monkeypatch):
+    from loopmath.kit.thin.events import EVENTS
+
+    c = customer(Scenario(candidates="joins_late", before="earlier_scores"), tmp_path)
+    assert c.define().code == 0
+    prior = EVENTS["before", "earlier_scores"]
+    did = prior.do(c)
+    assert did.steps[0].code == 0
+    submitted = {s["candidate"] for s in did.steps[0].data["statements"]}
+    assert submitted == set(c.names) == {"old", "new", "alt1"}
+
+    assert c.lap().data["action"] == "run"
+    joined = EVENTS["candidates", "joins_late"].do(c)
+    assert joined.steps[0].code == 0 and set(c.names) == submitted | {"alt2"}
+    assert prior.expect(c, did, joined.after) == []
+    lines = c.seam.lines("experiment")
+    missing = [line for line in lines if (json.loads(line).get("statement") or {}).get("candidate") != "alt1"]
+    assert len(missing) == len(lines) - 1
+    monkeypatch.setattr(c.seam, "lines", lambda kind: missing)
+    assert prior.expect(c, did, joined.after) == ["the earlier scores of alt1 are in no line of the log"]
+
+
 def test_a_score_on_a_scale_from_1_to_5_is_written_on_that_scale(tmp_path):
     c = customer(Scenario(goal="margin"), tmp_path)
     entry = c.make([a_run()])[0]

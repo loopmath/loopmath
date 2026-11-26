@@ -107,21 +107,22 @@ def _prior_holds(c: Customer, did: Injected, final: Step) -> list[str]:
 # Earlier scores
 
 def _earlier_scores(c: Customer) -> Injected:
-    """The customer has scores of every candidate from before the experiment, on the scale of the goal's score, and
-    they are true: each is the candidate's quality with the noise of a run. `prior from-scores` takes them."""
+    """The customer imports earlier scores for the candidates listed so far. Each score is the candidate's
+    quality with the noise of a run, on the scale of the goal's score."""
     before, fr, was = c.ask(keep=False), c.frame, _described(c)
     low, high = fr.plan.range or (0.0, 1.0)
     rows = []
-    for name in fr.names:
+    names = c.names
+    for name in names:
         draw = generator(fr.scenario.seed, "earlier", name)
         for _ in range(EARLIER):
             value = min(1.0, max(0.0, fr.truth.arms[name].quality + draw.normal(0.0, fr.truth.run_sd)))
             rows.append({"candidate": name, "value": round(low + (high - low) * value, 4)})
     step = c.seam.cmd("prior", "from-scores", "--experiment", c.experiment, "--file",
                       c.seam.file("earlier-scores.jsonl", rows))
-    versus = fr.names[0]
+    versus = names[0]
     gain = round(fr.truth.arms[fr.winner].quality - fr.truth.arms[versus].quality, 4)
-    return _wrap(c, [step], [], before, was=was, now=_described(c), gain=gain, versus=versus)
+    return _wrap(c, [step], [], before, was=was, now=_described(c), gain=gain, versus=versus, submitted=names)
 
 
 def _earlier_hold(c: Customer, did: Injected, final: Step) -> list[str]:
@@ -133,7 +134,8 @@ def _earlier_hold(c: Customer, did: Injected, final: Step) -> list[str]:
     out = []
     stated = [json.loads(text) for text in c.seam.lines("experiment")]
     told = {(line.get("statement") or {}).get("candidate") for line in stated if line.get("event") == "prior"}
-    out += [f"the earlier scores of {name} are in no line of the log" for name in c.frame.names if name not in told]
+    out += [f"the earlier scores of {name} are in no line of the log" for name in did.seen["submitted"]
+            if name not in told]
     now, gain, versus = (did.seen[k] for k in ("now", "gain", "versus"))
     if now.code == 0 and abs(gain) >= 0.2:
         ahead = _ahead(now, c.frame.winner, versus)
