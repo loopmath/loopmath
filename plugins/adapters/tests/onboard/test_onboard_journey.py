@@ -63,6 +63,7 @@ def test_start_here_sends_an_empty_store_to_onboarding(onboard):
 
 def test_onboard_dry_run_offers_each_labeller_with_its_cost(onboard):
     dry = as_json(onboard["dry"])
+    assert dry["ok"] is True  # one object with `ok` under --json (review round 1)
     options = dry["labeler"]["options"]
     assert [o["spec"].split(":")[0] for o in options] == ["claude", "none"]  # no codex on PATH
     assert options[0]["expected"]["usd"] > 0 and options[-1]["expected"]["usd"] == 0
@@ -72,7 +73,7 @@ def test_onboard_dry_run_offers_each_labeller_with_its_cost(onboard):
 
 def test_onboard_writes_the_runs_the_usual_and_the_first_fit(onboard):
     obj = as_json(onboard["onboard"])
-    assert obj["runs"]["written"] == 2
+    assert obj["ok"] is True and obj["runs"]["written"] == 2
     assert obj["usual"] and obj["fit"]["error"] is None
     assert (onboard["home"] / "fits" / obj["fit"]["id"]).is_dir()
 

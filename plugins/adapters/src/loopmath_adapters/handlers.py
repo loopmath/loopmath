@@ -21,6 +21,8 @@ from .clihelp import (
 
 DEFAULT_SINCE_DAYS = 14.0
 _ANALYZE_SCHEMA = "loopmath.analyze/1"
+_ADAPT_SCHEMA = "loopmath.adapt/1"  # under --json, what an ADE adapter wrote
+_GRAPH_SCHEMA = "loopmath.graph/1"  # under --json, what `adapters graph` wrote
 
 
 def _counted_noun(count: int, singular: str, plural: str | None = None) -> str:
@@ -136,9 +138,9 @@ def analyze(args: argparse.Namespace) -> int:
         from loopmath.output import emit_json
 
         grading = list(grade_mod.grading_report(records, coverage)) if args.grading else None
-        emit_json(_ANALYZE_SCHEMA, analyze_payload(
+        emit_json(_ANALYZE_SCHEMA, {"ok": True, **analyze_payload(
             result, diag=diag, coverage=coverage, price_lines=price_lines, grading=grading,
-            walkdown=surface_mod.walkdown(result)))
+            walkdown=surface_mod.walkdown(result))})
         if not args.quiet:
             print(f"ran in {time.time() - t0:.1f} s", file=sys.stderr)
         return 0
@@ -247,12 +249,17 @@ def adapt_verb(args: argparse.Namespace) -> int:
         raise ValueError(f"adapter {args.name!r} emitted OCP {doc.get('ocp')!r}, expected '0.2' or later")
     text = json.dumps(doc, indent=1, ensure_ascii=False) + "\n"
 
-    if out_path is None:
+    if out_path is None and not getattr(args, "json", False):
         sys.stdout.write(text)
-    else:
+    elif out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text, encoding="utf-8")
         print(f"wrote {out_path} (OCP v0.2)", file=sys.stderr)
+    if getattr(args, "json", False):  # one result object; the document goes in it when no file is named
+        from loopmath.output import emit_json
+
+        where = {"out": str(out_path)} if out_path is not None else {"out": None, "document": doc}
+        emit_json(_ADAPT_SCHEMA, {"ok": True, "adapter": args.name, **where})
     return 0
 
 
@@ -419,6 +426,11 @@ def graph_verb(args: argparse.Namespace) -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(out_path, "w", encoding="utf-8") as fh:
             fh.write(text)
+    elif getattr(args, "json", False):  # one result object; the document goes in it when no file is named
+        from loopmath.output import emit_json
+
+        body = {"document": json.loads(text)} if args.format in ("ocp", "json", "run") else {"text": text}
+        emit_json(_GRAPH_SCHEMA, {"ok": True, "format": args.format, "out": None, **body})
     else:
         sys.stdout.write(text)
 
@@ -506,4 +518,8 @@ def graph_verb(args: argparse.Namespace) -> int:
         say(f"  {len(counters)} more counts of what was skipped or could not be placed: add --verbose")
     if out_path is not None:
         say(f"wrote {out_path} ({args.format}) in {time.time() - t0:.1f} s")
+        if getattr(args, "json", False):
+            from loopmath.output import emit_json
+
+            emit_json(_GRAPH_SCHEMA, {"ok": True, "format": args.format, "out": str(out_path)})
     return 0

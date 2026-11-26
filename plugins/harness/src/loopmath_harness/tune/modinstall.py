@@ -24,7 +24,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from loopmath.output import emit_json, fail, home as store_home
+from loopmath.output import fail, home as store_home
+from .emit import emit_json
 from .contracts import EXIT
 
 __all__ = ["GENERATED", "PLUGIN", "commands", "copy_mod", "installed_dir", "mod_dir", "plugin_json", "validate",

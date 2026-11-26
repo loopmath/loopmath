@@ -305,7 +305,7 @@ def _finish(payload: dict, groups: list, labels: dict, unclassified: dict, writt
     payload["fit"] = fit_info
     payload["notes"] = notes
     if as_json:
-        emit_json(SCHEMA, payload)
+        emit_json(SCHEMA, {"ok": True, **payload})
         return EXIT_OK
     for line in _terminal(payload, labeler):
         print(line)

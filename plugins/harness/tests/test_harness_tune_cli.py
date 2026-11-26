@@ -59,8 +59,12 @@ def run_cli(capsys, *argv: str) -> tuple[int, str, str]:
 
 
 def json_of(capsys, *argv: str) -> tuple[int, dict]:
+    """Under --json a verb prints one object on stdout and nothing else, and its `ok` says whether it succeeded
+    (review round 1). `watch --json` streams one object per event, and `schema` and `skill` print their document."""
     code, out, _ = run_cli(capsys, *argv, "--json")
-    return code, json.loads(out)
+    got = json.loads(out)
+    assert isinstance(got, dict) and got["ok"] is (code == 0), (argv, code, got)
+    return code, got
 
 
 # ---------------------------------------------------------------------------------------------------- flags

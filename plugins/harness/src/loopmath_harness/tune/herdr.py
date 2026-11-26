@@ -36,7 +36,8 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable
 
-from loopmath.output import emit_json, fail
+from loopmath.output import fail
+from .emit import emit_json
 from .contracts import (EXIT, Config, Session, SessionEnd, SessionRequest, TuneDir, TuneError, Usage, now_iso,
                         record)
 
@@ -604,7 +605,8 @@ def plugin_verb(args: Any) -> int:
     got = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     if args.json:
         emit_json("loopmath.harness-herdr/0.1", {"commands": [argv], "ran": True, "exit": got.returncode,
-                                                 "output": (got.stdout + got.stderr).strip()[:2000]})
+                                                 "output": (got.stdout + got.stderr).strip()[:2000]},
+                  ok=got.returncode == 0)
     else:
         sys.stdout.write(got.stdout)
         sys.stderr.write(got.stderr)

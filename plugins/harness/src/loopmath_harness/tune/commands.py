@@ -35,7 +35,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from loopmath.output import emit_json, fail, home as store_home
+from loopmath.output import fail, home as store_home
+from .emit import emit_json
 from . import CONFIG_SCHEMA
 from . import config as configmod
 from .contracts import (END_STATUSES, EXIT, Components, Config, ConfigError, Refused, Task, TuneDir, TuneError,
@@ -603,7 +604,7 @@ def _foreground(args: Any, cfg: Config, task: Task, target: str, work_root: Path
         printer.join(timeout=5)
     code = EXIT.get(status, 1)
     if args.json and not quiet:
-        emit_json(_out("run"), _summary(tune, status))
+        emit_json(_out("run"), _summary(tune, status), ok=code == 0)
     return code, tune
 
 
@@ -788,7 +789,7 @@ def _run_set(args: Any, cfg: Config, target: str, work_root: Path) -> int:
                         "spent_usd": st.get("spent_usd")})
         code = code or sub
     if args.json:
-        emit_json(_out("run-set"), {"tasks": results, "spent_usd": round(spent, 6), "exit": code})
+        emit_json(_out("run-set"), {"tasks": results, "spent_usd": round(spent, 6), "exit": code}, ok=code == 0)
     else:
         for r in results:
             print(f"{r['task']}: {r['status']}" + (f" ({r['tune']})" if r.get("tune") else ""))
@@ -897,7 +898,7 @@ def resume_verb(args: Any) -> int:
     finally:
         _close_runner(eng)
     if args.json:
-        emit_json(_out("resume"), _summary(tune, status))
+        emit_json(_out("resume"), _summary(tune, status), ok=EXIT.get(status, 1) == 0)
     else:
         print(pretty(_events(tune)[-1]))
     return EXIT.get(status, 1)
