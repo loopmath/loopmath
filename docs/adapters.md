@@ -451,16 +451,16 @@ its vendor namespace and provenance.
 
 Each source below is a whole example with a rows file of its own: a second import into the same `--rows` file replaces the rows of the first. Runs recorded before their experiment is defined wait in the log until it is, so each example defines the experiment first.
 
-**harness2.** The rows name the experiment `h2-<16 hex>` that the summary prints.
+**harness2.** The rows name the experiments the summary prints, one `experiment h2-<16 hex>: BENCH NAMESPACE` line each: a root with two benches holds two. Define every one before the single `record add`, each from a file of its own.
 
 ```sh
 loopmath adapters adapt harness2 ~/harness2/runs --out ocp/ --rows harness2.jsonl    # one <run id>.ocp.json per rollout, and the same runs as rows
-loopmath experiment define --file harness2-experiment.json
+loopmath experiment define --file harness2-experiment.json                            # once for each experiment the summary prints
 loopmath record add harness2.jsonl                                                    # the same rows again change nothing
 loopmath describe
 ```
 
-`harness2-experiment.json` gives that id, the tasks of the rows, the three arms, and harness2's judge (`judge` in the namespace's `config.json`), whose score the rows carry as `judge`:
+`harness2-experiment.json` gives that id, the tasks of its rows (`task_id`), the three arms, and the judges its scored rows name in `outcome.judge`, whose score the rows carry as `judge`. For a JobBench or lab bench that is the `judge` of the namespace's `config.json`; for a WorkBuddy bench it is the bench's own verifier, such as `wb-code-verifier`. A grade from a judge the definition does not list is not used:
 
 ```json
 {"id": "h2-7c04625ce4afeba9",
