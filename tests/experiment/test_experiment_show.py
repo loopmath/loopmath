@@ -5,7 +5,7 @@ import json
 import pytest
 
 from loopmath.cmd.common import now
-from loopmath.contracts import answers, builders, goals, lines, pipeline, testing
+from loopmath.contracts import answers, builders, error_rates, goals, lines, pipeline, testing
 from loopmath.contracts import experiment as experiments
 from loopmath.contracts.builders import START
 from loopmath.contracts.state import loop_state
@@ -175,8 +175,9 @@ def test_what_was_defined_is_shown(shell):
         [("old", True, {}), ("new", False, {"prompt": "v2"})]
     assert held["budget"] == {"runs": 61, "usd": 40} and held["planned"] == {"runs": 61, "for_each": 30, "over": 1}
     assert held["runs"]["made"] == 0 and held["min_runs"] == 6
-    assert (held["sure"], held["looks"], held["line_from"]) == \
-        (goals.line_for(shell.app.store.experiment("tone-1")), None, "table")  # the command cannot ask the policy
+    found = shell.app.store.experiment("tone-1")  # no sure stated and no stop: the line is not one number
+    assert (held["sure"], held["sure_least"], held["looks"], held["line_from"]) == \
+        (None, goals.line_for(found, goals.Looks(1, 1)), None, "table")
 
 
 def test_with_a_decision_in_force_the_line_is_the_one_next_answers_with(shell):
@@ -192,34 +193,41 @@ def test_with_a_decision_in_force_the_line_is_the_one_next_answers_with(shell):
     assert held["sure"] == answer["stop"]["line"] == stop["stop"]["line"]
     assert held["sure"] != goals.line_for(shell.app.store.experiment("line-1"))  # the line of the most looks
     assert held["looks"] == answer["stop"]["looks"] == stop["stop"]["looks"] and held["line_from"] == "decision"
-    assert "  line      that of the decision in force, read at look 1 of 1 planned" in \
+    assert "  line      that of the stop the decision in force acted on, read at look 1 of 1 planned" in \
         shell("experiment", "show", "line-1").splitlines()
 
 
-@pytest.mark.parametrize("looks, sure, said", [
-    (None, None, "for 16 looks, the most the table of lines holds; next reads the table for the looks it plans, and "
-                 "its stop states them"),
-    (goals.Looks(2, 8), None, "for the 8 looks next plans now"),
-    (goals.Looks(1, 1), None, "for the 1 look next plans now"),
-    (goals.Looks(3, None), None, "for a policy that cannot say how many looks it plans: 16 looks, the most the table "
-                                 "of lines holds"),
-    (None, 0.9, "the experiment states it, for every look"),
-    (goals.Looks(2, 8), 0.9, "the experiment states it, for every look"),
-])
-def test_with_no_decision_the_line_is_read_for_the_looks_the_policy_plans(shell, looks, sure, said):
-    """With no decision in force, the line is `goals.line_for` with the looks that the caller says the policy plans now.
-    With none, it is the line of the most looks the table holds. The text says which looks the line is for."""
-    shell.define(testing.an_input(**({} if sure is None else {"sure": sure})))
-    command = shell.json("experiment", "show", "exp-1")  # the command cannot ask the policy
-    found = shell.app.store.experiment("exp-1")
-    state = loop_state(shell.app.store, found)
-    held = show.shown(found, state, shell.app.designer.design(found, show.observed(state)), looks=looks)
-    assert held["sure"] == goals.line_for(found, looks) and (sure is None or held["sure"] == sure)
-    assert held["looks"] == (None if looks is None else {"nth": looks.nth, "planned": looks.planned})
-    assert f"  line      {said}" in show.text(held).splitlines()
-    if looks is None:
-        assert {k: command[k] for k in ("sure", "looks", "line_from")} == \
-            {k: held[k] for k in ("sure", "looks", "line_from")}
+def test_with_no_stop_the_line_is_not_one_number(shell):
+    """With no `sure` stated and no stop in force, the table of error rates sets the line by the looks `next` plans,
+    which `experiment show` cannot know: it states no one number, but the line at one look as the least, and says that
+    it rises with the looks."""
+    shell.define(testing.an_input())
+    held, found = shell.json("experiment", "show", "exp-1"), shell.app.store.experiment("exp-1")
+    assert (held["sure"], held["sure_least"], held["looks"], held["line_from"]) == (None, 0.95, None, "table")
+    assert held["sure_least"] == goals.line_for(found, goals.Looks(1, 1)) < goals.line_for(found)
+    out = shell("experiment", "show", "exp-1").splitlines()
+    assert [x for x in out if x.startswith("verdict")][0].startswith(
+        "verdict     needs to be as sure as the table of error rates says for the looks next plans, and 6 runs")
+    assert "  line      at least 0.95, the line at one look; it rises with the looks next plans, and its stop states " \
+        "the line and the looks" in out
+
+
+def test_a_stated_sure_is_the_line_for_every_look(shell):
+    shell.define(testing.an_input(sure=0.9))
+    held = shell.json("experiment", "show", "exp-1")
+    assert (held["sure"], held["sure_least"], held["looks"], held["line_from"]) == (0.9, None, None, "stated")
+    out = shell("experiment", "show", "exp-1").splitlines()
+    assert [x for x in out if x.startswith("verdict")][0].startswith("verdict     needs to be 0.9 sure, and")
+    assert "  line      the experiment states it, for every look" in out
+
+
+@pytest.mark.parametrize("goal", sorted(error_rates.LINES))
+def test_the_line_at_one_look_is_the_least_and_rises_with_the_looks(goal):
+    """What the text says of the table's line, for every goal and number of candidates, at the error rate the contract
+    reads."""
+    for candidates in range(2, 2 * error_rates.CANDIDATES[-1]):
+        lines = [error_rates.line(goal, candidates, planned) for planned in range(1, 2 * error_rates.LOOKS[-1] + 1)]
+        assert lines == sorted(lines) and lines[0] < lines[-1], (goal, candidates)
 
 
 def test_the_text(shell):
