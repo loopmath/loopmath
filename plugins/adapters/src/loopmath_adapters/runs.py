@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from loopmath.harness_runs.ocp import NS, to_ocp
-from loopmath.harness_runs.rows import SCHEMA, experiment_problem, read_numbered, task_type_problem
+from loopmath.harness_runs.rows import SCHEMA, experiment_problem, read_numbered, row_id, task_type_problem
 from loopmath.ocp.emit import validate_strict
 
 IMPORTERS = ("harness2", "harness-runs", "plugin-eval", "openevolve", "shinkaevolve")
@@ -211,6 +211,14 @@ def _plugin_next(pe: dict[str, Any], out: Path | None, rows: Path | None) -> tup
     return lines, cap
 
 
+def _carried(row: dict[str, Any], task_type: str | None, repo: str | None) -> dict[str, Any]:
+    """A row as `--rows` writes it: `--type` and `--repo` go into its task where it has none, as `to_ocp` reads them
+    for the OCP output, and its id stays the one its run has there."""
+    task = row.get("task") if isinstance(row.get("task"), dict) else {}
+    filled = {k: v for k, v in (("type", task_type), ("repo", repo)) if v is not None and not task.get(k)}
+    return {**row, "id": row_id(row), "task": {**task, **filled}} if filled else row
+
+
 def evolve_price(path: str | Path) -> Any:
     """`adapt openevolve --prices FILE.toml`: the table is loaded and priced here, and handed to the reader as an
     `adapters.evolve.TablePrice`; the adapters never import loopmath's pricing."""
@@ -263,6 +271,9 @@ def adapt_runs(args: argparse.Namespace) -> int:
     if name in EVOLVE_TAKES and args.accept_at is not None:
         return _fail(args, name, f"adapt {name}: --accept-at is not taken: a row's outcome is whether the call "
                      f"wrote a child that beat its parent (use --min-delta for a margin)", 2)
+    if name != "plugin-eval" and args.rows and args.accept_at is not None:
+        return _fail(args, name, f"adapt {name}: --rows cannot carry --accept-at, a row has no field for an accept "
+                     "threshold; leave out --rows and use the OCP output (--out DIR)", 2)
     if name == "shinkaevolve" and args.model is not None:
         return _fail(args, name, "adapt shinkaevolve: --model is not taken: ShinkaEvolve records the model of "
                      "every query", 2)
@@ -370,7 +381,8 @@ def adapt_runs(args: argparse.Namespace) -> int:
         if args.rows:
             rows_path = Path(args.rows).expanduser()
             rows_path.parent.mkdir(parents=True, exist_ok=True)
-            _write_atomic(rows_path, "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows))
+            _write_atomic(rows_path, "".join(json.dumps(_carried(r, args.type, args.repo), ensure_ascii=False,
+                                                        sort_keys=True) + "\n" for r in rows))
     except OSError as exc:
         return _fail(args, name, f"adapt {name}: cannot write: {exc} ({written} of {len(docs)} run files written)", 1,
                      written=written)

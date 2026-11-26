@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import h2fixture as F  # noqa: E402
 
 from adapters_cli import main  # noqa: E402
+from loopmath.app import build  # noqa: E402
+from loopmath.contracts import pipeline  # noqa: E402
 from loopmath.recommend import storeread  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[4]  # the repository
@@ -78,6 +80,33 @@ def test_an_unknown_type_flag_exits_2_and_a_known_one_fills_rows(tmp_path, capsy
     assert code == 0, err
     doc = json.loads(next((tmp_path / "o").glob("*.ocp.json")).read_text(encoding="utf-8"))
     assert doc["run"]["task"]["type"] == "docs"
+
+
+
+def _facts(doc: dict) -> tuple:
+    run = doc["run"]
+    return run["id"], run["task"]["type"], run["task"].get("repo"), json.dumps(run["acceptance_rule"], sort_keys=True)
+
+
+def test_rows_carry_type_and_repo_as_the_ocp_runs_do_and_refuse_accept_at(tmp_path, capsys):
+    """`--rows` then `record add` gives the runs `--out` gives: the same type, repo and rule, or a refusal."""
+    path = _rows(tmp_path / "runs.jsonl", *(
+        _row("t1", task={}, arm=arm, pair=f"t1#{j}", outcome={"score": 0.5 + 0.1 * j, "judge": "judge-x",
+                                                             "scale": "fraction"})
+        for j in range(3) for arm in ("base", "candidate")))
+    ocp, rows, root = tmp_path / "ocp", tmp_path / "rows.jsonl", tmp_path / "root"
+    flags = ["--type", "feature", "--repo", "fixture/review", "--out", str(ocp), "--rows", str(rows)]
+    code, out, err = _run(capsys, "adapt", "harness-runs", str(path), "--accept-at", "0.7", *flags)
+    assert code == 2 and "--accept-at" in err and "use the OCP output" in err, (out, err)
+    assert not ocp.exists() and not rows.exists()
+    assert _run(capsys, "adapt", "harness-runs", str(path), *flags)[0] == 0
+    code, out, err = _run(capsys, "record", "add", str(rows), "--home", str(root), "--json")
+    assert code == 0 and _one_json(out)["written"] == 6, (out, err)
+    app = build(home=root)
+    pipeline.refresh(app)
+    recorded = sorted(_facts(d) for d in app.store.runs(None))
+    assert recorded == sorted(_facts(json.loads(p.read_text(encoding="utf-8"))) for p in ocp.glob("*.ocp.json"))
+    assert {(f[1], f[2]) for f in recorded} == {("feature", "fixture/review")} and len(recorded) == 6
 
 
 # N9: the summary names the experiments
