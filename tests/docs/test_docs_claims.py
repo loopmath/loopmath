@@ -506,6 +506,31 @@ def test_the_size_of_an_experiment_as_the_check_guide_shows_it(tmp_path):
     assert "its error rate and the runs it needs are not measured" in own["why"]
 
 
+def test_what_the_gain_of_experiment_size_is_under_each_goal(tmp_path):
+    """What the check topic says `--gain` is, goal by goal, held to the command: a gain in quality, a rise in the share
+    of runs accepted, and under the margin goal nothing read, as the one case measured is sized."""
+    words = page("check")
+    for said in ("under `best_under_cost` it is the gain in quality to find, on 0 to 1",
+                 "under `cost_per_accepted` it is the rise in the share of runs accepted",
+                 "under `cheapest_within_margin` it is not read: the command sizes the one case measured, a candidate "
+                 "as good as the base and 30% cheaper, and `gain` is null",
+                 "Under the other two goals, `gain_read` is the gain of the measured row it read",
+                 "under the two goals that read a gain, of the largest gain at or below the one asked"):
+        assert said in words, said
+    home = tmp_path / "home"
+    size = ("experiment", "size", "--candidates", "2")
+    margin = [js(home, *size, "--goal", "cheapest_within_margin", "--gain", g) for g in ("0.01", "0.5")]
+    assert [(m["gain"], m["blocks"], m["runs"]) for m in margin] == [(None, 30, 60)] * 2
+    assert "gain_read" not in margin[0]
+    assert "a candidate 30% cheaper and as good" in lm(home, *size, "--goal", "cheapest_within_margin")[1]
+    quality = js(home, *size, "--goal", "best_under_cost", "--gain", "0.07")
+    assert (quality["gain"], quality["gain_read"]) == (0.07, 0.05)
+    accepted = js(home, *size, "--goal", "cost_per_accepted", "--gain", "0.21")
+    assert accepted["gain"] == 0.21 and accepted["gain_read"] == 0.2046
+    assert "a rise of 0.2046 in the share of runs accepted" in \
+        lm(home, *size, "--goal", "cost_per_accepted", "--gain", "0.21")[1]
+
+
 def test_a_finish_the_live_guide_shows_carries_dollars_and_an_outcome(tmp_path):
     shown = [shlex.split(command) for kind, command in commands(guide.guide_text("live")) if kind == "sh"]
     finishes = [words for words in shown if words[1:3] == ["route", "finish"]]
