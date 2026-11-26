@@ -3,11 +3,12 @@ What the customer wrote is shown as it was written; every count comes from the r
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shlex
 from typing import Any, Iterable, Mapping, Sequence
 
-from ..contracts import answers, goals, warnings
+from ..contracts import answers, error_rates, goals, warnings
 from ..contracts.experiment import Experiment, Scoring
 from ..contracts.interfaces import Design
 from ..contracts.state import LoopState, Overview
@@ -63,16 +64,30 @@ def observed(state: LoopState) -> list[str]:
     return sorted({state.runs[run].arm for run, c in state.counted.items() if c.used})
 
 
-def shown(found: Experiment, state: LoopState, design: Design,
-          report: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """One experiment, as `experiment show` prints it. `report` is what the store reports."""
+def line_read(found: Experiment, state: LoopState, looks: goals.Looks | None = None) -> dict[str, Any]:
+    """How sure a verdict must be, as `next` reads it, and what that line is for. With a decision in force, `next`
+    answers with the line and the looks of the stop it acted on (`answers.decided`), and so does this. Else it is
+    `goals.line_for` with `looks`, the looks the policy plans now where the caller can ask it: the experiment's own
+    `sure` when it states one, and with no looks the line of the most looks the table holds."""
+    if state.decision is not None:
+        stop = (state.decision.get("answer") or {}).get("stop") or {}
+        return {"sure": stop.get("line", goals.line_for(found)), "looks": stop.get("looks"), "line_from": "decision"}
+    kind = "stated" if found.sure is not None else "table" if looks is None else "plan"
+    return {"sure": goals.line_for(found, looks), "looks": None if looks is None else dataclasses.asdict(looks),
+            "line_from": kind}
+
+
+def shown(found: Experiment, state: LoopState, design: Design, report: Iterable[Mapping[str, Any]] = (),
+          looks: goals.Looks | None = None) -> dict[str, Any]:
+    """One experiment, as `experiment show` prints it. `report` is what the store reports; `looks`, the looks the
+    policy plans now, where the caller can ask it (`line_read`)."""
     said = found.input
     each, over = divmod(found.budget["runs"], len(found.names))
     tasks = said.get("tasks") or {}
     own = [state.runs[r].arm for r in state.filler.values()]
     return {
         "schema": SHOW_SCHEMA, "experiment": found.id, "at": found.at, "digest": found.digest, "as_of": state.as_of,
-        "goal": goal_text(found), "sure": goals.line_for(found), "min_runs": found.min_runs,
+        "goal": goal_text(found), **line_read(found, state, looks), "min_runs": found.min_runs,
         "scoring": [{"name": s.name, "scale": s.scale, "range": list(s.bounds), "better": s.better}
                     for s in found.scoring],
         "judges": [{"id": j.id, "by": j.by, "score": j.score} for j in found.judges],
@@ -117,7 +132,8 @@ def text(held: Mapping[str, Any]) -> str:
     tasks, planned = held["tasks"], held["planned"]
     out = [f"experiment  {held['experiment']}, defined {held['at']}", f"goal        {held['goal']}",
            f"verdict     needs to be {_value(held['sure'])} sure, and {counted(held['min_runs'], 'run')} of its own for "
-           "the candidate it names" + (" and for the base" if any(c["base"] for c in held["candidates"]) else "")]
+           "the candidate it names" + (" and for the base" if any(c["base"] for c in held["candidates"]) else ""),
+           f"  line      {_line(held['line_from'], held['looks'])}"]
     for s in held["scoring"]:
         out.append(f"score       {s['name']}: {s['scale']}, {_value(s['range'][0])} to {_value(s['range'][1])}, "
                    f"{s['better']} is better")
@@ -132,6 +148,23 @@ def text(held: Mapping[str, Any]) -> str:
             f"{counted(len(held['candidates']), 'candidate')}"
             + (f" and {planned['over']} more" if planned["over"] else "")]
     return "\n".join(out + _runs(held) + [f"warning     {w['text']}" for w in held["warnings"]])
+
+
+def _line(kind: str, looks: Mapping[str, Any] | None) -> str:
+    """Which looks the line is read for. A look is one time the policy asks whether there is a verdict."""
+    most = f"{error_rates.LOOKS[-1]} looks, the most the table of lines holds"
+    if kind == "stated":
+        return "the experiment states it, for every look"
+    if kind == "table":
+        return f"for {most}; next reads the table for the looks it plans, and its stop states them"
+    if kind == "decision":
+        if looks is None:
+            return "that of the decision in force, which states no looks"
+        planned = "with no number planned" if looks["planned"] is None else f"of {looks['planned']} planned"
+        return f"that of the decision in force, read at look {looks['nth']} {planned}"
+    if looks is None or looks["planned"] is None:
+        return f"for a policy that cannot say how many looks it plans: {most}"
+    return f"for the {counted(looks['planned'], 'look')} next plans now"
 
 
 def _candidate(held: Mapping[str, Any]) -> str:

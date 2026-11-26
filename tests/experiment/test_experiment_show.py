@@ -174,7 +174,52 @@ def test_what_was_defined_is_shown(shell):
     assert [(c["name"], c["base"], c["parts"]) for c in held["candidates"]] == \
         [("old", True, {}), ("new", False, {"prompt": "v2"})]
     assert held["budget"] == {"runs": 61, "usd": 40} and held["planned"] == {"runs": 61, "for_each": 30, "over": 1}
-    assert held["runs"]["made"] == 0 and held["sure"] == 0.95 and held["min_runs"] == 6
+    assert held["runs"]["made"] == 0 and held["min_runs"] == 6
+    assert (held["sure"], held["looks"], held["line_from"]) == \
+        (goals.line_for(shell.app.store.experiment("tone-1")), None, "table")  # the command cannot ask the policy
+
+
+def test_with_a_decision_in_force_the_line_is_the_one_next_answers_with(shell):
+    """`next` answers with the line and the looks of the stop that the decision in force acted on, and so does `experiment
+    show`. That line was read for the looks the policy planned (the fake one plans one), and not for the most looks the
+    table holds."""
+    plan = builders.Plan(id="line-1")
+    stop = testing.play(shell.app, testing.a_truth(), plan)
+    assert stop["action"] == "stop" and stop["stop"]["looks"] == {"nth": 1, "planned": 1}
+    act = answers.act_line("adopt", stop, by="ana", at=now(), now=shell.app.store.as_of, candidate="new")
+    assert shell.app.log.append([act]).ok
+    held, answer = shell.json("experiment", "show", "line-1"), shell.json("next", "--experiment", "line-1")
+    assert held["sure"] == answer["stop"]["line"] == stop["stop"]["line"]
+    assert held["sure"] != goals.line_for(shell.app.store.experiment("line-1"))  # the line of the most looks
+    assert held["looks"] == answer["stop"]["looks"] == stop["stop"]["looks"] and held["line_from"] == "decision"
+    assert "  line      that of the decision in force, read at look 1 of 1 planned" in \
+        shell("experiment", "show", "line-1").splitlines()
+
+
+@pytest.mark.parametrize("looks, sure, said", [
+    (None, None, "for 16 looks, the most the table of lines holds; next reads the table for the looks it plans, and "
+                 "its stop states them"),
+    (goals.Looks(2, 8), None, "for the 8 looks next plans now"),
+    (goals.Looks(1, 1), None, "for the 1 look next plans now"),
+    (goals.Looks(3, None), None, "for a policy that cannot say how many looks it plans: 16 looks, the most the table "
+                                 "of lines holds"),
+    (None, 0.9, "the experiment states it, for every look"),
+    (goals.Looks(2, 8), 0.9, "the experiment states it, for every look"),
+])
+def test_with_no_decision_the_line_is_read_for_the_looks_the_policy_plans(shell, looks, sure, said):
+    """With no decision in force, the line is `goals.line_for` with the looks that the caller says the policy plans now.
+    With none, it is the line of the most looks the table holds. The text says which looks the line is for."""
+    shell.define(testing.an_input(**({} if sure is None else {"sure": sure})))
+    command = shell.json("experiment", "show", "exp-1")  # the command cannot ask the policy
+    found = shell.app.store.experiment("exp-1")
+    state = loop_state(shell.app.store, found)
+    held = show.shown(found, state, shell.app.designer.design(found, show.observed(state)), looks=looks)
+    assert held["sure"] == goals.line_for(found, looks) and (sure is None or held["sure"] == sure)
+    assert held["looks"] == (None if looks is None else {"nth": looks.nth, "planned": looks.planned})
+    assert f"  line      {said}" in show.text(held).splitlines()
+    if looks is None:
+        assert {k: command[k] for k in ("sure", "looks", "line_from")} == \
+            {k: held[k] for k in ("sure", "looks", "line_from")}
 
 
 def test_the_text(shell):
