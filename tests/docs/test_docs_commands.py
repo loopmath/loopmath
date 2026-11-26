@@ -95,6 +95,12 @@ def _held(span: str, top) -> list[str]:
     return problems("inline", span if span.startswith("loopmath ") else f"loopmath {span}", top)
 
 
+def _closing_spans(text: str) -> list[str]:
+    """Every code span after the upgrade table, each one a command to run, such as `next --check`; only the standalone
+    option `--log DIR` is not."""
+    return [span for span in re.findall(r"`([^`]+)`", text[text.index("## What is new"):]) if span != "--log DIR"]
+
+
 def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_names_parses():
     text = guide.guide_text("upgrade")
     rows = [line.split("|")[1:3] for line in text.splitlines() if line.startswith("| `")]
@@ -106,14 +112,10 @@ def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_name
     assert imports and all("openevolve" in cell and "an export only" in cell for cell in imports), imports
     top = plugin_parser("adapters", "ocp-old", "harness", "research")
     spans = [span for _, right in rows for span in re.findall(r"`([^`]+)`", right)]
-    # after the table, a span that starts with loopmath or a command of it, such as `next --check`, is one to run too
-    after = [span for span in re.findall(r"`([^`]+)`", text[text.index("## What is new"):])
-             if span.startswith("loopmath ") or span.split()[0] in subcommands(top)]
+    after = _closing_spans(text)
     assert len(after) >= 10 and any(span.startswith("python3 -m ") for span in spans), (after, spans)
-    spans += after
-    for span in spans:
-        if not span.startswith("-"):  # an option, named with its command
-            assert not _held(span, top), _held(span, top)
+    for span in [span for span in spans if not span.startswith("-")] + after:  # a table option goes with its command
+        assert not _held(span, top), _held(span, top)
 
 
 def test_the_upgrade_check_finds_what_is_wrong():
@@ -121,6 +123,8 @@ def test_the_upgrade_check_finds_what_is_wrong():
     assert _held("python3 -m loopmath.ocp.conformance", top)  # the file is required
     assert _held("next --no-such-option", top) and _held("nope <verb>", top)
     assert not _held("harness <verb>", top) and not _held("research prior-build", top)
+    retired = guide.guide_text("upgrade").replace("`next --check`", "`check-change status`")  # a 0.4 command
+    assert "check-change status" in _closing_spans(retired) and _held("check-change status", top)
 
 
 def test_the_release_page_shows_each_command_the_release_check_runs_as_it_runs_it():
