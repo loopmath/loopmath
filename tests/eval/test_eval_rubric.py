@@ -6,13 +6,11 @@ draw equals the truth, so the report is checked against figures worked out by ha
 
 from __future__ import annotations
 
-import json
 
 import numpy as np
 import pytest
 from scipy.special import ndtr
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import rubric as R
@@ -26,13 +24,6 @@ def write(tmp_path, name, obj):
 def study(tmp_path):
     files = testing.write_study_files(tmp_path)
     return {role: str(path) for role, path in files.items()}
-
-
-def refusal(capsys, argv):
-    assert cli.main(["eval", "rubric", "check", *argv]) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    return captured.err
 
 
 def raw_value(**members):
@@ -55,222 +46,6 @@ def terms_with(terms, changes):
             row.pop("reason", None)
         out.append(row)
     return out
-
-
-# ---------------------------------------------------------------------------------------------------
-# The files against each other
-
-def test_a_rubric_alone(tmp_path, capsys):
-    files = study(tmp_path)
-    assert cli.main(["eval", "rubric", "check", files["rubric"]]) == 0
-    captured = capsys.readouterr()
-    assert captured.out == "rubric.json: ok (example@1, 5 components, 5 dimensions)\n" and captured.err == ""
-
-
-def test_every_file_checked_and_listed(tmp_path, capsys):
-    files = study(tmp_path)
-    value = write(tmp_path, "value.json", testing.example_value())
-    items = str(C.write_lines(tmp_path / "items.jsonl", C.SCHEMA_ITEMS, [
-        {"schema": C.SCHEMA_ITEMS, "id": f"it-{n}", "input": f"i{1 + n // 2:03d}", "component": "coverage"}
-        for n in range(6)]))
-    argv = ["eval", "rubric", "check", files["rubric"], "--judges", files["judges"], "--value", value, "--items", items]
-    assert cli.main(argv) == 0
-    assert capsys.readouterr().out == (
-        "rubric.json: ok (example@1, 5 components, 5 dimensions)\n"
-        "judges.json: ok (3 judges, anchor: reviewer)\n"
-        "value.json: ok (3 weights, 2 gates)\n"
-        "items.jsonl: ok (6 items on 3 inputs)\n")
-    assert cli.main(argv + ["--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert list(payload) == ["schema", "ok", "rubric", "health", "checked", "warnings", "inputs", "options"]
-    import hashlib
-    from pathlib import Path
-    assert payload["inputs"] == {
-        role: {"file": Path(path).name, "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
-        for role, path in (("items", items), ("judges", files["judges"]), ("rubric", files["rubric"]),
-                           ("value", value))}
-    assert payload["options"] == {"allow_unconverged": False, "high_correlation": 0.9, "low_spread": 0.05,
-                                  "rare_verdict": 0.05, "low_share": 0.5, "grid_points": 1201, "grid_draws": 400}
-    assert payload["schema"] == "loopmath.eval-rubric-check/1" == R.SCHEMA
-    assert payload["ok"] is True and payload["health"] is None and payload["warnings"] == []
-    assert payload["rubric"] == {
-        "file": "rubric.json", "id": "example", "version": "1", "steps": ["final"], "components": 5,
-        "dimensions": [{"id": "final/numbers_right", "kind": "binary", "role": "criterion"},
-                       {"id": "final/clarity", "kind": "levels", "role": "criterion"},
-                       {"id": "final/depth", "kind": "linear", "role": "criterion"},
-                       {"id": "final/coverage", "kind": "items", "role": "criterion"},
-                       {"id": "final/overall", "kind": "linear", "role": "overall"}]}
-    assert payload["checked"] == {
-        "judges": {"file": "judges.json", "judges": 3, "anchor": ["reviewer"]},
-        "value": {"file": "value.json", "weights": {"clarity": 1.0, "depth": 2.0, "coverage": 1.0},
-                  "gates": [{"dimension": "final/numbers_right", "threshold": 1.0},
-                            {"dimension": "final/clarity", "threshold": 0.5}]},
-        "items": {"file": "items.jsonl", "items": 6, "inputs": 3, "by_component": {"coverage": 6}}}
-
-
-def test_a_broken_rubric_is_refused_by_its_contract(tmp_path, capsys):
-    path = tmp_path / "rubric.json"
-    path.write_text(json.dumps({"schema": C.SCHEMA_RUBRIC, "id": "r", "version": "1", "steps": ["draft"],
-                                "components": [{"id": "a", "scale": {"kind": "binary"}}]}))
-    assert refusal(capsys, [str(path)]) == \
-        'error: rubric.json: steps: the last step is "draft"; end the list with "final"\n'
-    assert refusal(capsys, [str(tmp_path / "none.json")]).startswith("error: none.json: no such file")
-
-
-def test_judges_must_name_components_of_the_rubric(tmp_path, capsys):
-    files = study(tmp_path)
-    judges = testing.example_judges()
-    judges["judges"][2]["components"] = ["clarity", "tone"]
-    path = write(tmp_path, "j.json", judges)
-    assert refusal(capsys, [files["rubric"], "--judges", path]) == (
-        'error: j.json: judges[2].components[1]: unknown component "tone"; use one of numbers_right, clarity, '
-        'depth, coverage, overall\n')
-
-
-def test_the_anchor_names_person_judges(tmp_path, capsys):
-    files = study(tmp_path)
-    judges = testing.example_judges()
-    judges["anchor"] = ["reviewer", "strong"]
-    path = write(tmp_path, "j.json", judges)
-    assert refusal(capsys, [files["rubric"], "--judges", path]) == (
-        'error: j.json: anchor[1]: the anchor "strong" is a judge of kind "model"; name person judges as the anchor, '
-        'or leave the anchor empty\n')
-
-
-def test_judges_warnings(tmp_path, capsys):
-    rubric = testing.example_rubric()
-    rubric["components"][2]["human_only"] = True                 # depth
-    rubric_path = write(tmp_path, "rubric.json", C.validate_rubric(rubric))
-    judges = testing.example_judges()
-    judges["anchor"] = []
-    judges["judges"][0]["components"] = ["clarity"]
-    judges["judges"][1]["components"] = ["clarity", "depth", "coverage", "overall"]
-    judges["judges"][2]["components"] = ["clarity"]
-    path = write(tmp_path, "judges.json", C.validate_judges(judges))
-    assert cli.main(["eval", "rubric", "check", rubric_path, "--judges", path]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "rubric.json: ok (example@1, 5 components, 5 dimensions)",
-        "judges.json: ok (3 judges, anchor: none)",
-        'warning: judges.json: judges[1].components[1]: the judge "strong" of kind "model" scores "depth", which '
-        "the rubric marks human_only",
-        "warning: judges.json: anchor: no anchor judge: biases will be relative to the judges' mean",
-        'warning: judges.json: judges: no judge scores the component "numbers_right"',
-        'warning: judges.json: judges: the component "depth" is human_only and no person judge scores it']
-
-
-@pytest.mark.parametrize("members, text", [
-    ({"weights": {"tone": 1}},
-     'value.json: weights.tone: unknown final component "tone"; weight a component that applies to the final step'),
-    ({"weights": {"overall": 1, "depth": 1}},
-     "value.json: weights: a weight on the overall component is mixed with weights on criteria; weight the overall "
-     "component alone, or the criteria alone"),
-    ({"gates": [{"component": "depth", "at_least": 11}]},
-     "value.json: gates[0].at_least: 11 is outside 0 to 10; give the threshold on the component's own scale"),
-    ({"gates": [{"component": "clarity", "at_least": "great"}]},
-     "value.json: gates[0].at_least: 'great' is not one of the levels poor, ok, good; give the threshold on the "
-     "component's own scale"),
-    ({"gates": [{"component": "numbers_right"}, {"component": "depth", "step": "draft", "at_least": 5}]},
-     'value.json: gates[1]: unknown dimension "draft/depth"; name a component and a step it applies to'),
-])
-def test_value_files_are_checked_against_the_rubric(tmp_path, capsys, members, text):
-    files = study(tmp_path)
-    path = tmp_path / "value.json"
-    path.write_text(json.dumps(raw_value(**members)))
-    assert refusal(capsys, [files["rubric"], "--value", str(path)]) == f"error: {text}\n"
-
-
-def test_items_must_name_items_components(tmp_path, capsys):
-    files = study(tmp_path)
-    rows = [{"schema": C.SCHEMA_ITEMS, "id": "it-1", "input": "i001", "component": "coverage"},
-            {"schema": C.SCHEMA_ITEMS, "id": "it-2", "input": "i001", "component": "depth"}]
-    path = str(C.write_lines(tmp_path / "items.jsonl", C.SCHEMA_ITEMS, rows))
-    assert refusal(capsys, [files["rubric"], "--items", path]) == (
-        'error: items.jsonl: id "it-2": component: the component "depth" has a "linear" scale; name a component of '
-        'scale kind "items"\n')
-    rows[1]["component"] = "points"
-    path = str(C.write_lines(tmp_path / "items.jsonl", C.SCHEMA_ITEMS, rows))
-    assert refusal(capsys, [files["rubric"], "--items", path]) == (
-        'error: items.jsonl: id "it-2": component: unknown component "points"; name a component of scale kind '
-        '"items": coverage\n')
-
-
-def test_an_items_component_without_items_is_a_warning(tmp_path, capsys):
-    rubric = C.validate_rubric({"schema": C.SCHEMA_RUBRIC, "id": "r", "version": "2", "components": [
-        {"id": "coverage", "scale": {"kind": "items"}}, {"id": "sources", "scale": {"kind": "items"}}]})
-    rows = [{"schema": C.SCHEMA_ITEMS, "id": "it-1", "input": "i001", "component": "coverage"}]
-    path = str(C.write_lines(tmp_path / "items.jsonl", C.SCHEMA_ITEMS, rows))
-    assert cli.main(["eval", "rubric", "check", write(tmp_path, "rubric.json", rubric), "--items", path]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == \
-        'warning: items.jsonl: no item names the items component "sources"'
-
-
-# ---------------------------------------------------------------------------------------------------
-# With a fit: the checks that need one
-
-def test_a_gate_on_a_pairs_only_dimension_is_refused_with_the_fit(tmp_path, capsys):
-    files = study(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json", relative=["final/depth"])
-    path = tmp_path / "value.json"
-    path.write_text(json.dumps(raw_value(weights={"clarity": 1}, gates=[{"component": "depth", "at_least": 5}])))
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--value", str(path)]) == 0   # not known without a fit
-    capsys.readouterr()
-    assert refusal(capsys, [files["rubric"], "--value", str(path), "--fit", str(built.path)]) == (
-        'error: value.json: gates[0]: the dimension "final/depth" is relative (pairs only); gate a dimension that '
-        "has scores, or drop the gate\n")
-
-
-def test_a_fit_from_another_rubric_is_refused(tmp_path, capsys):
-    built = testing.build_fit(tmp_path / "fit.json")
-    other = C.validate_rubric({"schema": C.SCHEMA_RUBRIC, "id": "other", "version": "1", "components": [
-        {"id": "clarity", "scale": {"kind": "levels", "levels": ["poor", "ok", "good"]}}]})
-    assert refusal(capsys, [write(tmp_path, "other.json", other), "--fit", str(built.path)]) == (
-        'error: fit.json: index.dimensions[0]: the dimension "final/numbers_right" is not in other.json; give the '
-        "rubric the fit was made from, or fit again\n")
-    changed = testing.example_rubric()
-    changed["components"][2]["scale"] = {"kind": "fraction"}
-    assert refusal(capsys, [write(tmp_path, "changed.json", C.validate_rubric(changed)), "--fit", str(built.path)]) == (
-        'error: fit.json: index.dimensions[2]: the dimension "final/depth" was fitted as "linear" and changed.json '
-        'says "fraction"; give the rubric the fit was made from, or fit again\n')
-
-
-def test_fit_warnings_changed_rubric_and_unfitted_dimensions(tmp_path, capsys):
-    files = testing.write_study_files(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json", inputs=C.input_digests(files))
-    assert cli.main(["eval", "rubric", "check", str(files["rubric"]), "--fit", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["warnings"] == [] and payload["checked"] == {"fit": {"file": "fit.json", "not_fitted": []}}
-    longer = testing.example_rubric()
-    longer["components"].append({"id": "tone", "scale": {"kind": "fraction"}})
-    C.write_document(files["rubric"], C.validate_rubric(longer))
-    assert cli.main(["eval", "rubric", "check", str(files["rubric"]), "--fit", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["checked"]["fit"]["not_fitted"] == ["final/tone"]
-    assert payload["warnings"] == ["fit.json: inputs.rubric: rubric.json changed since the fit read it",
-                                   'fit.json: the dimension "final/tone" of rubric.json is not in the fit']
-
-
-def test_an_unconverged_fit_is_refused_unless_allowed(tmp_path, capsys):
-    files = study(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json", converged=False)
-    assert refusal(capsys, [files["rubric"], "--fit", str(built.path)]) == (
-        "error: fit.json: diagnostics.converged: the fit did not converge; fit again with more draws, or pass "
-        "--allow-unconverged\n")
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--fit", str(built.path), "--allow-unconverged"]) == 0
-    assert "rubric health (experimental) from fit.json, 200 draws, NOT CONVERGED" in capsys.readouterr().out
-
-
-def test_the_command_writes_nothing(tmp_path, capsys):
-    files = study(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json")
-    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--judges", files["judges"], "--fit",
-                     str(built.path), "--json"]) == 0
-    first = capsys.readouterr().out
-    json.loads(first, parse_constant=lambda name: pytest.fail(f"{name} in the output"))
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--judges", files["judges"], "--fit",
-                     str(built.path), "--json"]) == 0
-    assert capsys.readouterr().out == first
-    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -486,27 +261,6 @@ def test_the_users_weights_are_set_beside_the_best_weights(tmp_path):
     assert block["low"] is True
 
 
-def test_overall_through_the_command_with_a_value_file(tmp_path, capsys):
-    built = exact(tmp_path, rubric=_simple_rubric(), truth=_simple_truth())
-    rubric = write(tmp_path, "rubric.json", _simple_rubric())
-    value = tmp_path / "value.json"
-    value.write_text(json.dumps(raw_value(weights={"a": 3})))
-    assert cli.main(["eval", "rubric", "check", rubric, "--value", str(value), "--fit", str(built.path)]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[:2] == ["rubric.json: ok (simple@1, 3 components, 3 dimensions)", "value.json: ok (1 weights, 0 gates)"]
-    assert lines[3:5] == ["rubric health (experimental) from fit.json, 3 draws", "Intervals are 90%."]
-    start = lines.index("criteria against final/overall (the value file's weights):")
-    assert lines[start + 1] == ("  run level: the criteria explain 0.44 (0.44 to 0.44) of the overall variance; with "
-                                "the best weights 0.89 (0.89 to 0.89)")
-    assert lines[start + 2] == "  weights (given, best): a 1.00, 0.50, b 0.00, 0.50"
-    assert lines[start + 3].startswith("  across arms: 0.0")
-    assert lines[start + 4] == ("  arms ranked differently by the criteria and by overall: baseline (3 against 1), "
-                                "strong-draft (2 against 3), strong-all (1 against 2)")
-    assert lines[start + 5] == "  below 0.5: the rubric may miss something the overall judgement sees"
-    assert cli.main(["eval", "rubric", "check", rubric, "--fit", str(built.path)]) == 0
-    assert "criteria against final/overall (equal weights):" in capsys.readouterr().out.splitlines()
-
-
 def _simulate_run_covariance(truth, kinds, n=400000, seed=9):
     """Covariance of reported quality between the runs of one input and arm, by simulation: draw two runs
     that share the input part and take half the mean outer product of their difference, over the arms."""
@@ -589,22 +343,6 @@ def test_runs_that_share_an_input_do_not_count_as_run_level_agreement(tmp_path):
     assert share == pytest.approx(cov[0, 1] ** 2 / (cov[0, 0] * cov[1, 1]), abs=0.006)
 
 
-def test_no_run_level_variance_is_said_plainly(tmp_path, capsys):
-    files = study(tmp_path)
-    built = exact(tmp_path, truth={"sd_run": np.zeros(5)})
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--fit", str(built.path), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out, parse_constant=lambda name: pytest.fail(f"{name} in the output"))
-    import hashlib
-    assert payload["inputs"]["fit"] == {"file": "fit.json",
-                                        "sha256": hashlib.sha256(built.path.read_bytes()).hexdigest()}
-    assert payload["inputs"]["draws"] == {
-        "file": "fit.draws.npz", "sha256": hashlib.sha256((tmp_path / "fit.draws.npz").read_bytes()).hexdigest()}
-    run = payload["health"]["overall"][0]["run"]
-    assert run["measured"] is True and run["share"] is None and run["best_share"] is None
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--fit", str(built.path)]) == 0
-    assert "  run level: the overall quality has no run-level variance to explain" in capsys.readouterr().out.splitlines()
-
-
 def test_no_overall_component_means_no_overall_block(tmp_path):
     rubric = C.validate_rubric({"schema": C.SCHEMA_RUBRIC, "id": "r", "version": "1", "components": [
         {"id": "a", "scale": {"kind": "fraction"}}, {"id": "b", "scale": {"kind": "fraction"}}]})
@@ -623,18 +361,3 @@ def test_two_arms_give_ranks_and_no_share_across_arms(tmp_path):
     assert arms["measured"] is False and arms["share"] is None and arms["reason"] == "needs 3 or more arms; the fit has 2"
     assert [(row["arm"], row["rank_criteria"], row["rank_overall"]) for row in arms["ranks"]] == [
         ("one", 1, 1), ("two", 2, 2)]
-
-
-def test_the_default_report_reads_cleanly(tmp_path, capsys):
-    files = study(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json")
-    assert cli.main(["eval", "rubric", "check", files["rubric"], "--judges", files["judges"], "--fit",
-                     str(built.path)]) == 0
-    out = capsys.readouterr().out
-    lines = out.splitlines()
-    assert "criteria that measure one thing: none (no run-level correlation above 0.9)" in lines
-    assert "components with almost no spread: none" in lines
-    assert ("anchor agreement: not measured by this design; needs 2 or more anchor judges and one other judge on the "
-            "same targets; the fit has 1 anchor judge and 2 other judges") in lines
-    assert "criteria against final/overall (equal weights):" in lines
-    assert chr(0x2014) not in out

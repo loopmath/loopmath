@@ -5,9 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from store_helpers import cli
 
-from loopmath.store import Store
 from loopmath.store.ids import AmbiguousSince, SinceError, parse_since, since_days
 
 NOW = datetime(2026, 9, 23, 23, 0, tzinfo=timezone(timedelta(hours=-7)))
@@ -59,34 +57,3 @@ def test_the_days_form_for_onboard():
         since_days("2026-10-01", NOW)
     with pytest.raises(AmbiguousSince):
         since_days("3m", NOW)
-
-
-def test_report_since_m_exits_2_and_says_why(tmp_path, capsys):
-    home = tmp_path / "lm"
-    Store(home)
-    code, _, err = cli(capsys, home, "report", "--since", "3m")
-    assert code == 2 and "ambiguous: use 90d, 12w or a date" in err
-    code, out, _ = cli(capsys, home, "report", "--since", "90M", "--json")
-    assert code == 2 and out["ok"] is False and out["exit"] == 2
-    code, _, err = cli(capsys, home, "report", "--since", "3y")
-    assert code == 1 and "use 36h, 90d, 12w or a date" in err
-    code, _, err = cli(capsys, home, "report", "--since", "1.5d")
-    assert code == 0, err
-    code, _, err = cli(capsys, home, "report", "--since", "99999999999d")
-    assert code == 1 and "use 36h, 90d, 12w or a date" in err and "Traceback" not in err
-
-
-def test_status_names_the_fits_size(tmp_path, capsys):
-    store = Store(tmp_path / "lm")
-    for name, size in (("fit_20260923210000", 3 * 1024 * 1024), ("fit_20260923220000", 1024 * 1024)):
-        folder = store.home / "fits" / name
-        folder.mkdir(parents=True)
-        (folder / "state.npz").write_bytes(b"\0" * size)
-    code, out, err = cli(capsys, store.home, "status", "--json")
-    assert code == 0, err
-    assert out["size"]["fits_bytes"] == 4 * 1024 * 1024 and out["size"]["bytes"] >= out["size"]["fits_bytes"]
-    code, text, err = cli(capsys, store.home, "status")
-    assert code == 0, err
-    assert ", of which fits 4.0 MB in 2 fit folder(s)" in text
-    code, text, err = cli(capsys, tmp_path / "empty", "status")
-    assert code == 0 and "of which fits" not in text

@@ -48,25 +48,6 @@ def test_a_new_fit_records_the_design_version(home, tmp_path):
     assert "model_options" not in meta and other_design(meta) is None
 
 
-def test_a_version_2_fit_without_the_reference_horizon_is_refused_in_the_same_line(home, capsys, monkeypatch):
-    """Fits made with the first horizon coding, before the reference horizon, code log2h from 1 h and have no
-    `horizons.reference_s`: design version 2, refused like any older fit (HORIZON-CHECK)."""
-    from loopmath.cli import main
-    from loopmath.output import EXIT_NO_FIT
-
-    monkeypatch.setattr(S, "_NOTED", set())
-    path = S.fit_dir(home) / "meta.json"
-    meta = json.loads(path.read_text())
-    assert meta["horizons"]["reference_s"] is None  # written by every fit, None without timeboxed runs
-    del meta["horizons"]["reference_s"]
-    path.write_text(json.dumps({**meta, "design_version": 2}))
-    assert main(["posterior", "--home", str(home)]) == EXIT_NO_FIT
-    err = capsys.readouterr().err
-    assert err.count("\n") == 1 and "no fit yet" not in err
-    assert f"fit {meta['fit']} is from design version 2 (made by an older loopmath)" in err
-    assert "run `loopmath fit`" in err
-
-
 @pytest.mark.parametrize("version", [None, 1])
 def test_a_fit_of_another_design_version_is_not_loaded(home, capsys, monkeypatch, version):
     monkeypatch.setattr(S, "_NOTED", set())
@@ -95,37 +76,6 @@ def test_recommend_asks_for_a_fit_in_one_line(home, capsys, monkeypatch):
     belief, code = load_belief(home)
     assert belief is None and code == EXIT_NO_FIT
     _one_line(capsys.readouterr().err, fit_id)
-
-
-def test_posterior_asks_for_a_fit_in_one_line(home, capsys, monkeypatch):
-    from loopmath.cli import main
-    from loopmath.output import EXIT_NO_FIT
-
-    monkeypatch.setattr(S, "_NOTED", set())
-    fit_id = _set_version(home, 1)
-    assert main(["posterior", "--home", str(home)]) == EXIT_NO_FIT
-    out, err = capsys.readouterr()
-    assert out == ""
-    _one_line(err, fit_id)
-
-
-def test_status_says_the_fit_is_not_usable(home, capsys):
-    from loopmath.cli import main
-
-    fit_id = _set_version(home, 1)
-    assert main(["status", "--home", str(home), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    fit = payload["fit"]
-    assert fit["latest"] == fit_id and fit["usable"] is False and "is from design version 1" in fit["problem"]
-    assert payload["ok"] is False and [h["code"] for h in payload["health"]] == ["fit_unusable"]
-    assert main(["status", "--home", str(home)]) == 0
-    out = capsys.readouterr().out
-    assert f"fit: {fit_id}," in out and ", not usable" in out and "run `loopmath fit`" in out
-    assert "health: ok" not in out
-    _set_version(home, DESIGN_VERSION)
-    assert main(["status", "--home", str(home), "--json"]) == 0
-    fit = json.loads(capsys.readouterr().out)["fit"]
-    assert fit["usable"] is True and fit["problem"] is None
 
 
 def test_doctor_warns_that_the_fit_is_not_usable(home):

@@ -1,8 +1,8 @@
-"""One rule resolver for the fit, `run finish`, the share export and the runs view (0.2.7).
+"""One rule resolver for the fit, `run finish` and the share export (0.2.7).
 
 An onboarded run (or one `run import` marked) under the default rule, with no `tests` verdict and a `review`
 or `accepted` verdict, is read by the review rule: a success when its latest review or accepted verdict is
-accept, approve or pass. Every other run reads as before, and the four readers agree on every run.
+accept, approve or pass. Every other run reads as before, and the readers agree on every run.
 Synthetic documents only.
 """
 
@@ -106,16 +106,15 @@ def test_runs_outside_the_case_read_exactly_as_before():
         assert rules.evidence(doc, rules.resolve_rule(doc), now=NOW) == outcome_evidence(doc, rule_from_doc(doc), now=NOW)
 
 
-def _four_readers(doc):
+def _readers(doc):
+    """The fit, the finish and the share export (the runs view went with the old command line in 0.5)."""
     from loopmath.share.export import run_rule
     from loopmath.store.finish import evidence_for, rule_of
-    from loopmath.views.runs import outcome
 
     fit = parse_run(doc, now=NOW).evidence
     finish = evidence_for(doc, rule_of(doc), now=NOW)
     share = evidence_for(doc, run_rule(doc), now=NOW)
-    view = outcome(doc, doc["run"].get("signals") or [], NOW)
-    return fit.z, finish.z, share.z, view["z"]
+    return fit.z, finish.z, share.z
 
 
 @pytest.mark.parametrize("signals,z", [
@@ -125,8 +124,8 @@ def _four_readers(doc):
     ([_verdict("review", "changes_requested")], None),
     ([_verdict("tests", "pass"), _verdict("review", "reject", i=1)], 1.0),
 ])
-def test_the_four_readers_give_the_same_z(signals, z):
-    assert _four_readers(_doc(*copy.deepcopy(signals))) == (z, z, z, z)
+def test_the_readers_give_the_same_z(signals, z):
+    assert _readers(_doc(*copy.deepcopy(signals))) == (z, z, z)
 
 
 def test_window_zero_is_read_as_fourteen_days_by_every_reader():
@@ -134,7 +133,7 @@ def test_window_zero_is_read_as_fourteen_days_by_every_reader():
             "tier": "reported"}
     doc = _doc(_verdict("tests", "pass"), late, onboarded=False,
                rule={"name": "tests", "requires": ["tests"], "window_days": 0})
-    assert _four_readers(doc) == (0.0, 0.0, 0.0, 0.0)
+    assert _readers(doc) == (0.0, 0.0, 0.0)
 
 
 def test_empty_exclusions_are_read_as_revert_and_incident_by_every_reader():
@@ -142,10 +141,10 @@ def test_empty_exclusions_are_read_as_revert_and_incident_by_every_reader():
             "tier": "reported"}
     doc = _doc(_verdict("tests", "pass"), late, onboarded=False,
                rule={"name": "tests", "requires": ["tests"], "excludes_events": []})
-    assert _four_readers(doc) == (0.0, 0.0, 0.0, 0.0)
+    assert _readers(doc) == (0.0, 0.0, 0.0)
 
 
 def test_a_rule_with_no_name_is_the_default_for_every_reader():
     doc = _doc(_verdict("tests", "pass"), onboarded=False, rule={"requires": ["review"]})
-    assert _four_readers(doc) == (1.0, 1.0, 1.0, 1.0)
+    assert _readers(doc) == (1.0, 1.0, 1.0)
     assert rule_from_doc(doc) == DEFAULT_RULE

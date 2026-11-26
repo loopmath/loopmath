@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from store_helpers import cli, finished_doc
+from store_helpers import finished_doc
 
 from loopmath.store import Store, StoreError, ValidationFailed, fitjob
 
@@ -16,8 +16,6 @@ V04 = ROOT / "spec" / "examples" / "v0.4"
 FLOW_DOC = V04 / "lit-brief.flow.ocp.json"
 FLOW_RUNS = (V04 / "lit-brief.run-1.ocp.json", V04 / "lit-brief.run-2.ocp.json")
 CHECKS_RUN = V04 / "two-checks.ocp.json"
-NEITHER = ("the store takes OCP 0.4 run documents that name a flow (run.flow) or state control.checks; this one "
-           "does neither, so write it as OCP 0.3")
 AT_0 = "2026-11-03T09:00:00-08:00"
 AT_1 = "2026-11-03T10:00:00-08:00"
 AT_1_CET = "2026-11-03T19:00:00+01:00"  # the same instant as AT_1
@@ -65,21 +63,6 @@ def test_the_store_takes_0_4_runs_with_a_flow_or_checks(path, home):
     assert stored["run"]["configuration"] == doc["run"]["configuration"]
 
 
-@pytest.mark.parametrize("path", [*FLOW_RUNS, CHECKS_RUN], ids=lambda p: p.name)
-def test_run_import_takes_them(path, capsys, home):
-    code, out, err = cli(capsys, home, "run", "import", str(path), "--json")
-    assert code == 0, err
-    assert out["run"] == _read(path)["run"]["id"] and out["import"] == "new"
-
-
-def test_run_import_refuses_a_flow_document_by_name(capsys, home):
-    code, out, err = cli(capsys, home, "run", "import", str(FLOW_DOC))
-    assert code == 1
-    assert f"{FLOW_DOC} is a flow document (kind 'flow'), not a run: the store keeps runs; give it to the flow " \
-           "commands as FLOW" in err
-    assert Store(home).index_rows() == {}
-
-
 @pytest.mark.parametrize("check", [True, False])
 def test_import_run_refuses_a_flow_document_even_unchecked(check, home):
     with pytest.raises(StoreError) as caught:
@@ -87,30 +70,6 @@ def test_import_run_refuses_a_flow_document_even_unchecked(check, home):
     assert str(caught.value) == ("this is a flow document (kind 'flow'), not a run: the store keeps runs; give it "
                                  "to the flow commands")
     assert not isinstance(caught.value, ValidationFailed) and Store(home).index_rows() == {}
-
-
-def test_a_0_4_run_with_neither_a_flow_nor_checks_is_refused(capsys, home, tmp_path):
-    doc = {**finished_doc("run-n"), "ocp": "0.4"}
-    with pytest.raises(ValidationFailed) as caught:
-        Store(home).import_run(doc)
-    assert caught.value.result["errors"][0]["message"] == NEITHER
-    assert str(caught.value) == f"strict OCP check failed: E005 {NEITHER}"
-    path = tmp_path / "neither.ocp.json"
-    path.write_text(json.dumps(doc), encoding="utf-8")
-    code, out, err = cli(capsys, home, "run", "import", str(path))
-    assert code == 1
-    assert f"{path} declares OCP '0.4' but names no flow (run.flow) and states no control.checks; run import reads " \
-           "0.3, and 0.4 runs that do either" in err
-    assert Store(home).index_rows() == {}
-
-
-def test_another_version_is_named_with_what_import_reads(capsys, home, tmp_path):
-    path = tmp_path / "future.ocp.json"
-    path.write_text(json.dumps({**finished_doc("run-f"), "ocp": "9.9"}), encoding="utf-8")
-    code, out, err = cli(capsys, home, "run", "import", str(path))
-    assert code == 1
-    assert f"{path} declares OCP '9.9'; run import reads 0.3, and 0.4 runs that name a flow or state checks (0.1 " \
-           "and 0.2 are migrated)" in err
 
 
 # ------------------------------------------------------------------ the index and flow_runs

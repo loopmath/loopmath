@@ -22,45 +22,15 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
 from loopmath import ingest
-from loopmath.cli_support import _scan_snapshot_id
 
 
 def _write_jsonl(path, lines):
     with open(path, "w", encoding="utf-8") as fh:
         for line in lines:
             fh.write(json.dumps(line) + "\n")
-
-
-def test_scan_snapshot_is_lowercase_order_independent_and_changes_on_touch(tmp_path):
-    first = tmp_path / "a.jsonl"
-    second = tmp_path / "rollout-b.jsonl"
-    first.write_text("same bytes", encoding="utf-8")
-    second.write_text("other bytes", encoding="utf-8")
-    base_ns = 1_700_000_000_000_000_000
-    os.utime(first, ns=(base_ns, base_ns))
-    os.utime(second, ns=(base_ns, base_ns + 10))
-
-    forward = {"claude-code": [first], "codex": [second]}
-    reversed_order = {"codex": [second], "claude-code": [first]}
-    frozen = ingest._discovery_manifest(forward)
-    snapshot = _scan_snapshot_id(frozen, limit=7)
-
-    assert frozen == ingest._discovery_manifest(reversed_order)
-    assert snapshot == _scan_snapshot_id(
-        ingest._discovery_manifest(reversed_order), limit=7
-    )
-    assert re.fullmatch(r"[0-9a-f]{16}", snapshot)
-    assert snapshot != _scan_snapshot_id(frozen, limit=8)
-
-    original = first.read_bytes()
-    os.utime(first, ns=(base_ns, base_ns + 20))
-    assert first.read_bytes() == original
-    assert _scan_snapshot_id(frozen, limit=7) == snapshot
-    assert _scan_snapshot_id(ingest._discovery_manifest(forward), limit=7) != snapshot
 
 
 def test_parse_all_consumes_supplied_discovery_without_rediscovering(

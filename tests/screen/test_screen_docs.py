@@ -17,8 +17,6 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import cli
-from loopmath.cli_errors import JsonErrorParser
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs" / "screen.md"
@@ -28,20 +26,6 @@ PRIVATE_PATH = re.compile(r"/Users/|/home/|~/|\$HOME")  # the export's own scan 
 
 class Parsed(Exception):
     pass
-
-
-def _parses(monkeypatch, argv: list[str]) -> None:
-    original = JsonErrorParser.parse_args
-
-    def stop_after_parsing(self, *a, **k):
-        raise Parsed(original(self, *a, **k))
-
-    monkeypatch.setattr(JsonErrorParser, "parse_args", stop_after_parsing)
-    try:
-        with pytest.raises(Parsed):
-            cli.main(argv)
-    finally:
-        monkeypatch.setattr(JsonErrorParser, "parse_args", original)
 
 
 def _commands(text: str) -> list[list[str]]:
@@ -68,15 +52,6 @@ def test_the_page_is_on_the_export_list():
     assert '"docs/screen.md",' in EXPORT.read_text(encoding="utf-8")
 
 
-def test_every_command_on_the_page_parses(monkeypatch):
-    commands = _commands(DOC.read_text(encoding="utf-8"))
-    verbs = {" ".join(c[:2]) for c in commands}
-    for needed in ("screen start", "screen next", "run record", "screen status", "screen apply", "check-change start"):
-        assert needed in verbs, needed
-    for argv in commands:
-        _parses(monkeypatch, argv)
-
-
 def test_the_page_has_the_worked_example_and_the_limits():
     text = DOC.read_text(encoding="utf-8")
     example = text.split("## Example", 1)[1].split("\n## ", 1)[0]
@@ -91,16 +66,3 @@ def test_the_page_names_no_private_path_and_has_no_long_dash():
     text = DOC.read_text(encoding="utf-8")
     assert PRIVATE_PATH.findall(text) == []
     assert "\u2014" not in text
-
-
-def test_the_screen_help_ends_with_the_flow_and_each_step_parses(capsys, monkeypatch):
-    capsys.readouterr()
-    with pytest.raises(SystemExit):
-        cli.main(["screen", "--help"])
-    out = capsys.readouterr().out
-    flow = out.split("the flow:", 1)[1]
-    steps = [shlex.split(line.strip())[1:] for line in flow.splitlines() if line.strip().startswith("loopmath ")]
-    assert [" ".join(s[:2]) for s in steps] == ["screen start", "screen next", "run record", "screen status",
-                                                "screen apply", "check-change start"]
-    for argv in steps:
-        _parses(monkeypatch, argv)

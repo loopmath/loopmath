@@ -230,18 +230,19 @@ def test_zero_sds_and_alpha_are_in_range_where_zero_means_none():
     assert (s.level_sd, s.cost_level_sd, s.gap_scale) == (1.5, 0.5, 1.0)  # an sd or scale of 0 is out of range
 
 
-def test_config_set_refuses_a_non_finite_or_out_of_range_belief_number(tmp_path):
-    from loopmath.cli import main
+def test_config_set_refuses_a_non_finite_or_out_of_range_belief_number(tmp_path, monkeypatch):
+    from loopmath.cmd import main
 
     home = tmp_path / "lm"
+    monkeypatch.setenv("LOOPMATH_HOME", str(home))
     for key, value in (("belief.benchmark_effort_sd", "NaN"), ("belief.benchmark_effort_sd", "Infinity"),
                        ("belief.benchmark_effort_sd", "-0.1"), ("belief.cost_level_sd", "0"),
                        ("belief.cost_level_sd", "NaN"), ("belief.cost_level_sd", "1" + "0" * 400),
                        ("belief.benchmark_effort_sd", "1" + "0" * 400), ("belief.level", "maybe")):
-        assert main(["config", "set", key, value, "--home", str(home)]) != 0, (key, value)
+        assert main(["self", "config", "set", key, value]) != 0, (key, value)
     for key, value in (("belief.benchmark_effort_sd", "0"), ("belief.cost_level_sd", "0.3"),
                        ("belief.level", "shared")):
-        assert main(["config", "set", key, value, "--home", str(home)]) == 0, (key, value)
+        assert main(["self", "config", "set", key, value]) == 0, (key, value)
     assert "level = \"shared\"" in (home / "config.toml").read_text()
 
 

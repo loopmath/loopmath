@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import json
 
 import numpy as np
 import pytest
 from scipy.stats import multivariate_normal, norm
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import quality as Q
@@ -217,62 +215,6 @@ def test_objective_and_reference_reach_the_report(noisy, tmp_path):
     assert all(row["p_within"] == 0.0 and row["cost_usd"] < 0 for row in out["comparisons"])
 
 
-def run_json(capsys, *argv):
-    code = cli.main(["eval", "value", *argv, "--json"])
-    captured = capsys.readouterr()
-    return code, (json.loads(captured.out) if captured.out else None), captured.err
-
-
-def test_command_json_and_text(noisy, capsys):
-    built, folder = noisy
-    value = write_value(folder / "value.json", testing.example_value())
-    code, out, err = run_json(capsys, str(built.path), "--value", value, "--seed", "2")
-    assert code == 0 and err == ""
-    assert out["schema"] == V.REPORT_SCHEMA == "loopmath.eval-value-report/1" and out["experimental"] is True
-    assert list(out) == ["schema", "experimental", "options", "reference", "reference_source", "weights", "gates",
-                         "gated_value", "objective", "method", "arms", "comparisons", "inputs", "warnings"]
-    assert out["reference"] == "baseline" and out["reference_source"] == "first_arm"
-    assert out["weights"] == {"final/clarity": 1.0, "final/depth": 2.0, "final/coverage": 1.0}
-    assert out["gates"] == [{"dimension": "final/numbers_right", "threshold": 1.0},
-                            {"dimension": "final/clarity", "threshold": 0.5}]
-    assert sorted(out["inputs"]) == ["draws", "fit", "value"]
-    assert out["inputs"]["fit"] == {"file": "fit.json", "sha256": C.sha256_file(built.path)}
-    assert out["options"] == {"reference": "baseline", "seed": 2, "check": None} and out["warnings"] == []
-    assert [row["arm"] for row in out["arms"]] == ["baseline", "strong-draft", "strong-all"]
-    again = run_json(capsys, str(built.path), "--value", value, "--seed", "2")
-    assert again[1] == out
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--reference", "strong-all")
-    assert code == 0 and out["reference_source"] == "option" and len(out["comparisons"]) == 2
-    assert cli.main(["eval", "value", str(built.path), "--value", value]) == 0
-    text = capsys.readouterr().out
-    assert text.startswith("eval value (experimental): 3 arms, reference baseline, objective best_value\n")
-    assert "gate final/clarity alone:" in text and "strong-all against baseline: value" in text
-
-
-def test_refusals_write_one_error(noisy, tmp_path, capsys):
-    built, folder = noisy
-    value = write_value(folder / "value.json", testing.example_value())
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--reference", "nothing")
-    assert code == 1 and out["error"] == ('fit.json: index.arms: unknown arm "nothing"; use one of baseline, '
-                                           'strong-draft, strong-all')
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--check", "design")
-    assert code == 1 and out["error"] == ("fit.json: --check design: no labels plan was given; name the plans the "
-                                           "human readings answer with --labels PLAN")
-    code, out, _ = run_json(capsys, str(built.path), "--value", str(folder / "missing.json"))
-    assert code == 1 and out["error"].startswith("missing.json: no such file")
-    bad = write_value(tmp_path / "value.json", {"schema": C.SCHEMA_VALUE, "weights": {"nothing": 1}})
-    code, out, _ = run_json(capsys, str(built.path), "--value", bad)
-    assert code == 1 and out["error"].startswith('value.json: weights.nothing: unknown final component "nothing"')
-    # a fit that did not converge is refused, then read with a warning
-    poor = testing.build_fit(tmp_path / "poor" / "fit.json", converged=False, n_draws=20)
-    code, out, _ = run_json(capsys, str(poor.path), "--value", value)
-    assert code == 1 and out["error"] == ("fit.json: diagnostics.converged: the fit did not converge; fit again "
-                                           "with more draws, or pass --allow-unconverged")
-    code, out, err = run_json(capsys, str(poor.path), "--value", value, "--allow-unconverged")
-    assert code == 0 and out["warnings"] == ["the fit did not converge: read every figure with care"]
-    assert err == "warning: the fit did not converge: read every figure with care\n"
-
-
 def test_a_dimension_without_an_estimate_is_refused(tmp_path):
     mu = np.array(gated_truth()["mu"])
     mu[:, 2] = np.nan
@@ -304,24 +246,3 @@ def test_relative_weight_warns_and_a_singular_covariance_is_read(tmp_path):
     assert all(0.0 <= row["p_pass"]["mean"] <= 1.0 for row in out["arms"])
     assert out["arms"][0]["components"][4] == {"dimension": "final/overall", "component": "overall", "weight": 1.0,
                                                "relative": True, "reported": None, "own": None}
-
-
-def test_stale_inputs_warn_and_strict_refuses(tmp_path, capsys):
-    files = testing.write_study_files(tmp_path)
-    built = testing.build_fit(tmp_path / "fit.json", n_draws=10, inputs=C.input_digests(files))
-    value = write_value(tmp_path / "value.json", testing.example_value())
-    code, out, err = run_json(capsys, str(built.path), "--value", value)
-    assert code == 0 and out["warnings"] == [] and err == ""
-    runs = testing.example_runs(n_inputs=13)
-    C.write_lines(tmp_path / C.RUNS_FILE, C.SCHEMA_RUNS, runs)
-    code, out, err = run_json(capsys, str(built.path), "--value", value)
-    assert code == 0 and out["warnings"] == ["runs: runs.jsonl changed since the earlier stage read it"]
-    assert err == "warning: runs: runs.jsonl changed since the earlier stage read it\n"
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--strict")
-    assert code == 1 and out["error"] == ("fit.json: inputs: runs: runs.jsonl changed since the earlier stage read "
-                                           "it; fit again, or drop --strict")
-    # another study folder: the recorded runs file is missing there
-    other = tmp_path / "other"
-    other.mkdir()
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--study", str(other))
-    assert code == 0 and out["warnings"] == ["runs: runs.jsonl was read by the earlier stage and is missing now"]

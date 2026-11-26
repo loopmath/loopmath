@@ -6,10 +6,8 @@ without the model's internal amount. No verdict or JSON field changes.
 
 from __future__ import annotations
 
-import json
 
 from loopmath.compare import Observation, paired
-from tests.compare.test_check_change_cli import SOLO, home, lm, tasks_file  # noqa: F401  (home is a fixture)
 
 
 def test_counted_and_arm_runs():
@@ -22,28 +20,6 @@ def test_counted_and_arm_runs():
     assert arm_runs(0, 1) == "0 base and 1 candidate run" and arm_runs(3, 3) == "3 base and 3 candidate runs"
     assert arm_runs(0, 1, nonzero=True) == "1 candidate run"
     assert arm_runs(2, 1, nonzero=True) == "2 base runs and 1 candidate run"
-
-
-def test_start_and_status_with_one_pair(home, tmp_path, capsys):
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 1)))  # one task, one pair
-    assert code == 0, err
-    head = out.splitlines()[0]
-    assert ", 1 pair, " in head and "1 pairs" not in out
-    code, out, err = lm(capsys, "check-change", "status")
-    assert "0 base and 0 candidate runs of 1 pair" in out.splitlines()[0] and "1 pairs" not in out
-
-
-def test_from_runs_headline_with_one_run_each(home, tmp_path, capsys):
-    task = tmp_path / "t.json"
-    task.write_text(json.dumps({"id": "tsk_hand00", "type": "bug_fix", "repo": "acme/app"}))
-    for label in ("old", "new"):
-        code, _, err = lm(capsys, "run", "record", "--task-file", str(task), *SOLO, "--label", f"config={label}",
-                          "--cwd", f"implement={tmp_path / 'wt'}", "--since", "1h", "--verified", "tests=pass",
-                          "--no-commits", "--no-fit", "--json")
-        assert code == 0, err
-    code, out, err = lm(capsys, "check-change", "from-runs", "--base-label", "config=old", "--cand-label", "config=new")
-    assert out.splitlines()[0].startswith("config=new (1 run) against config=old (1 run), "), out
 
 
 def _obs(arm: str, tasks: list[str], usd: float = 0.5, failed: tuple[str, ...] = ()) -> list[Observation]:

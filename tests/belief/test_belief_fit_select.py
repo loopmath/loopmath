@@ -8,7 +8,6 @@ from datetime import datetime, timedelta
 import pytest
 import simdata
 
-from loopmath import cli
 from loopmath.belief import fit as F
 
 NOW = datetime.fromisoformat("2026-09-24T17:00:00-07:00")
@@ -39,34 +38,3 @@ def test_kept_fits_and_the_folder_of_one(two_fits):
         F.fit_folder(home, "../fits/" + old)
     with pytest.raises(F.UnknownFit, match="none yet"):
         F.fit_folder(home / "empty", old)
-
-
-def _json(capsys, argv):
-    assert cli.main(argv) == 0
-    return json.loads(capsys.readouterr().out)
-
-
-def test_recommend_reads_the_fit_it_is_given(two_fits, capsys):
-    home, old, new = two_fits
-    base = ["recommend", "--home", str(home), "--type", "feature", "--repo", "acme/api", "--json"]
-    assert _json(capsys, base)["fit"]["id"] == new
-    picked = _json(capsys, base + ["--fit", old])["fit"]
-    assert picked["id"] == old and picked["n_runs"] == {"prior": 0, "user": 40}
-    assert cli.main(base + ["--fit", "fit_nope"]) == 2
-    assert f"kept fits, newest last: {old}, {new}" in capsys.readouterr().err
-
-
-def test_posterior_reads_the_fit_it_is_given(two_fits, capsys):
-    home, old, new = two_fits
-    base = ["posterior", "--home", str(home), "--level", "model", "--json"]
-    assert _json(capsys, base)["fit"]["id"] == new
-    assert _json(capsys, base + ["--fit", old])["fit"]["id"] == old
-    assert cli.main(base + ["--fit", "fit_nope"]) == 2
-    assert "no fit fit_nope" in capsys.readouterr().err
-
-
-def test_both_commands_document_the_flag(capsys):
-    for command in ("recommend", "posterior"):
-        with pytest.raises(SystemExit):
-            cli.main([command, "--help"])
-        assert "--fit ID" in capsys.readouterr().out

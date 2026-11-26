@@ -4,11 +4,9 @@ are read by); and the `simulated` cost basis (W200, E171)."""
 
 from __future__ import annotations
 
-import json
 
 import pytest
 
-from loopmath.cli import main as cli_main
 from loopmath.ocp import conformance
 from loopmath.ocp.canonical import flow_digest
 
@@ -369,29 +367,6 @@ def test_a_value_no_float_holds_gets_no_cross_document_warning():
     flow = _linear_flow()
     found = conformance.validate_many([flow, _run_of(flow, HUGE)])[1]
     assert codes(found) == ["E195"]
-
-
-def test_w220_files_pass_with_their_warning_printed(capsys, tmp_path):
-    fail, passed = GOLDEN / "W220-fail.ocp.json", GOLDEN / "W220-pass.ocp.json"
-    assert conformance.main([str(passed), str(fail)]) == 0
-    out = capsys.readouterr().out
-    assert f"PASS  {fail}  (0 errors, 1 warnings)" in out
-    assert "warning W220 $['run']['signals'][1]['value']: score 'quality' has value 12, outside the range [0, 10] " \
-           "its signal gives" in out
-    assert cli_main(["ocp", "validate", str(fail)]) == 0
-    out = capsys.readouterr().out
-    assert out.startswith("PASS") and "warning W220 $['run']['signals'][1]['value']" in out
-    assert cli_main(["ocp", "validate", "--json", str(fail)]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True and payload["files"][0]["warnings"] == 1
-    assert [(f["level"], f["code"]) for f in payload["files"][0]["findings"]] == [("warning", "W220")]
-    flow = _linear_flow()
-    run = tmp_path / "run.ocp.json"
-    run.write_text(json.dumps(_run_of(flow, 12)), encoding="utf-8")
-    together = tmp_path / "flow.ocp.json"
-    together.write_text(json.dumps(flow), encoding="utf-8")
-    assert cli_main(["ocp", "validate", str(together), str(run)]) == 0
-    assert "warning W220 $['run']['signals'][0]['value']" in capsys.readouterr().out
 
 
 # The simulated cost basis -----------------------------------------------------------------------

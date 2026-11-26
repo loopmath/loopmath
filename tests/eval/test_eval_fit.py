@@ -11,6 +11,7 @@ All data here is synthetic.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import time
@@ -19,7 +20,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import engine_pymc as engine
 from loopmath.eval import fit as FT
@@ -101,76 +101,16 @@ def test_diagnose_fails_a_draw_that_is_not_finite_where_the_parameter_exists():
 
 
 # ---------------------------------------------------------------------------------------------------
-# The command
-
-def test_check_only_prints_the_report_and_writes_nothing(tmp_path, capsys):
-    out = tmp_path / "fit.json"
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--check-only",
-                     "--out", str(out)]) == 0
-    text = capsys.readouterr().out
-    assert text.startswith("design: 16 runs of 2 arms on 8 inputs, 4 dimensions, 3 judges\n")
-    assert "readings: 304 of 305 used; pairs: 18 of 18 used; 1 rows not used" in text
-    assert "  final/depth: weak on 10 anchored targets" in text
-    assert not out.exists() and not F.draws_path(out).exists()
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--check-only", "--json"]) == 0
-    obj = json.loads(capsys.readouterr().out)
-    assert obj["schema"] == FT.OUTPUT_SCHEMA and obj["checked_only"] is True and obj["fit"] is None
-    assert obj["counts"]["readings_used"] == 304 and obj["counts"]["not_used"] == 1
-    assert obj["notes"] == [{"kind": "reading", "id": "s0021", "reason": "replaced by s0305"}]
-    assert {row["state"] for row in obj["terms"]} <= set(F.TERM_STATES)
-
-
-def test_without_the_engine_it_prints_the_install_line_and_writes_nothing(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(engine, "available", lambda: False)
-    out = tmp_path / "fit.json"
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--out", str(out),
-                     "--engine", "pymc"]) == 1
-    captured = capsys.readouterr()
-    assert captured.err == engine.INSTALL + "\n" and captured.out == ""
-    assert "pip install 'loopmath[bayes]'" in engine.INSTALL and list(tmp_path.iterdir()) == []
-
-
-@pytest.mark.parametrize("argv, message", [
-    (["--halo", "full"], "error: eval fit: --halo full: the full halo form is not built yet; "
-                         "use --halo factor (the default)\n"),
-    (["--cuts", "free"], "error: eval fit: --cuts free: free cut points are not built yet; "
-                         "use --cuts fixed (the default)\n"),
-    (["--structure", "factor:9"], "error: eval fit: --structure factor:9: not a covariance form; "
-                                  "write full, diag or factor:K with K from 1 to 4\n"),
-    (["--terms", "halo=on"], "error: eval fit: --terms halo=on: not an optional term and a switch; "
-                             "write family=on|off|auto or judge_input=on|off|auto\n"),
-    (["--components", "nope"], 'error: eval fit: --components nope: unknown component "nope"; '
-                               "name components of the rubric\n"),
-    (["--draws", "5"], "error: eval fit: --draws: 5 is below 20; give 20 or more\n"),
-])
-def test_refusals_are_pinned_and_write_nothing(argv, message, tmp_path, capsys):
-    out = tmp_path / "fit.json"
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--out", str(out), *argv]) == 1
-    assert capsys.readouterr().err == message and list(tmp_path.iterdir()) == []
-
-
-def test_a_simulated_study_needs_allow_simulated(tmp_path, capsys):
-    _, sim = catalog_study("one-component", seed=0, inputs=3)
-    folder = tmp_path / "study"
-    S.write(sim, folder)
-    argv = ["eval", "fit", str(folder), "--rubric", str(folder / "rubric.json"), "--judges",
-            str(folder / "judges.json"), "--check-only"]
-    assert cli.main(argv) == 1
-    assert capsys.readouterr().err == ('error: runs.jsonl: run "r0005": the run is simulated; '
-                                       "pass --allow-simulated to fit a simulated study\n")
-    assert cli.main(argv + ["--allow-simulated"]) == 0
-    assert "readings: 28 of 28 used" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------------------------------------------
 # A smoke fit (runs by default: one small fit of every likelihood but items)
 
 @needs_engine
 def test_smoke_fit_of_the_small_study_writes_a_fit_every_later_stage_can_read(tmp_path, capsys):
     out = tmp_path / "fit.json"
-    assert cli.main(["eval", "fit", str(STUDY), "--rubric", RUBRIC, "--judges", JUDGES, "--seed", "3", "--draws",
-                     "50", "--chains", "2", "--keep-draws", "400", "--out", str(out), "--json",
-                     "--engine", "pymc"]) == 0
+    # the fit `score fit` runs, through loopmath.score.tools, with the options of its command line
+    assert FT.run(argparse.Namespace(
+        study=str(STUDY), rubric=RUBRIC, judges=JUDGES, seed=3, structure=None, halo="factor", cuts="fixed",
+        terms=None, draws=50, chains=2, keep_draws=400, components=None, check_only=False, allow_simulated=False,
+        out=str(out), engine="pymc", json=True)) == 0
     obj = json.loads(capsys.readouterr().out)
     assert obj["schema"] == FT.OUTPUT_SCHEMA and obj["fit"] == str(out) and obj["checked_only"] is False
     fit = F.read_fit(out, allow_unconverged=True)

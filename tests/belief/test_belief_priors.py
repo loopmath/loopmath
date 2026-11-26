@@ -95,15 +95,16 @@ def test_tokens_factors_enter_no_head(tmp_path):
         np.testing.assert_allclose(state.heads[head].mean, plain.heads[head].mean)
 
 
-def test_fresh_store_config_weight_is_the_weight_the_fit_records(capsys, tmp_path):
+def test_fresh_store_config_weight_is_the_weight_the_fit_records(capsys, tmp_path, monkeypatch):
     """0.2.2: `config get benchmark_prior_weight` on a fresh store printed 1.0 while the fit used 5.0.
     0.2.3: unset by default, and then the fit records no override and each benchmark's own weight."""
     from loopmath.belief.priors import BENCHMARK_PRIOR_WEIGHT
-    from loopmath.cli import main
+    from loopmath.cmd import main
 
     home = tmp_path / "lm"
+    monkeypatch.setenv("LOOPMATH_HOME", str(home))
     capsys.readouterr()
-    assert main(["config", "get", "benchmark_prior_weight", "--home", str(home), "--json"]) == 0
+    assert main(["self", "config", "get", "benchmark_prior_weight", "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)
     path = tmp_path / "benchmarks.toml"
     path.write_text(TOML, encoding="utf-8")

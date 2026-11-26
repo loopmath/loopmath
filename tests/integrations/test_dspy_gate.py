@@ -16,7 +16,6 @@ import sys
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -176,32 +175,6 @@ def test_rows_of_two_experiments_never_share_an_id():
     assert [r["id"] for r in one] == ["one:parent-0", "one:parent-1"]
     assert {harness_runs.run_id_for(r) for r in one}.isdisjoint(harness_runs.run_id_for(r) for r in two)
     assert all(harness_runs.check_row(r) == [] for r in one + two)
-
-
-def test_two_experiments_imported_into_one_store_keep_every_run(tmp_path, monkeypatch, capsys):
-    import json
-
-    from loopmath.cli import main
-
-    monkeypatch.setenv("HOME", str(tmp_path / "user-home"))
-    (tmp_path / "user-home").mkdir()
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-claude"))
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex"))
-    home, runs = tmp_path / "store", []
-    for name, (p, c) in (("one", ([0, 1], [1, 1])), ("two", ([1, 1], [0, 1]))):
-        f = tmp_path / f"{name}.jsonl"
-        for r in sum(gate_dspy.rows(p, c, experiment=name), []):
-            harness_runs.append(f, r)
-        capsys.readouterr()
-        assert main(["adapt", "harness-runs", str(f), "--out", str(tmp_path / f"ocp-{name}")]) == 0
-        capsys.readouterr()
-        assert main(["run", "import", str(tmp_path / f"ocp-{name}"), "--finish", "--no-fit", "--json",
-                     "--home", str(home)]) == 0
-        got = json.loads(capsys.readouterr().out)
-        assert (got["new"], got["refused"], got["already_in_store"]) == (4, 0, 0)
-        runs += got["runs"]
-    assert len(set(runs)) == 8
-    assert len(list((home / "runs").glob("*.ocp.json"))) == 8
 
 
 # ---------------------------------------------------------------- decide

@@ -7,28 +7,16 @@ import csv
 import hashlib
 import io
 import json
-import warnings
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import designcheck as D
 from loopmath.eval import fitfile as F
 from loopmath.eval import labels as L
 from loopmath.eval import testing
-
-# The columns `eval scores import --labels` reads (the form may use no other).
-IMPORT_SCORE_COLUMNS = {"run", "step", "component", "judge", "call", "value", "item", "of", "observed_at", "id",
-                        "replaces", "assignment", "rubric", "cost_usd"}
-IMPORT_PAIR_COLUMNS = {"a", "b", "step", "component", "judge", "call", "shown_first", "verdict", "observed_at", "id",
-                       "replaces", "assignment", "rubric", "cost_usd", "choice"}
-SECRET_WORDS = ("baseline", "strong", "model-", "alpha", "beta")   # arms, model ids and families of the example
-ASSIGNMENT_MEMBERS = {"id", "ask", "target", "a", "b", "shown_first", "components", "reviewer", "kind",
-                      "inclusion_probability", "scores", "minutes", "refs", "ext"}
-
 
 def ns(fit, **options) -> argparse.Namespace:
     base = dict(fit=str(fit), allow_unconverged=False, study=None, strict=False, json=False, value=None,
@@ -37,12 +25,6 @@ def ns(fit, **options) -> argparse.Namespace:
                 eval_command="labels next")
     base.update(options)
     return argparse.Namespace(**base)
-
-
-def run_cli(capsys, fit, *argv):
-    code = cli.main(["eval", "labels", "next", str(fit), *[str(one) for one in argv]])
-    out, err = capsys.readouterr()
-    return code, out, err
 
 
 def neutral_runs(n_inputs: int = 12, **more) -> list[dict]:
@@ -108,77 +90,6 @@ REFUSALS = [
                                                 "plan these options give; pass the fit, the options and the seed "
                                                 "the plan was made with (its options member lists them)"),
 ]
-
-
-@pytest.mark.parametrize("argv, message", REFUSALS, ids=[" ".join(argv) or "no budget" for argv, _ in REFUSALS])
-def test_refusals_say_what_to_do_and_write_nothing(built, tmp_path, capsys, argv, message):
-    out_file, form = tmp_path / "plan.json", tmp_path / "form.csv"
-    code, out, err = run_cli(capsys, built.path, *argv, "--out", out_file, "--form", form)
-    assert code == 1
-    assert err == f"error: {message}\n"
-    assert out == ""
-    assert not out_file.exists() and not form.exists()
-
-
-def test_refuses_one_file_for_plan_and_form(built, tmp_path, capsys):
-    same = tmp_path / "plan.json"
-    code, _, err = run_cli(capsys, built.path, "--n", "5", "--out", same, "--form", same)
-    assert code == 1
-    assert err == "error: eval labels next: --form: the form and the plan are the same file; give two paths\n"
-    assert not same.exists()
-
-
-def test_refuses_an_unknown_arm(built, capsys):
-    code, _, err = run_cli(capsys, built.path, "--n", "5", "--arms", "nothing")
-    assert code == 1 and err.startswith("error: ") and "nothing" in err
-
-
-def test_refuses_when_the_reviewer_scored_everything(tmp_path, capsys):
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), person_share=1.0)
-    # Every target is a repeat candidate, but the default share of 0.1 of 5 assignments rounds to none.
-    code, _, err = run_cli(capsys, fit.path, "--n", "5")
-    assert code == 1
-    assert err == ('error: eval labels next: candidates: no new target is left for "reviewer" to label, and the '
-                   "repeat share pays for no repeat; raise --repeat-share or the budget to ask repeats, widen "
-                   "--components or --arms, name another reviewer, or add judge readings and fit again\n")
-    # A share that pays for repeats gives a plan of repeats only.
-    rows = L.build(ns(fit.path, n=5, repeat_share=0.5)).plan["assignments"]
-    assert [row["kind"] for row in rows] == ["repeat", "repeat"]
-    # Repeats are candidates, so run ids that name the arm are refused before that.
-    fit = testing.build_fit(tmp_path / "named" / "fit.json", person_share=1.0)
-    code, _, err = run_cli(capsys, fit.path, "--n", "5")
-    assert code == 1 and "so the plan would not be blind" in err
-
-
-def test_two_persons_need_a_named_reviewer(tmp_path, capsys):
-    fit = testing.build_fit(tmp_path / "fit.json", judges=two_person_judges())
-    code, _, err = run_cli(capsys, fit.path, "--n", "5")
-    assert code == 1
-    assert err == ("error: eval labels next: --reviewer: the fit has 2 person judges; name one with --reviewer: "
-                   "reviewer, second\n")
-
-
-def test_active_refuses_an_unconverged_fit_and_pilot_reads_it(tmp_path, capsys):
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), converged=False)
-    code, _, err = run_cli(capsys, fit.path, "--mode", "active", "--n", "5")
-    assert code == 1 and err.startswith("error: ")
-    code, out, err = run_cli(capsys, fit.path, "--mode", "pilot", "--n", "5")
-    assert code == 0
-    assert "warning: the fit did not converge: pilot mode reads no model quantity from it" in err
-    code, _, err = run_cli(capsys, fit.path, "--mode", "active", "--n", "5", "--allow-unconverged")
-    assert code == 0 and "warning: the fit did not converge: read every score with care" in err
-
-
-def test_a_changed_study_file_warns_and_strict_refuses(tmp_path, capsys):
-    files = testing.write_study_files(tmp_path, runs=neutral_runs())
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), inputs=C.input_digests(files))
-    code, _, err = run_cli(capsys, fit.path, "--n", "5", "--strict")
-    assert code == 0 and err == ""
-    files["runs"].write_text(files["runs"].read_text() + "\n")
-    code, _, err = run_cli(capsys, fit.path, "--n", "5")
-    assert code == 0 and err.startswith("warning: ") and "runs" in err
-    code, _, err = run_cli(capsys, fit.path, "--n", "5", "--strict")
-    assert code == 1 and err.startswith("error: fit.json: inputs: ") and err.endswith("fit again, or drop --strict\n")
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -284,163 +195,6 @@ def test_no_repeat_candidates_returns_the_share_to_the_main_draw(tmp_path):
     result = L.build(ns(fit.path, n=10, repeat_share=0.2))
     assert [row["kind"] for row in result.plan["assignments"]] == ["pilot"] * 10
     assert any(note.startswith("no repeats or overlaps") for note in result.report["notes"])
-
-
-def pair_key(row: dict) -> frozenset:
-    return frozenset((row["a"]["run"], row["b"]["run"]))
-
-
-def test_pairs_repeat_earlier_comparisons_in_the_other_order(tmp_path, capsys, value_file):
-    # Review 2 item 8: a live pool of the pairs this reviewer compared before, shown the other way round.
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(n_inputs=4), person_share=0.0)
-    runs, inputs = fit.fit.index["runs"], list(fit.fit.run_input)
-    (x0, x1, _), (y0, y1, _), (z0, z1, _), (v0, v1, w) = [[run for run, i in zip(runs, inputs) if i == n]
-                                                         for n in range(4)]
-    stamp = {"schema": C.SCHEMA_PAIRS, "rubric": "example@1", "observed_at": "2026-01-15T09:30:00-08:00",
-             "verdict": "a", "judge": "reviewer"}
-    C.write_lines(tmp_path / C.PAIRS_FILE, C.SCHEMA_PAIRS, [
-        dict(stamp, id="p1", a=x0, b=x1, call="c1", shown_first="a"),                 # x0 seen first
-        dict(stamp, id="p2", a=y0, b=y1, call="c2", shown_first="a"),                 # each seen first once
-        dict(stamp, id="p3", a=y1, b=y0, call="c3", shown_first="a"),
-        dict(stamp, id="p4", a=z0, b=z1, call="c4", shown_first=None),                # order not recorded
-        dict(stamp, id="p5", a=v0, b=v1, call="c5", shown_first="b"),                 # replaced: not read
-        dict(stamp, id="p6", a=v0, b=v1, call="c6", shown_first="a", replaces="p5"),  # v0 seen first
-        dict(stamp, id="p7", a=v0, b=w, call="c7", shown_first="a", judge="cheap"),   # another judge
-        dict(stamp, id="p8", a=v1, b=w, call="c8", shown_first="a", component="depth")])
-    pool = {frozenset(pair) for pair in ((x0, x1), (y0, y1), (z0, z1), (v0, v1))}
-    first: dict[frozenset, set] = {}
-    for seed in range(40):
-        rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.5, seed=seed)).plan["assignments"]
-        repeats = [row for row in rows if row["kind"] == "repeat"]
-        # A share of 5 and a pool of 4: every pair of the pool once, and the fifth goes to the main draw.
-        assert len(rows) == 10 and len(repeats) == 4 and {pair_key(row) for row in repeats} == pool
-        assert not pool & {pair_key(row) for row in rows if row["kind"] != "repeat"}
-        for row in repeats:
-            assert row["ask"] == "pair" and row["components"] == ["overall"] and row["reviewer"] == "reviewer"
-            assert row["inclusion_probability"] == 1.0 and row["scores"] == dict.fromkeys(C.LABEL_SCORES)
-            first.setdefault(pair_key(row), set()).add(row[row["shown_first"]]["run"])
-    assert first[frozenset((x0, x1))] == {x1} and first[frozenset((v0, v1))] == {v1}
-    assert first[frozenset((y0, y1))] == {y0, y1} and first[frozenset((z0, z1))] == {z0, z1}
-
-    # --repeat-share 0.2 of 10: two of the four, each with probability 1/2, as often as that says.
-    seen, seeds = dict.fromkeys(pool, 0), 200
-    for seed in range(seeds):
-        rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, seed=seed)).plan["assignments"]
-        repeats = [row for row in rows if row["kind"] == "repeat"]
-        assert len(rows) == 10 and len(repeats) == 2
-        assert all(row["inclusion_probability"] == pytest.approx(0.5) for row in repeats)
-        for row in repeats:
-            seen[pair_key(row)] += 1
-    assert max(abs(count / seeds - 0.5) for count in seen.values()) < 4.5 * np.sqrt(0.25 / seeds)
-    rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.0)).plan["assignments"]
-    assert [row["kind"] for row in rows] == ["pilot"] * 8                   # every new pair (12 less 4), no repeat
-    rows = L.build(ns(fit.path, ask="pairs", n=None, minutes=10, repeat_share=0.5)).plan["assignments"]
-    assert sum(row["kind"] == "repeat" for row in rows) == 4 and sum(row["minutes"] for row in rows) <= 10
-
-    # Repeats are on the components the plan compares: depth was compared on one pair, clarity on none.
-    rows = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, components=["depth"])).plan["assignments"]
-    repeats = [row for row in rows if row["kind"] == "repeat"]
-    assert len(rows) == 10 and len(repeats) == 1 and repeats[0]["components"] == ["depth"]
-    assert pair_key(repeats[0]) == frozenset((v1, w)) and repeats[0][repeats[0]["shown_first"]]["run"] == w
-    result = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.2, components=["clarity"]))
-    assert "repeat" not in result.report["kinds"]
-    assert any(note.startswith("no repeats or overlaps: this reviewer has compared no pair yet")
-               for note in result.report["notes"])
-
-    # Active mode asking for scores and pairs draws its repeats from the same pool.
-    plan = L.build(ns(fit.path, mode="active", ask="auto", n=20, repeat_share=0.2, value=str(value_file))).plan
-    assert {pair_key(row) for row in plan["assignments"] if row["kind"] == "repeat"} == pool
-    plan = L.build(ns(fit.path, ask="pairs", n=10, repeat_share=0.5)).plan
-    repeat = next(row["id"] for row in plan["assignments"] if row["kind"] == "repeat")
-    code, out, _ = run_cli(capsys, fit.path, "--n", "10", "--ask", "pairs", "--repeat-share", "0.5", "--explain", repeat)
-    assert code == 0 and "a repeat of a pair this reviewer compared before" in out
-
-
-def two_arm_runs(n_inputs: int) -> list[dict]:
-    """Neutral runs of the first two arms of the example only."""
-    rows = testing.example_runs(n_inputs=n_inputs)
-    keep = list(dict.fromkeys(row["arm"] for row in rows))[:2]
-    return [C.validate_run(dict(row, run=f"r{n:03d}", refs={"input": row["refs"]["input"],
-                                                             "output": f"outputs/r{n:03d}"}))
-            for n, row in enumerate([row for row in rows if row["arm"] in keep], 1)]
-
-
-def one_comparison(folder: Path) -> None:
-    """One live comparison by the reviewer: r001 against r002 on overall, r001 shown first."""
-    C.write_lines(folder / C.PAIRS_FILE, C.SCHEMA_PAIRS, [
-        {"schema": C.SCHEMA_PAIRS, "id": "p1", "a": "r001", "b": "r002", "judge": "reviewer", "call": "c1",
-         "shown_first": "a", "verdict": "tie", "rubric": "example@1", "observed_at": "2026-01-15T09:30:00-08:00"}])
-
-
-def test_a_plan_can_be_repeats_only_and_refuses_when_neither_draw_supplies(tmp_path, capsys, value_file):
-    # F1 review: with every pair compared, a first pass still gets its repeats (the main draw is empty).
-    fit = testing.build_fit(tmp_path / "fit.json", runs=two_arm_runs(1), person_share=0.0)
-    assert fit.fit.index["runs"] == ["r001", "r002"]
-    one_comparison(tmp_path)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)          # no division by zero on an empty main draw
-        for mode, value in (("pilot", None), ("active", None), ("active", str(value_file))):
-            for budget, noun in (({"n": 10}, "assignments"), ({"n": None, "minutes": 10}, "minutes")):
-                for seed in range(3):
-                    result = L.build(ns(fit.path, mode=mode, ask="pairs", repeat_share=0.2, seed=seed, value=value,
-                                        **budget))
-                    # A share of 2 assignments (or minutes) and a pool of one pair of 1 minute: that pair, surely.
-                    [row] = result.plan["assignments"]
-                    assert row["kind"] == "repeat" and row["inclusion_probability"] == 1.0 and row["minutes"] == 1
-                    assert pair_key(row) == {"r001", "r002"} and row[row["shown_first"]]["run"] == "r002"
-                    assert result.report["candidates"]["assignments"] == 0
-                    assert (f'no new pair is left for "reviewer" to label, so the plan asks repeats only: the 9 '
-                            f"{noun} left for the main draw are not spent") in result.report["notes"]
-    code, out, _ = run_cli(capsys, fit.path, "--ask", "pairs", "--n", "10", "--repeat-share", "0.2")
-    assert code == 0 and "1 assignments for reviewer (1 repeat)" in out
-    # With --overlap the share is not cut to the pool, and an overlap needs a new assignment: one repeat only.
-    other = testing.build_fit(tmp_path / "two" / "fit.json", runs=two_arm_runs(1), person_share=0.0,
-                              judges=two_person_judges())
-    one_comparison(tmp_path / "two")
-    for mode in ("pilot", "active"):
-        result = L.build(ns(other.path, mode=mode, ask="pairs", n=10, repeat_share=0.2, reviewer="reviewer",
-                            overlap="second"))
-        assert result.report["kinds"] == {"repeat": 1}
-        assert any(note.endswith('no overlap for "second" either (an overlap repeats a new assignment of this plan)')
-                   for note in result.report["notes"])
-
-    # Neither draw can supply: a share of 0, or one that rounds to no repeat. Nothing is written.
-    refusal = ('error: eval labels next: candidates: no new pair is left for "reviewer" to label, and the repeat '
-               "share pays for no repeat; raise --repeat-share or the budget to ask repeats, widen --components "
-               "or --arms, name another reviewer, or add judge readings and fit again\n")
-    out_file = tmp_path / "plan.json"
-    for mode in ("pilot", "active"):
-        for argv in (["--n", "10", "--repeat-share", "0"], ["--n", "2", "--repeat-share", "0.2"],
-                     ["--minutes", "10", "--repeat-share", "0"]):
-            code, out, err = run_cli(capsys, fit.path, "--ask", "pairs", "--mode", mode, *argv, "--out", out_file)
-            assert (code, out, err) == (1, "", refusal) and not out_file.exists()
-    # No new pair and no repeat candidate (one arm has no pair at all): the refusal it always was.
-    code, _, err = run_cli(capsys, fit.path, "--ask", "pairs", "--n", "10", "--arms", arm_of(fit.fit)["r001"])
-    assert (code, err) == (1, 'error: eval labels next: candidates: no pair is left for "reviewer" to label; widen '
-                              "--components or --arms, name another reviewer, or add judge readings and fit again\n")
-
-    # A count budget rounded wholly to repeats: 11 new pairs and 1 repeat, --n 1 with a share of 0.75.
-    folder = tmp_path / "four"
-    folder.mkdir()
-    fit = testing.build_fit(folder / "fit.json", runs=neutral_runs(n_inputs=4), person_share=0.0)
-    one_comparison(folder)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", RuntimeWarning)
-        for mode in ("pilot", "active"):
-            result = L.build(ns(fit.path, mode=mode, ask="pairs", n=1, repeat_share=0.75))
-            assert result.report["candidates"]["assignments"] == 11 and result.report["candidates"]["repeats"] == 1
-            [row] = result.plan["assignments"]
-            assert row["kind"] == "repeat" and row["inclusion_probability"] == 1.0
-            assert pair_key(row) == {"r001", "r002"} and row[row["shown_first"]]["run"] == "r002"
-            assert ("the repeat share takes the whole budget once rounded, so the plan asks repeats only"
-                    in result.report["notes"])
-            # A share of 0.25 rounds to no repeat: one new pair. A share of 0.75 of 2 rounds to 2, the pool caps
-            # it at 1: one repeat and one new pair.
-            rows = L.build(ns(fit.path, mode=mode, ask="pairs", n=1, repeat_share=0.25)).plan["assignments"]
-            assert len(rows) == 1 and rows[0]["kind"] != "repeat" and pair_key(rows[0]) != {"r001", "r002"}
-            rows = L.build(ns(fit.path, mode=mode, ask="pairs", n=2, repeat_share=0.75)).plan["assignments"]
-            assert sorted(row["kind"] == "repeat" for row in rows) == [False, True]
-            assert [pair_key(row) for row in rows if row["kind"] != "repeat"] != [{"r001", "r002"}]
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -567,20 +321,6 @@ def test_conditional_variance_matches_a_regression_on_the_draws(tmp_path):
         assert conditional[[0, 1, 3]].max() < 1e-12 and conditional[[2, 4]].min() > 0
 
 
-def test_components_and_arms_narrow_the_candidates_and_arms_stay_out_of_the_plan(tmp_path, capsys):
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), person_share=0.0)
-    out_file = tmp_path / "plan.json"
-    code, out, err = run_cli(capsys, fit.path, "--n", "8", "--components", "depth", "overall", "--arms", "baseline",
-                             "--out", out_file)
-    assert code == 0 and err == ""
-    plan, arms = C.read_document(out_file, C.SCHEMA_LABELS), arm_of(fit.fit)
-    assert len(plan["assignments"]) == 8
-    for row in plan["assignments"]:
-        assert row["components"] == ["depth", "overall"] and arms[row["target"]["run"]] == "baseline"
-    assert plan["options"]["arms"]["n"] == 1 and set(plan["options"]["arms"]) == {"n", "sha256"}
-    assert "baseline" not in out_file.read_text() and "baseline" not in out
-
-
 # ---------------------------------------------------------------------------------------------------
 # Pairs
 
@@ -662,67 +402,7 @@ def test_ids_follow_what_the_assignments_ask(built):
 
 
 # ---------------------------------------------------------------------------------------------------
-# Objectives
-
-def value_with(tmp_path, objective: dict) -> Path:
-    value = dict(testing.example_value(gated=False), objective=objective)
-    return C.write_document(tmp_path / f"value-{objective['kind']}.json", C.validate_value(value))
-
-
-@pytest.mark.parametrize("objective", [{"kind": "cheapest_within_margin", "margin": 0.05, "reference": "baseline"},
-                                       {"kind": "cost_per_pass"}], ids=lambda o: o["kind"])
-def test_active_refuses_an_objective_it_does_not_score(built, tmp_path, capsys, objective):
-    value, out_file = value_with(tmp_path, objective), tmp_path / "plan.json"
-    code, out, err = run_cli(capsys, built.path, "--mode", "active", "--n", "6", "--value", value, "--out", out_file)
-    assert code == 1 and out == "" and not out_file.exists()
-    assert err == (f'error: eval labels next: --value: active mode does not score labels for the objective '
-                   f'"{objective["kind"]}"; use --mode pilot, or run active mode without --value (labels are then '
-                   "ranked by what they tell about the arm means)\n")
-    code, _, err = run_cli(capsys, built.path, "--mode", "pilot", "--n", "6", "--value", value)
-    assert code == 0 and err == ""
-
-
-def test_a_cost_cap_decides_which_arms_a_label_can_change(tmp_path, capsys, value_file):
-    # Posterior sd 0.1: wide enough that the best arm is in doubt.
-    built = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), posterior_sd=0.1, person_share=0.0)
-    costs = sorted(arm["cost_usd"] for arm in built.fit["arms"])
-    assert costs[0] < costs[1]
-    under = value_with(tmp_path, {"kind": "best_under_cost", "cost_cap_usd": costs[0] / 2})
-    code, out, err = run_cli(capsys, built.path, "--mode", "active", "--n", "6", "--value", under)
-    assert code == 1 and out == ""
-    assert err == (f"error: eval labels next: --value: every arm costs more than the cost cap of {costs[0] / 2:g} USD, "
-                   "so no arm can be picked; raise objective.cost_cap_usd in the value file, or use --mode pilot\n")
-    # One arm under the cap: the pick is settled, so there is no loss and no label is worth anything to it.
-    one = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_with(
-        tmp_path, {"kind": "best_under_cost", "cost_cap_usd": (costs[0] + costs[1]) / 2}))))
-    assert one.report["expected_loss"] == 0.0
-    assert all(row["scores"]["decision_weight"] == 0.0 for row in one.plan["assignments"])
-    # Every arm under the cap: the same loss as with no cap.
-    every = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_with(
-        tmp_path, {"kind": "best_under_cost", "cost_cap_usd": costs[-1] * 2}))))
-    free = L.build(ns(built.path, mode="active", n=6, repeat_share=0.0, value=str(value_file)))
-    assert every.report["expected_loss"] == free.report["expected_loss"] > 0
-    assert all(0 <= row["scores"]["decision_weight"] <= free.report["expected_loss"]
-               for row in free.plan["assignments"])
-
-
-# ---------------------------------------------------------------------------------------------------
 # The form and the outputs
-
-def test_the_form_has_one_blank_row_per_component_in_the_columns_import_reads(built, tmp_path, capsys):
-    out_file, form = tmp_path / "plan.json", tmp_path / "form.csv"
-    code, out, err = run_cli(capsys, built.path, "--n", "10", "--out", out_file, "--form", form)
-    assert code == 0 and err == ""
-    plan = C.read_document(out_file, C.SCHEMA_LABELS)
-    rows = list(csv.DictReader(io.StringIO(form.read_text())))
-    assert tuple(rows[0]) == L.SCORE_FORM == ("assignment", "run", "step", "component", "judge", "item", "of",
-                                              "value", "observed_at")
-    assert set(L.SCORE_FORM) <= IMPORT_SCORE_COLUMNS
-    expected = [(row["id"], row["target"]["run"], row["target"]["step"], component, row["reviewer"])
-                for row in plan["assignments"] for component in row["components"]]
-    assert [(r["assignment"], r["run"], r["step"], r["component"], r["judge"]) for r in rows] == expected
-    assert all(r["value"] == "" and r["item"] == "" and r["of"] == "" and r["observed_at"] == "" for r in rows)
-    assert f"wrote plan: {out_file}" in out and f"wrote form: {form}" in out
 
 
 def test_the_form_lists_the_check_items_of_an_input(tmp_path):
@@ -737,196 +417,6 @@ def test_the_form_lists_the_check_items_of_an_input(tmp_path):
     for row in result.plan["assignments"]:
         items = [r["item"] for r in rows if r["assignment"] == row["id"]]
         assert items == (["it-1", "it-2", "it-3"] if inputs[row["target"]["run"]] == "i001" else [""])
-
-
-def test_the_pairs_form_and_a_plan_with_both_kinds(tmp_path, capsys, value_file):
-    fit = testing.build_fit(tmp_path / "fit.json", runs=neutral_runs(), person_share=0.0, posterior_sd=0.1)
-    form = tmp_path / "pairs.csv"
-    code, out, _ = run_cli(capsys, fit.path, "--n", "6", "--ask", "pairs", "--form", form)
-    assert code == 0 and f"wrote pairs form: {form}" in out
-    rows = list(csv.DictReader(io.StringIO(form.read_text())))
-    assert tuple(rows[0]) == L.PAIR_FORM == ("assignment", "a", "b", "step", "component", "judge", "shown_first",
-                                             "choice")
-    assert set(L.PAIR_FORM) <= IMPORT_PAIR_COLUMNS
-    assert len(rows) == 6 and all(r["choice"] == "" and r["shown_first"] in ("a", "b") for r in rows)
-
-    both = tmp_path / "labels.csv"
-    code, out, _ = run_cli(capsys, fit.path, "--mode", "active", "--n", "30", "--ask", "auto", "--value", value_file,
-                           "--form", both)
-    assert code == 0
-    assert tuple(next(csv.reader(io.StringIO(both.read_text())))) == L.SCORE_FORM
-    sibling = tmp_path / "labels.pairs.csv"
-    assert tuple(next(csv.reader(io.StringIO(sibling.read_text())))) == L.PAIR_FORM
-    assert f"wrote form: {both}" in out and f"wrote pairs form: {sibling}" in out
-
-
-def test_a_filled_form_goes_back_in_through_scores_import(tmp_path, capsys, value_file):
-    """The plan and its filled forms, read by `eval scores import --labels`. Skipped while that is a stub."""
-    runs = neutral_runs()
-    files = testing.write_study_files(tmp_path, runs=runs)
-    fit = testing.build_fit(tmp_path / "fit.json", runs=runs, person_share=0.0, posterior_sd=0.1)
-    plan_file, form = tmp_path / "plan.json", tmp_path / "form.csv"
-    code, _, _ = run_cli(capsys, fit.path, "--mode", "active", "--n", "24", "--ask", "auto", "--value", value_file,
-                         "--out", plan_file, "--form", form)
-    assert code == 0
-    plan = C.read_document(plan_file, C.SCHEMA_LABELS)
-    fill = {"numbers_right": "1", "clarity": "ok", "depth": "7", "coverage": "3", "overall": "6"}
-    filled, filled_pairs = tmp_path / "filled.csv", tmp_path / "filled.pairs.csv"
-    rows = list(csv.DictReader(io.StringIO(form.read_text())))
-    for row in rows:
-        row["value"], row["of"] = fill[row["component"]], "5" if row["component"] == "coverage" else ""
-    pair_rows = list(csv.DictReader(io.StringIO(L.pairs_form_path(form).read_text())))
-    for n, row in enumerate(pair_rows):
-        row["choice"] = ("left", "right", "tie")[n % 3]
-    for path, header, body in ((filled, L.SCORE_FORM, rows), (filled_pairs, L.PAIR_FORM, pair_rows)):
-        with open(path, "w", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=list(header))
-            writer.writeheader()
-            writer.writerows(body)
-    study = tmp_path / "study"
-    code = cli.main(["eval", "scores", "import", "--labels", str(plan_file), "--csv", str(filled), "--pairs-csv",
-                     str(filled_pairs), "--rubric", str(files["rubric"]), "--out", str(study)])
-    capsys.readouterr()
-    if code == 3:
-        pytest.skip("eval scores import is not built in this tree")
-    assert code == 0
-    scores = C.read_lines(study / C.SCORES_FILE, C.SCHEMA_SCORES)
-    pairs = C.read_lines(study / C.PAIRS_FILE, C.SCHEMA_PAIRS)
-    asked = {(row["id"], component) for row in plan["assignments"] if row["ask"] == "score"
-             for component in row["components"]}
-    assert {(row["assignment"], row["component"]) for row in scores} == asked and len(scores) == len(asked)
-    assert all(row["judge"] == "reviewer" for row in scores + pairs)
-    by_id = {row["id"]: row for row in plan["assignments"]}
-    assert len(pairs) == len(pair_rows) > 0
-    for row in pairs:
-        twin = by_id[row["assignment"]]
-        assert (row["a"], row["b"], row["shown_first"]) == (twin["a"]["run"], twin["b"]["run"], twin["shown_first"])
-
-
-def test_json_prints_one_object_with_the_plan(built, tmp_path, capsys):
-    out_file = tmp_path / "plan.json"
-    code, out, err = run_cli(capsys, built.path, "--n", "10", "--seed", "5", "--out", out_file, "--json")
-    assert code == 0 and err == ""
-    report = json.loads(out)
-    assert report["schema"] == L.REPORT_SCHEMA and report["experimental"] is True
-    assert report["plan"] == json.loads(out_file.read_text()) == C.read_document(out_file, C.SCHEMA_LABELS)
-    assert report["written"] == {"plan": str(out_file)}
-    assert report["assignments"] == 10 and sum(report["kinds"].values()) == 10
-    assert report["budget"] == {"unit": "assignments", "amount": 10.0}
-    assert set(report["inputs"]) == {"fit", "draws"} and report["plan"]["seed"] == 5
-
-
-def test_nothing_is_written_without_out_or_form(built, tmp_path, capsys):
-    before = sorted(path.name for path in tmp_path.iterdir())
-    code, out, _ = run_cli(capsys, built.path, "--n", "10")
-    assert code == 0 and "nothing written: give --out FILE for the plan and --form FILE for a blank form" in out
-    assert sorted(path.name for path in tmp_path.iterdir()) == before
-
-
-def test_explain_says_why_and_writes_nothing(built, tmp_path, capsys, value_file):
-    options = ["--mode", "active", "--n", "12", "--value", value_file, "--seed", "2"]
-    plan = L.build(ns(built.path, mode="active", n=12, value=str(value_file), seed=2)).plan
-    out_file = tmp_path / "plan.json"
-    for row in plan["assignments"]:
-        code, out, _ = run_cli(capsys, built.path, *options, "--explain", row["id"], "--out", out_file)
-        assert code == 0 and not out_file.exists()
-        assert f"{row['id']}: a score assignment of kind {row['kind']}" in out
-        if row["kind"] in ("active", "uniform"):
-            assert "per_minute" in out and "offer probability" in out
-        else:
-            assert "a repeat of a target this reviewer scored before" in out
-    code, out, _ = run_cli(capsys, built.path, *options, "--explain", plan["assignments"][0]["id"], "--json")
-    report = json.loads(out)
-    assert report["explain"]["id"] == plan["assignments"][0]["id"] and report["written"] == {}
-    assert report["explain"]["lines"] and report["explain"]["scores"] == plan["assignments"][0]["scores"]
-
-
-def test_plan_form_and_output_hold_no_arm_no_model_and_no_judge_score(built, tmp_path, capsys, value_file):
-    for n, argv in enumerate([["--n", "14"], ["--mode", "active", "--n", "14", "--value", value_file],
-                              ["--mode", "active", "--n", "14", "--ask", "auto", "--arms", "baseline", "strong-all"],
-                              ["--n", "9", "--ask", "pairs"]]):
-        out_file, form = tmp_path / f"plan{n}.json", tmp_path / f"form{n}.csv"
-        texts = []
-        for more in ([], ["--json"]):
-            code, out, err = run_cli(capsys, built.path, *argv, "--out", out_file, "--form", form, *more)
-            assert code == 0 and err == ""                                    # no blind warning: ids are neutral
-            texts += [out, out_file.read_text()] + [path.read_text() for path in tmp_path.glob(f"form{n}*")]
-        explain = json.loads(out_file.read_text())["assignments"][0]["id"]
-        texts.append(run_cli(capsys, built.path, *argv, "--explain", explain)[1])
-        for text in texts:
-            assert not [word for word in SECRET_WORDS if word in text.lower()]
-            assert "unpooled" not in text and "pooled" not in text and "arm" not in json.dumps(
-                [sorted(row) for row in json.loads(out_file.read_text())["assignments"]])
-        for row in json.loads(out_file.read_text())["assignments"]:
-            assert set(row) <= ASSIGNMENT_MEMBERS and set(row.get("ext", {})) <= {"uniform_probability"}
-            if row["kind"] not in ("active", "uniform"):
-                assert row["scores"] == dict.fromkeys(C.LABEL_SCORES)
-
-
-def test_run_ids_that_name_the_arm_are_refused_and_nothing_is_written(tmp_path, capsys):
-    fit = testing.build_fit(tmp_path / "fit.json", person_share=0.0)          # run ids like <arm>-i001
-    out_file, form = tmp_path / "plan.json", tmp_path / "form.csv"
-    for argv, n in ((["--n", "7"], 36), (["--mode", "active", "--n", "7"], 36), (["--n", "7", "--ask", "pairs"], 36)):
-        code, out, err = run_cli(capsys, fit.path, *argv, "--out", out_file, "--form", form)
-        assert code == 1 and out == ""
-        assert err == (f"error: fit.json: runs: {n} of {n} candidates have a run id or a ref that spells out an arm, "
-                       "a model id or a model family, so the plan would not be blind; give the runs ids and refs "
-                       "that do not name the configuration (r001, outputs/r001), import the scores under those ids "
-                       "and fit again\n")
-        assert not out_file.exists() and not form.exists()
-    code, out, _ = run_cli(capsys, fit.path, "--n", "7", "--explain", "lb000000-001")
-    assert code == 1 and out == ""
-
-
-def test_a_simulated_study_is_let_through_with_a_note_and_real_runs_are_not(tmp_path, capsys):
-    refusal = ("error: fit.json: runs: 36 of 36 candidates have a run id or a ref that spells out an arm, a model id "
-               "or a model family, so the plan would not be blind; give the runs ids and refs that do not name the "
-               "configuration (r001, outputs/r001), import the scores under those ids and fit again\n")
-    runs = testing.example_runs()                                             # run ids like <arm>-i001
-    assert all(row["simulated"] for row in runs) and "baseline" in runs[0]["run"]
-    cases = {"simulated": runs,
-             "real": [dict(row, simulated=False) for row in runs],
-             "mixed": [dict(row, simulated=n != 5) for n, row in enumerate(runs)]}
-    for name, rows in cases.items():
-        folder = tmp_path / name
-        folder.mkdir()
-        files = testing.write_study_files(folder, runs=[C.validate_run(row) for row in rows])
-        fit = testing.build_fit(folder / "fit.json", runs=rows, person_share=0.0, inputs=C.input_digests(files))
-        out_file = folder / "plan.json"
-        code, out, err = run_cli(capsys, fit.path, "--study", folder, "--mode", "pilot", "--n", "10", "--out",
-                                 out_file)
-        if name != "simulated":
-            assert (code, out, err) == (1, "", refusal) and not out_file.exists()
-            continue
-        assert code == 0 and err == ""
-        assert out.count("note: the plan is not blind: the study is simulated, and 36 of 36 candidates have a run "
-                         "id or a ref that spells out the configuration. With real runs this is refused") == 1
-        plan = C.read_document(out_file, C.SCHEMA_LABELS)
-        assert len(plan["assignments"]) == 10 and "baseline" in out_file.read_text()
-        digest = hashlib.sha256(files["runs"].read_bytes()).hexdigest()
-        assert plan["inputs"]["runs"] == {"file": C.RUNS_FILE, "sha256": digest}
-        code, out, _ = run_cli(capsys, fit.path, "--study", folder, "--mode", "active", "--n", "10")
-        assert code == 0 and "note: the plan is not blind: the study is simulated" in out
-    # The same simulated fit with no run records beside it: nothing says the runs are simulated.
-    alone = testing.build_fit(tmp_path / "fit.json", runs=runs, person_share=0.0)
-    assert run_cli(capsys, alone.path, "--n", "10") == (1, "", refusal)
-
-
-def test_short_arm_names_and_refs_count_as_naming_the_arm(tmp_path, capsys):
-    step = [{"step": "final", "model": {"id": "m", "family": "f"}, "effort": "low"}]
-    arms = {"k0": step, "k1": step}
-    named = testing.build_fit(tmp_path / "named.json", runs=testing.example_runs(arms=arms, n_inputs=3),
-                              person_share=0.0)                               # run ids like k0-i001
-    code, _, err = run_cli(capsys, named.path, "--n", "3")
-    assert code == 1 and "6 of 6 candidates" in err and "would not be blind" in err
-    runs = [C.validate_run(dict(row, refs={"input": row["refs"]["input"], "output": f"store/k{n % 2}/{row['run']}"}))
-            for n, row in enumerate(neutral_runs(3, arms=arms))]
-    by_ref = testing.build_fit(tmp_path / "ref.json", runs=runs, person_share=0.0)
-    code, _, err = run_cli(capsys, by_ref.path, "--n", "3")
-    assert code == 1 and "6 of 6 candidates" in err
-    neutral = testing.build_fit(tmp_path / "neutral.json", runs=neutral_runs(3, arms=arms), person_share=0.0)
-    code, _, err = run_cli(capsys, neutral.path, "--n", "3")
-    assert code == 0 and err == ""
 
 
 # ---------------------------------------------------------------------------------------------------

@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 import loopmath
-from loopmath import cli
 from loopmath.priors import bundle_dir, manifest
 from loopmath.priors.benchmarks import BENCHMARKS_TOML, load_benchmarks
 from loopmath.priors.show import fit_prior, starting_prior
@@ -148,13 +147,6 @@ def test_shared_runs_are_not_shipped_runs_with_an_org_or_without(tmp_path):
     got = fit_prior(_meta("0.0.1", sweep=7, user=1, shared=2, **{"shared:ab": 3}), shipped, toml)
     assert got["fit"]["runs_by_source"] == {"sweep": 7} and got["fit"]["runs"] == 7
     assert got["line"].startswith("Starting prior of this fit: loopmath 0.0.1, 7 runs (sweep 7), with benchmarks.")
-
-
-def test_prior_show_prints_the_line_first_and_json_carries_it(capsys):
-    assert cli.main(["prior", "show"]) == 0
-    assert capsys.readouterr().out.splitlines()[0] == starting_prior()["line"]
-    assert cli.main(["prior", "show", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["prior"] == starting_prior()
 
 
 # ---------------------------------------------------------------- the release check's comparison

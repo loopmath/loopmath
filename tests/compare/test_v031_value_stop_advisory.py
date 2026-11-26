@@ -9,8 +9,6 @@ nothing: the check goes on to a decision, its cap or its budget. `--value-stop` 
 from __future__ import annotations
 
 from loopmath.compare import Observation, paired
-from tests.compare.test_check_change_cli import ARMS, home, import_rows, lm, tasks_file  # noqa: F401  (home: fixture)
-from tests.compare.test_compare_paired import verdict_rows
 
 
 def _arms(n: int):
@@ -39,39 +37,3 @@ def test_by_default_a_check_goes_on_to_its_cap():
 def test_value_stop_turns_the_stop_back_on():
     c = paired(*_arms(4), rule="tests", max_pairs=24, seed=1, value_stop=True)
     assert (c.verdict, c.stop, c.value_stop) == ("reject", "value", True)
-
-
-def test_from_runs_shows_the_value_and_the_price_and_goes_on(home, tmp_path, capsys):
-    import_rows(capsys, tmp_path, *verdict_rows(4, accepted=((True,), (True,))))
-    sel = (*ARMS, "--rule", "accepted", "--max-pairs", "24")
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--json")
-    c = out["comparison"]
-    assert code == 0 and (c["verdict"], c["stop"], c["value_stop"]) == ("more", None, False), err
-    assert c["next_pair_value_usd"] < c["pair_price_usd"]
-    code, text, err = lm(capsys, "check-change", "from-runs", *sel)
-    lines = text.splitlines()
-    assert code == 0 and lines[1].startswith("verdict: more  P(better) "), text
-    assert any(ln.startswith("next pair worth $") and "; price $" in ln for ln in lines), text
-    assert "experimental" not in (text + err).lower()  # no label on the output
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--value-stop", "--json")
-    c = out["comparison"]
-    assert code == 0 and (c["verdict"], c["stop"], c["value_stop"]) == ("reject", "value", True), err
-
-
-def test_start_keeps_value_stop_in_the_settings(home, tmp_path, capsys):
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 2)), "--value-stop", "--json")
-    assert code == 0 and out["settings"]["value_stop"] is True, err
-    code, st, err = lm(capsys, "check-change", "status", out["check"], "--json")
-    assert code == 0 and st["comparison"]["value_stop"] is True, err
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "C", "--tasks",
-                        str(tasks_file(tmp_path, 2)), "--json")
-    assert code == 0 and "value_stop" not in out["settings"], err
-    code, st, err = lm(capsys, "check-change", "status", out["check"], "--json")
-    assert code == 0 and st["comparison"]["value_stop"] is False, err
-
-
-def test_min_pairs_without_value_stop_is_refused(home, tmp_path, capsys):
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 2)), "--min-pairs", "2", "--json")
-    assert code != 0 and out["ok"] is False and "--min-pairs goes with --value-stop" in out["error"]

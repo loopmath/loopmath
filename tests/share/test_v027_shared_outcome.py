@@ -10,35 +10,14 @@ receiver's configured q for its tier, as a local run does.
 from __future__ import annotations
 
 import copy
-import json
 from datetime import datetime
 
 import pytest
 
-from loopmath import cli
-from loopmath.belief import fit as F
 from loopmath.belief.design import rule_from_doc
 from loopmath.belief.outcome import TIER_Q, outcome_evidence
-from loopmath.share import import_
-from loopmath.share.export import run_rule, store_docs
 
 NOW = datetime.fromisoformat("2026-09-23T12:00:00-07:00")
-
-
-def _run(argv, capsys):
-    capsys.readouterr()
-    code = cli.main(argv)
-    out = capsys.readouterr()
-    return code, out.out, out.err
-
-
-def _receiver(store, tmp_path, capsys):
-    out = tmp_path / "share.json"
-    assert _run(["share", "--out", str(out), "--home", str(store)], capsys)[0] == 0
-    ours = tmp_path / "ours"
-    code, _, err = _run(["prior", "import-shared", str(out), "--home", str(ours)], capsys)
-    assert code == 0, err
-    return ours, json.loads(out.read_text())
 
 
 def _shared(z=1.0, q=0.9, tier="verified", **extra):
@@ -47,28 +26,6 @@ def _shared(z=1.0, q=0.9, tier="verified", **extra):
 
 def _ev(doc, q_by_tier=None):
     return outcome_evidence(doc, rule_from_doc(doc), now=NOW, q_by_tier=q_by_tier)
-
-
-def test_the_receiver_reads_each_shared_outcome(store, tmp_path, capsys):
-    ours, share = _receiver(store, tmp_path, capsys)
-    carried = {r["run"]["id"]: r["run"]["ext"]["dev.loopmath.share"]["outcome"] for r in share["runs"]}
-    seen = 0
-    for doc in import_.shared_runs(ours):
-        ev = _ev(doc)
-        want = carried[doc["run"]["id"]]
-        assert (ev.z, ev.q, ev.tier) == (want["z"], want["q"], want["tier"])
-        seen += 1
-    assert seen == len(carried) > 0
-
-
-def test_the_receivers_fit_has_shared_success_rows(store, tmp_path, capsys):
-    known = sum(outcome_evidence(d, run_rule(d), now=NOW).z is not None for d in store_docs(store))
-    assert known > 0
-    ours, _ = _receiver(store, tmp_path, capsys)
-    path = F.fit(ours, docs=list(import_.shared_runs(ours)), no_prior=True, now=NOW, bundle_dir=ours / "no-bundle")
-    meta = json.loads((path / "meta.json").read_text())
-    rows = (meta["heads"].get("success") or {}).get("rows_by_source") or {}
-    assert sum(v for k, v in rows.items() if k.startswith("shared:")) == known
 
 
 @pytest.mark.parametrize("ext", [

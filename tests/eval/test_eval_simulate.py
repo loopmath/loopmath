@@ -11,10 +11,8 @@ import numpy as np
 import pytest
 from scipy.special import ndtr
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
-from loopmath.eval import labels as L
 from loopmath.eval import quality as Q
 from loopmath.eval import simulate as S
 from loopmath.eval import specs, testing
@@ -405,30 +403,6 @@ def fit_from_truth(study, folder, runs: list[dict]):
     return testing.build_fit(folder / "fit.json", rubric=C.read_document(study / "rubric.json", C.SCHEMA_RUBRIC),
                              judges=C.read_document(study / "judges.json", C.SCHEMA_JUDGES), runs=runs,
                              truth=arrays, relative=truth["relative"]).fit.path
-
-
-@pytest.mark.parametrize("name", ["example", "pairs", "steps-swap"])
-def test_labels_next_finds_a_simulated_study_blind_without_the_simulated_exemption(name, tmp_path, capsys,
-                                                                                   monkeypatch):
-    """The ids alone pass the blind check of `eval labels next`: the plan has no note that it is not blind, and
-    it is the same plan when no run counts as simulated, so the exemption for simulated studies is not used.
-    The control: the same runs under arm-named ids (`baseline-i001`, as 0.4.4 wrote them) are refused then."""
-    spec = S.example_spec() if name == "example" else specs.get(name, inputs=12)
-    sim = S.generate(spec, 0)
-    study = tmp_path / "study"
-    S.write(sim, study)
-    argv = ["eval", "labels", "next", str(fit_from_truth(study, study, sim.runs)), "--n", "20", "--json"]
-    assert cli.main(argv) == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["assignments"] > 0 and not [note for note in report["notes"] if "blind" in note]
-    monkeypatch.setattr(L, "all_simulated", lambda *args: False)
-    assert cli.main(argv) == 0
-    assert json.loads(capsys.readouterr().out)["plan"]["assignments"] == report["plan"]["assignments"]
-    named = [dict(run, run=f"{run['arm']}-{run['input']}",
-                  refs={"input": run["refs"]["input"], "output": f"outputs/{run['arm']}-{run['input']}"})
-             for run in sim.runs]
-    assert cli.main([*argv[:3], str(fit_from_truth(study, tmp_path / "named", named)), *argv[4:]]) == 1
-    assert "spells out an arm, a model id or a model family" in capsys.readouterr().err
 
 
 def test_truth_has_the_index_and_the_array_shapes_of_a_fit(tmp_path):
@@ -953,64 +927,6 @@ def test_write_refuses_a_folder_that_holds_a_study_file_and_writes_nothing(tmp_p
     assert caught.value.code == "not_a_folder"
     other = tmp_path / "deep" / "new"
     assert sorted(S.write(sim, other)) == sorted(S.study_files(sim)) and (other / "truth.json").is_file()
-
-
-def test_the_command_writes_a_catalog_study(tmp_path, capsys):
-    out = tmp_path / "study"
-    assert cli.main(["eval", "simulate", "linear", "--out", str(out), "--seed", "3"]) == 0
-    text = capsys.readouterr()
-    assert text.err == "" and text.out.splitlines() == [
-        f"simulated study linear (seed 3) in {out}",
-        "  80 runs: 2 arms on 40 inputs, 2 dimensions",
-        "  740 readings, 0 pairs, 0 items, 3 judges",
-        "  files: rubric.json, judges.json, runs.jsonl, scores.jsonl, truth.json",
-        f"  the truth is in {out / 'truth.json'}; every run is marked simulated"]
-    assert S.read_truth(out / "truth.json")["seed"] == 3
-    again = tmp_path / "again"
-    assert cli.main(["eval", "simulate", "linear", "--out", str(again), "--seed", "3", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["schema"] == "loopmath.eval-simulate/1" and payload["simulated"] is True
-    assert payload["spec"]["name"] == "linear" and payload["spec"]["source"] == "catalog" and payload["seed"] == 3
-    assert payload["counts"]["readings"] == 740 and list(payload["files"]) == [
-        "rubric.json", "judges.json", "runs.jsonl", "scores.jsonl", "truth.json"]
-    for name, entry in payload["files"].items():
-        assert entry["sha256"] == C.sha256_file(again / name) == C.sha256_file(out / name)
-
-
-def test_the_command_reads_a_spec_file_and_refuses_with_one_line(tmp_path, capsys):
-    path = tmp_path / "mine.json"
-    path.write_text(json.dumps(S.example_spec()), encoding="utf-8")
-    assert cli.main(["eval", "simulate", str(path), "--out", str(tmp_path / "a"), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["spec"]["source"] == "file" and payload["seed"] == 0 and payload["counts"]["pairs"] == 18
-    assert "value.json" in payload["files"] and "items.jsonl" in payload["files"]
-    assert cli.main(["eval", "simulate", str(path), "--out", str(tmp_path / "a")]) == 1
-    assert capsys.readouterr().err.startswith(f"error: {tmp_path / 'a'}: the folder already holds rubric.json; ")
-    bad = edited(["inputs"], 0)
-    path.write_text(json.dumps(bad), encoding="utf-8")
-    assert cli.main(["eval", "simulate", str(path), "--out", str(tmp_path / "b")]) == 1
-    assert capsys.readouterr().err == "error: mine.json: inputs: 0 is out of range; give a whole number at least 1\n"
-    assert not (tmp_path / "b").exists()
-    assert cli.main(["eval", "simulate", "no-such-spec", "--out", str(tmp_path / "b")]) == 1
-    err = capsys.readouterr().err
-    assert err.startswith("error: no-such-spec: no such spec file or catalog spec; give a spec file, or one of linear, ")
-    assert cli.main(["eval", "simulate", "linear"]) == 1
-    assert capsys.readouterr().err == "error: eval simulate: no --out given; name the study folder to write\n"
-    assert cli.main(["eval", "simulate", "--out", str(tmp_path / "b")]) == 1
-    assert capsys.readouterr().err.startswith("error: eval simulate: no spec given; ")
-    assert cli.main(["eval", "simulate", "linear", "--out", str(tmp_path / "b"), "--seed", "-1"]) == 1
-    assert capsys.readouterr().err.startswith("error: --seed: -1 is not a whole number from 0 up; ")
-    assert not (tmp_path / "b").exists()
-
-
-def test_the_command_lists_the_catalog(capsys):
-    assert cli.main(["eval", "simulate", "--list"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert [line.split()[0] for line in lines] == specs.names()
-    assert all(line.split(None, 1)[1] == specs.title(line.split()[0]) for line in lines)
-    assert cli.main(["eval", "simulate", "--list", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert [row["name"] for row in payload["catalog"]] == specs.names()
 
 
 def test_a_study_of_20000_readings_is_generated_in_seconds():

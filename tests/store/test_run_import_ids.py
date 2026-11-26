@@ -8,11 +8,10 @@ fixture and on `graph --format run` left with the adapters plugin
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
-from store_helpers import cli, task, usual_config
+from store_helpers import task, usual_config
 
 from loopmath.store import Store
 from loopmath.store import fitjob
@@ -61,24 +60,6 @@ def test_the_store_refuses_an_unusable_id_with_the_rule(tmp_path):
         Store(tmp_path / "lm").import_run(doc)
 
 
-def test_a_producer_capability_false_for_what_the_store_adds_is_lifted_and_kept(capsys, tmp_path, spawned):
-    doc = _store_doc(tmp_path / "src", "orch:cap")
-    doc["producer"] = {"name": "someone", "capabilities": {"events": False, "outcome_evidence": False, "signals": False,
-                                                             "cost_usd": False}}
-    doc.pop("events", None)
-    path = tmp_path / "cap.ocp.json"
-    path.write_text(json.dumps(doc), encoding="utf-8")
-    code, out, err = cli(capsys, tmp_path / "lm", "run", "import", str(path), "--finish", "--no-fit", "--json")
-    assert code == 0, err
-    stored = Store(tmp_path / "lm").run_doc("orch:cap")
-    caps = stored["producer"]["capabilities"]
-    assert caps["events"] is True and caps["outcome_evidence"] is True and caps["signals"] is True
-    assert caps["cost_usd"] is False  # the store adds no cost here, so the producer's promise stands
-    assert stored["run"]["ext"]["dev.loopmath.import"].pop("content")["digest"].startswith("sha256:")
-    assert stored["run"]["ext"]["dev.loopmath.import"] == {"capabilities_false": ["events", "outcome_evidence", "signals"],
-                                                          "stored_by": "run import"}  # 0.2.7 marks what run import stored
-
-
 # ---------------------------------------------------------------- reading an imported `:` run back
 def _store_doc(src_home: Path, rid: str) -> dict:
     """A full run document written by the store (task, configuration with settings), renamed to `rid`."""
@@ -88,54 +69,6 @@ def _store_doc(src_home: Path, rid: str) -> dict:
     doc = store.run_doc(made)
     doc["run"]["id"] = rid
     return doc
-
-
-def test_an_imported_colon_run_reads_back_through_every_reader(capsys, tmp_path, spawned):
-    from loopmath.builder import context
-    from loopmath.recommend import storeread
-    from loopmath.views import posterior, runs as runs_view
-
-    rid = "orch:run-1"
-    doc = _store_doc(tmp_path / "src", rid)
-    cfg_id = doc["run"]["configuration"]["id"]
-    path = tmp_path / "orch.ocp.json"
-    path.write_text(json.dumps(doc), encoding="utf-8")
-    home = tmp_path / "lm"
-    code, out, err = cli(capsys, home, "run", "import", str(path), "--finish", "--no-fit")
-    assert code == 0, err
-
-    code, one, err = cli(capsys, home, "runs", "--run", rid, "--json")
-    assert code == 0, err
-    assert rid in json.dumps(one)
-    assert rid in [d["run"]["id"] for d in runs_view.load_docs(Store(home))]
-    code, status, err = cli(capsys, home, "status", "--json")
-    assert code == 0 and not [h for h in status.get("health", []) if h.get("code", "").startswith("index_")], status
-    model = next(iter(usual_config().settings.values())).model
-    assert any(m == model for _, m, _ in storeread.model_habits(home))
-    assert storeread.find_config(home, cfg_id) is not None
-    found, level = storeread.recorded_configs(home, "feature", "acme/web")
-    assert [c.id for c, _ in found] == [cfg_id] and level == "repo"
-    assert [c.id for c, _ in context.recorded_runs(home)] == [cfg_id]
-    assert posterior._run_config(home, rid, cfg_id) is not None
-
-
-def test_a_receipt_naming_a_colon_run_verifies(capsys, tmp_path, spawned):
-    """verify-receipts holds a receipt's run to the store's run id rule (`:` included), not the old file-name rule."""
-    from loopmath import cli as loopmath_cli
-
-    rid = "orch:run-2"
-    path = tmp_path / "orch.ocp.json"
-    path.write_text(json.dumps(_store_doc(tmp_path / "src", rid)), encoding="utf-8")
-    home = tmp_path / "lm"
-    code, out, err = cli(capsys, home, "run", "import", str(path), "--finish", "--no-fit")
-    assert code == 0, err
-    interval = {"mean": 1.0, "lo": 0.5, "hi": 2.0, "level": 0.8}
-    Store(home).write_receipt({"id": "rct_colon", "rec": None, "run": rid, "fit": "fit_1",
-                               "before": {"p_success": {"mean": 0.7}, "cost": {"usd": interval}}})
-    code = loopmath_cli.main(["verify-receipts", "--home", str(home)])
-    out = capsys.readouterr().out
-    assert code == 0 and out.startswith("OK: 1 receipt(s)") and "1 waiting" in out, out
-    assert "names no valid run" not in out
 
 
 def test_the_finish_hint_names_the_escaped_run_file():

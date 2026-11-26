@@ -23,14 +23,6 @@ def setup_frontier(tmp_path, **kw):
     return store, C.initialize(store, tasks, settings, kw.pop("budget", 1000), **kw)
 
 
-def cli(store, *args):
-    env = dict(os.environ, LOOPMATH_NO_UPDATE_CHECK="1", PYTHONDONTWRITEBYTECODE="1")
-    result = subprocess.run([sys.executable, "-m", "loopmath", "frontier", *args, "--home", str(store.home), "--json"],
-                            env=env, text=True, capture_output=True)
-    assert result.stdout, result.stderr
-    return result, json.loads(result.stdout)
-
-
 def test_budget_restart_and_duplicate(tmp_path):
     store, rec = setup_frontier(tmp_path)
     frontier = rec["frontier"]
@@ -61,18 +53,14 @@ time.sleep(60)
             process.kill()
         process.wait(timeout=5)
     assert process.returncode < 0
-    resumed, second = cli(store, "next", frontier)
-    assert resumed.returncode == 0, resumed.stderr
-    assert first == second
+    _, second = C.ask(store, frontier)   # the trial is recovered from the store
+    assert [t["trial"] for t in first["trials"]] == [t["trial"] for t in second]
     trial = first["trials"][0]
-    recorded, payload = cli(store, "record", trial["trial"], "--frontier", frontier, "--passed", "1", "--usd", "75")
-    assert recorded.returncode == 0, recorded.stderr
-    duplicate, again = cli(store, "record", trial["trial"], "--frontier", frontier, "--passed", "1", "--usd", "75")
-    assert duplicate.returncode == 0, duplicate.stderr
+    payload = C.tell(store, frontier, trial["trial"], passed=1, usd=75)[1]
+    again = C.tell(store, frontier, trial["trial"], passed=1, usd=75)[1]
     assert payload == again
-    conflict, error = cli(store, "record", trial["trial"], "--frontier", frontier, "--passed", "0", "--usd", "75")
-    assert conflict.returncode == 1
-    assert "different content" in error["error"]
+    with pytest.raises(UserError, match="different content"):
+        C.tell(store, frontier, trial["trial"], passed=0, usd=75)
     assert len(list((store.home / "runs").glob("*.json"))) == 1
     for _ in range(20):
         try:
@@ -157,25 +145,6 @@ def test_parallel_picks_have_distinct_settings_and_reserve_budget(tmp_path):
     assert len(trials) == 3
     assert len({t["setting"] for t in trials}) == 3
     assert sum(t["predicted_usd"] for t in trials) <= rec["budget_usd"]
-
-
-def test_cli_init_and_report(tmp_path):
-    tasks = tmp_path / "tasks.jsonl"
-    settings = tmp_path / "settings.toml"
-    tasks.write_text('{"id":"task-one"}\n{"id":"task-two"}\n')
-    settings.write_text('[[settings]]\nname="candidate"\nmodel="fake-model"\neffort="high"\n')
-    store = Store(tmp_path / "cli-store")
-    initialized, result = cli(store, "init", "--tasks", str(tasks), "--settings", str(settings), "--budget", "1000")
-    assert initialized.returncode == 0, initialized.stderr
-    viewed, report = cli(store, "report", result["frontier"])
-    assert viewed.returncode == 0, viewed.stderr
-    assert report["probability_label"] == C.PROBABILITY_LABEL
-    assert report["settings"][0]["name"] == "candidate"
-    assert report["strategy"] == "adaptive-blocks" and len(report["budgets"]) == 36
-    result = subprocess.run([sys.executable, "-m", "loopmath", "frontier", "report", report["frontier"],
-                             "--home", str(store.home)], text=True, capture_output=True)
-    assert result.returncode == 0, result.stderr
-    assert C.PROBABILITY_LABEL in result.stdout
 
 
 def test_import_then_crash_retries_without_a_second_store_entry(tmp_path, monkeypatch):

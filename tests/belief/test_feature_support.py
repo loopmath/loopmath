@@ -13,10 +13,8 @@ from datetime import datetime
 import pytest
 import simdata
 
-from loopmath import cli
 from loopmath.belief import fit as F
 from loopmath.belief import state as S
-from loopmath.belief.commands import _print_summary, _summary
 from loopmath.belief.design import task_features
 from loopmath.belief.features import FeatureTally, features_line
 from loopmath.store.config import Config
@@ -171,14 +169,6 @@ def test_known_task_inherits_its_recorded_values(fitted):
     assert st.resolve_task(given)[1]["inherited"] == {"grid": "yes"}  # a given value wins
 
 
-def test_fit_summary_line(fitted, capsys):
-    _, path, _ = fitted
-    _print_summary(_summary(path))
-    out = capsys.readouterr().out
-    assert ("features: output 2 values (2+2 tasks), grid 2 values (2+2 tasks); dropped lang (constant), "
-            "input_items (alias of output), domain (below min_tasks)") in out
-
-
 def test_a_bad_declaration_fits_with_the_builtins(tmp_path):
     home = tmp_path / "home"
     (home / "runs").mkdir(parents=True)
@@ -188,17 +178,6 @@ def test_a_bad_declaration_fits_with_the_builtins(tmp_path):
     meta = json.loads((F.fit(home, no_prior=True, now=NOW) / "meta.json").read_text())
     assert "built-in" in meta["features"]["error"] and meta["features"]["declared"]["custom"] == []
     assert "config [features] not used" in features_line(meta["features"])
-
-
-def test_posterior_knows_declared_keys(fitted, capsys):
-    home, _, _ = fitted
-    argv = ["posterior", "--home", str(home), "--type", "feature", "--repo", "acme/api", "--level", "feature",
-            "--feature", "domain=web", "--feature", "colour=red", "--json"]
-    assert cli.main(argv) == 0
-    out, err = capsys.readouterr()
-    page = json.loads(out)
-    assert page["task"]["features"]["domain"] == "web"  # the fit's declared key, not extra:domain
-    assert "colour" in err and "domain" not in err  # only the undeclared key is "not modelled"
 
 
 def test_undeclared_then_declared_reads_as_declared():

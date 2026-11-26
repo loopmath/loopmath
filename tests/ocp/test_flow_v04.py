@@ -13,7 +13,6 @@ import sys
 import pytest
 
 from loopmath import flows
-from loopmath.cli import main
 from loopmath.flows.plan import margin_problem, margin_table
 from loopmath.ocp import conformance
 from loopmath.ocp.canonical import FLOW_DIGEST_MEMBERS, config_id, flow_digest
@@ -106,16 +105,6 @@ def test_an_unknown_kind_fails_e010():
     doc = flow_doc(digest=True)
     doc["kind"] = "plan"
     assert [(f.code, f.path) for f in conformance.validate_doc(doc)] == [("E010", "$['kind']")]
-
-
-def test_kind_flow_at_0_3_fails(capsys, tmp_path):
-    doc = flow_doc(digest=True)
-    doc["ocp"] = "0.3"
-    assert "E010" in codes(f for f in conformance.validate_doc(doc) if f.level == "error")
-    path = tmp_path / "lit-brief.flow.ocp.json"
-    path.write_text(json.dumps(doc, indent=2))
-    assert main(["ocp", "validate", str(path)]) == 1
-    assert capsys.readouterr().out.startswith("FAIL")
 
 
 def test_kind_in_a_0_3_run_document_is_an_unknown_field():

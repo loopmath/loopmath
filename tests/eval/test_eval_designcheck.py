@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 
 import itertools
 
@@ -13,11 +11,9 @@ from scipy.special import ndtr
 from scipy.stats import hypergeom
 from scipy.stats import t as student_t
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import designcheck as DC
 from loopmath.eval import fitfile as F
-from loopmath.eval import quality as Q
 from loopmath.eval import testing
 
 DEPTH = 2          # final/depth in the example rubric: linear, 0 to 10
@@ -749,48 +745,3 @@ def test_readings_that_share_an_input_are_not_counted_as_independent(tmp_path):
     assert 3 <= flagged <= 16, flagged
     assert np.std(ratios) == pytest.approx(1.0, abs=0.2), np.std(ratios)
     assert np.mean(np.abs(plain) > 1.645) > 0.25 and np.std(plain) > 1.4
-
-
-# ---------------------------------------------------------------------------------------------------
-# Through `eval value --check design`
-
-def run_json(capsys, *argv):
-    code = cli.main(["eval", "value", *argv, "--json"])
-    captured = capsys.readouterr()
-    return code, (json.loads(captured.out) if captured.out else None), captured.err
-
-
-def test_value_command_runs_the_check(tmp_path, capsys):
-    built, rows, labels = build_study(tmp_path, shift=-0.15)
-    C.write_lines(tmp_path / C.SCORES_FILE, C.SCHEMA_SCORES, rows)
-    plan_path = C.write_document(tmp_path / "labels.json", labels)
-    value = str(C.write_document(tmp_path / "value.json", testing.example_value()))
-    code, out, err = run_json(capsys, str(built.path), "--value", value, "--check", "design", "--labels",
-                              str(plan_path), "--seed", "3")
-    # the fit file of this test records no input files, so the scores file is new to it
-    assert code == 0 and out["warnings"] == ["scores: scores.jsonl was not read by the earlier stage"]
-    assert err == "warning: scores: scores.jsonl was not read by the earlier stage\n"
-    assert out["design_check"] == json.loads(json.dumps(DC.check(built.fit, rows, [labels], seed=3,
-                                                                 plan_names=["labels.json"])))
-    assert out["design_check"]["flagged"] == 1 and out["options"]["check"] == "design"
-    assert sorted(out["inputs"]) == ["draws", "fit", "labels-1", "scores", "value"]
-    assert list(out).index("design_check") == list(out).index("comparisons") + 1
-    assert cli.main(["eval", "value", str(built.path), "--value", value, "--check", "design", "--labels",
-                     str(plan_path), "--seed", "3"]) == 0
-    text = capsys.readouterr().out
-    assert "design-based check (90% intervals, scores on 0 to 1): 1 of 3 cells flagged" in text
-    assert "FLAGGED" in text and text.count("FLAGGED") == 1
-    # `designcheck.run` is `eval value` with the check on
-    args = argparse.Namespace(fit=str(built.path), value=value, labels=[str(plan_path)], seed=3, json=True,
-                              check=None, reference=None, study=None, strict=False, allow_unconverged=False)
-    assert DC.run(args) == 0 and args.check == "design"
-    assert json.loads(capsys.readouterr().out)["design_check"] == out["design_check"]
-    # without scores.jsonl there is nothing to check
-    other = tmp_path / "other"
-    other.mkdir()
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--check", "design", "--labels",
-                            str(plan_path), "--study", str(other))
-    assert code == 1 and out["error"].startswith("scores.jsonl: no such file")
-    code, out, _ = run_json(capsys, str(built.path), "--value", value, "--check", "design", "--labels",
-                            str(tmp_path / "none.json"))
-    assert code == 1 and out["error"].startswith("none.json: no such file")

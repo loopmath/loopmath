@@ -15,7 +15,6 @@ from loopmath.belief import design as D
 from loopmath.belief import fit as F
 from loopmath.belief import state as S
 from loopmath.types import Configuration, Task
-from loopmath.views.posterior import build_view
 
 NOW = datetime.fromisoformat("2026-09-25T14:00:00-07:00")
 API = "acme/api"  # every run in this repo is timeboxed at 2 h
@@ -111,39 +110,6 @@ def test_a_timebox_shrinks_the_effort_ladder_by_the_constant(timeboxed):
 
 # ---------------------------------------------------------------- seeded from the input
 
-def _view(home, monkeypatch_now="2026-09-25T14:05:00-07:00"):
-    state = S.load_latest(home)
-    data = build_view(state, home=home, now=monkeypatch_now, target_rule="perf>=2100")
-    return json.dumps(data, sort_keys=True, indent=1)
-
-
-def test_two_fits_of_the_same_data_give_byte_identical_posterior_json(tmp_path, monkeypatch):
-    docs = _docs(80, seed=62)
-    monkeypatch.setattr(F.time, "monotonic", lambda: 0.0)  # the fit's own wall time is in the view
-    views = []
-    for i in range(2):
-        home = _home(tmp_path / f"h{i}", docs)
-        F.fit(home, no_prior=True, now=NOW)
-        views.append(_view(home))
-    assert views[0] == views[1]
-    a, b = (S.load_latest(tmp_path / f"h{i}" / "home") for i in range(2))
-    assert a.seed_key == b.seed_key and len(a.seed_key) == 64
-    assert all(a.heads[h].seed == b.heads[h].seed for h in a.heads)
-
-
-def test_a_refit_in_the_same_home_changes_only_the_fit_id(tmp_path, monkeypatch):
-    docs = _docs(80, seed=63)
-    home = _home(tmp_path, docs)
-    monkeypatch.setattr(F.time, "monotonic", lambda: 0.0)
-    views = []
-    for now in (NOW, datetime.fromisoformat("2026-09-25T14:10:00-07:00")):
-        F.fit(home, no_prior=True, now=now)
-        views.append(json.loads(_view(home)))
-    assert views[0]["fit"]["id"] != views[1]["fit"]["id"]
-    for v in views:
-        v.pop("fit")
-    assert views[0] == views[1]
-
 
 def test_other_data_or_settings_give_another_seed(tmp_path):
     docs = _docs(80, seed=64)
@@ -168,14 +134,6 @@ def test_a_fit_before_0_2_1_keeps_its_fit_id_seed(timeboxed):
     assert old.heads["cost"].seed_key == old.fit_id
 
 
-def _recommend(capsys, home, fit_id):
-    from loopmath import cli
-    argv = ["recommend", "--home", str(home), "--type", "feature", "--repo", API, "--target", "perf>=2100",
-            "--fit", fit_id, "--json"]
-    assert cli.main(argv) == 0
-    return json.loads(capsys.readouterr().out)
-
-
 def _strip(doc, drop=("rec", "id", "created_at", "at", "age_s", "seconds")):
     """A recommendation without what names or times this call and its fit (the made-up task id too)."""
     if isinstance(doc, dict):
@@ -183,24 +141,6 @@ def _strip(doc, drop=("rec", "id", "created_at", "at", "age_s", "seconds")):
     if isinstance(doc, list):
         return [_strip(v) for v in doc]
     return doc
-
-
-def _same_question(rec):
-    return _strip(json.loads(json.dumps(rec).replace(rec["task"]["id"], "tsk_asked")))
-
-
-def test_a_refit_gives_the_same_recommendation(tmp_path, monkeypatch, capsys):
-    """`recommend` asks the belief about a task whose id is a hash of the question; it hashes the
-    fit's seed key, not its id, so two fits of the same data give the same chances and costs."""
-    monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("LOOPMATH_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr(F.time, "monotonic", lambda: 0.0)
-    home = _home(tmp_path, _docs(80, seed=65))
-    fits = [F.fit(home, no_prior=True, now=now).name
-            for now in (NOW, datetime.fromisoformat("2026-09-25T14:10:00-07:00"))]
-    recs = [_recommend(capsys, home, f) for f in fits]
-    assert fits[0] != fits[1] and [r["fit"]["id"] for r in recs] == fits
-    assert _same_question(recs[0]) == _same_question(recs[1])
 
 
 def test_the_question_key_is_the_seed_key_else_the_fit_id(timeboxed):

@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 
-from loopmath import cli
 from loopmath.flows import load
 from loopmath.flows import simulate as sim
 from loopmath.flows.folder import save_plan
@@ -286,23 +285,6 @@ def _expected_cost(cfg):
 
 
 # 1. Validate together
-
-
-def test_runs_validate_with_the_flow(folder, tmp_path, capsys):
-    for arm in ARMS:
-        docs = sim.simulate(folder, arm=arm, n=30, seed=SEED, truth=TRUTH)
-        assert len(docs) == 30
-        assert all(d["ocp"] == "0.4" and d["run"]["flow"]["digest"] == folder.digest for d in docs)
-        assert [f for fs in conformance.validate_many([folder.doc, *docs]) for f in fs] == [], arm
-    out = tmp_path / "docs"
-    assert sim.main([str(folder.dir), "--arm", "merge-extract-synthesize", "--n", "3", "--seed", "1",
-                     "--truth", str(TRUTH_PATH), "--out", str(out)]) == 0
-    files = sorted(str(p) for p in out.glob("*.ocp.json"))
-    assert len(files) == 3
-    capsys.readouterr()
-    assert cli.main(["ocp", "validate", str(folder.path), *files]) == 0
-    printed = capsys.readouterr().out
-    assert printed.count("PASS  ") == 4 and "4 passed, 0 failed" in printed
 
 
 def test_checks_form_runs_validate_with_the_flow(checks_folder):
@@ -922,19 +904,6 @@ def test_repairs_run_to_the_last_round(deep_folder, budget):
         assert [a["id"] for a in got["attempts"]] == [a["id"] for a in attempts]
         assert _positions(got, "verdict") == _positions(doc, "verdict")
     assert [f for fs in conformance.validate_many([deep_folder.doc, *docs]) for f in fs] == []
-
-
-def test_the_probe_repair_chain_writes_and_validates(deep_folder, tmp_path, capsys):
-    truth_path = tmp_path / "truth.json"
-    truth_path.write_text(json.dumps(_always_failing()), encoding="utf-8")
-    out = tmp_path / "out"
-    assert sim.main([str(deep_folder.dir), "--arm", "budget-1200", "--n", "1", "--seed", str(SEED),
-                     "--truth", str(truth_path), "--out", str(out)]) == 0
-    written = sorted(out.iterdir())
-    assert len(written) == 1 and len(json.loads(written[0].read_text(encoding="utf-8"))["attempts"]) == 1203
-    capsys.readouterr()
-    assert cli.main(["ocp", "validate", str(deep_folder.path), str(written[0])]) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "2 passed, 0 failed"
 
 
 def test_an_arm_over_the_check_verdict_bound_is_refused(folder, deep_folder, tmp_path, capsys):

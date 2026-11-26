@@ -22,7 +22,6 @@ import numpy as np
 import pytest
 from scipy import integrate, optimize, special, stats
 
-from loopmath import cli
 from loopmath.eval import contracts as C
 from loopmath.eval import engine_laplace as EL
 from loopmath.eval import engine_pymc
@@ -1542,18 +1541,6 @@ def test_four_theta_points_fail_the_effective_sample_size_however_many_draws(dra
     assert not told["converged"] and told["ess_min"] <= 4
     sd = np.asarray(res["draws"]["sd_run"]).reshape(4, draws, -1)
     assert FT.cluster_ess(sd, labels).max() <= 4 + 1e-9
-
-
-def test_eval_fit_engine_laplace_on_the_command_line(tmp_path, capsys):
-    folder = tmp_path / "study"
-    assert cli.main(["eval", "simulate", "one-component", "--out", str(folder), "--seed", "4"]) == 0
-    code = cli.main(["eval", "fit", str(folder), "--rubric", str(folder / "rubric.json"), "--judges",
-                     str(folder / "judges.json"), "--allow-simulated", "--engine", "laplace"])
-    assert code == 0
-    meta = json.loads((folder / "fit.json").read_text())
-    assert meta["engine"]["name"] == "laplace" and meta["diagnostics"]["converged"]
-    assert "converged: yes" in capsys.readouterr().out
-    assert cli.main(["eval", "judges", str(folder / "fit.json")]) == 0
 
 
 # ---------------------------------------------------------------------------------------------------

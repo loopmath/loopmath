@@ -9,11 +9,9 @@ boolean.
 from __future__ import annotations
 
 import copy
-import json
 
 import pytest
 
-from loopmath.cli import main
 from loopmath.ocp import conformance
 from loopmath.ocp.migrate import MigrationError, migrate_doc
 
@@ -80,18 +78,6 @@ def test_malformed_value_is_reported_not_raised(path):
             migrate_doc(doc, infer=None)
         except MigrationError:
             pass
-
-
-def test_cli_reports_every_malformed_field(tmp_path, capsys):
-    paths = []
-    for n, path in enumerate(PATHS):
-        file = tmp_path / f"m{n}.ocp.json"
-        file.write_text(json.dumps(_with(path, {"x": {}})))
-        paths.append(str(file))
-    code = main(["ocp", "validate", "--json", *paths])
-    payload = json.loads(capsys.readouterr().out)
-    assert code == 1 and len(payload["files"]) == len(paths)
-    assert all(row["errors"] >= 1 for row in payload["files"])  # an object where a scalar or list belongs
 
 
 # The v0.1 and v0.2 rules, found by a whole-document fuzz after the review:

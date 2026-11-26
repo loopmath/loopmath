@@ -14,7 +14,6 @@ from datetime import datetime
 import pytest
 import simdata
 
-from loopmath import cli
 from loopmath.belief import fit as F
 from loopmath.belief.design import data_source, parse_run, task_from_doc
 
@@ -106,35 +105,3 @@ def test_documents_given_directly_still_read_their_label(tmp_path, docs):
     store, _ = docs
     meta = _meta(F.fit(tmp_path, docs=store[:30], no_prior=True, now=NOW))
     assert meta["runs_by_source"] == {"rq1": 30} and meta["user_labels"] == {}
-
-
-def test_fit_says_the_overlap_once_with_the_count(tmp_path, docs, monkeypatch, capsys):
-    store, shipped = docs
-    home = _home(tmp_path, store)
-    bundle = _bundle(tmp_path, shipped)
-    real = F.fit
-    monkeypatch.setattr(F, "fit", lambda h, **kw: real(h, bundle_dir=bundle, benchmarks=tmp_path / "none.toml", **kw))
-    assert cli.main(["fit", "--home", str(home), "--without", "rq1"]) == 0
-    out = capsys.readouterr().out
-    assert f"runs: 0 prior, {N_STORE} yours (user {N_STORE}; yours labelled rq1 {N_STORE})" in out
-    note = f"{N_SHARED_IDS} of your runs are also in the shipped rq1 prior (same runs): fits use your copies"
-    assert out.count(note) == 1
-    assert f"without rq1 ({N_SHARED_IDS + N_BUNDLE_ONLY}: left out by --without)" in out
-    assert "recommend and posterior now read it" in out.splitlines()[0]
-
-
-def test_without_a_name_that_is_only_a_store_label_is_refused_with_a_hint(tmp_path, capsys):
-    docs, _ = simdata.simulate(12, seed=33, source="mylab", prefix="run_ml")
-    home = _home(tmp_path, docs)
-    assert cli.main(["fit", "--home", str(home), "--no-prior", "--without", "mylab"]) == 2
-    err = capsys.readouterr().err
-    assert "unknown source mylab; known: " in err
-    assert "mylab is only a label on runs in your store, which are always the source user" in err
-
-
-def test_fit_help_says_it_replaces_the_fit_recommend_and_posterior_read(capsys):
-    with pytest.raises(SystemExit):
-        cli.main(["fit", "--help"])
-    out = " ".join(capsys.readouterr().out.split())
-    assert "a new fit replaces the one recommend and posterior read" in out
-    assert "--fit ID" in out and "never your own runs" in out

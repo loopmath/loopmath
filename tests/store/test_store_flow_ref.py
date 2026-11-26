@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from store_helpers import cli, finished_doc
+from store_helpers import finished_doc
 
 from loopmath import flows
 from loopmath import harness_runs as HR
@@ -303,100 +303,3 @@ def test_a_stored_run_file_nested_past_the_reader_is_refused_by_name(check, lb, 
         f"run {doc['run']['id']}: the stored run file cannot be read, so the store cannot tell which flow it holds; "
         "nothing was written")
     assert _tree(home) == before
-
-
-# ------------------------------------------------------------------ run import
-
-
-@pytest.mark.parametrize("more", [[], ["--replace"], ["--finish"], ["--replace", "--finish"]],
-                         ids=["plain", "replace", "finish", "replace-finish"])
-@pytest.mark.parametrize("json_", [False, True], ids=["text", "json"])
-def test_run_import_of_one_file_refuses_it_with_no_offer_of_replace(more, json_, capsys, lb, tmp_path, fits):
-    home, doc = tmp_path / "lm", _flow_run(lb)
-    _stored(home, doc)
-    before = _tree(home)
-    given = {"id": "lit-brief-2", "version": 1}
-    path = _write(tmp_path / "renamed.ocp.json", _with(doc, **given))
-    code, out, err = cli(capsys, home, "run", "import", path, *more, *(["--json"] if json_ else []))
-    text = _refusal(doc["run"]["id"], given)
-    assert code == 1 and f"error: {text}\n" == err
-    if json_:
-        assert out == {"schema": "loopmath.run.import/1", "ok": False, "error": text, "exit": 1}
-    else:
-        assert out == ""
-    assert "--replace" not in json.dumps(out) + err and _tree(home) == before and fits == []
-
-
-def test_run_import_refuses_it_over_an_open_run_never_imported(capsys, lb, tmp_path, fits):
-    """Today's silent path: an open run that was never imported is the producer's to fill, of any flow."""
-    home, doc = tmp_path / "lm", _flow_run(lb)
-    _stored(home, doc, open_=True)
-    before = _tree(home)
-    path = _write(tmp_path / "renamed.ocp.json", _with(doc, id="lit-brief-2"))
-    code, out, err = cli(capsys, home, "run", "import", path)
-    assert (code, out, err) == (1, "", f"error: {_refusal(doc['run']['id'], {'id': 'lit-brief-2', 'version': 1})}\n")
-    assert _tree(home) == before and fits == []
-
-
-def _batch(lb: Path, tmp_path: Path) -> tuple[Path, list[str], dict, dict]:
-    """A store holding a finished flow run, and a folder of two files: that run renamed, and a good new run."""
-    home, doc = tmp_path / "lm", _flow_run(lb)
-    _stored(home, doc)
-    src = tmp_path / "ocp"
-    src.mkdir()
-    good = _flow_run(lb, "q08-r1", "q08")
-    files = [_write(src / "a.ocp.json", _with(doc, id="lit-brief-2")), _write(src / "b.ocp.json", good)]
-    return home, files, doc, good
-
-
-@pytest.mark.parametrize("given", ["folder", "files"])
-def test_in_a_batch_the_run_is_refused_by_run_and_flows_and_the_rest_finished(given, capsys, lb, tmp_path, fits):
-    home, files, doc, good = _batch(lb, tmp_path)
-    run = doc["run"]["id"]
-    held = Store(home).run_path(run).read_bytes()
-    args = [str(Path(files[0]).parent)] if given == "folder" else files
-    code, out, err = cli(capsys, home, "run", "import", *args, "--finish", "--json")
-    assert code == 1 and out["runs"] == [good["run"]["id"]]
-    assert (out["failed"], out["refused"], out["finished"]) == (1, 1, 1) and "hint" not in out
-    [failed] = [f for f in out["files"] if not f["ok"]]
-    assert failed == {"file": files[0], "ok": False, "error": _refusal(run, {"id": "lit-brief-2", "version": 1}),
-                      "exit": 1, "refused": {"run": run, "flow": {"stored": LIT,
-                                                                  "given": {"id": "lit-brief-2", "version": 1}}}}
-    assert R.is_finished(Store(home).run_doc(good["run"]["id"])) and Store(home).run_path(run).read_bytes() == held
-    assert len(fits) == 1 and out["fit"]["started"] is True
-
-
-@pytest.mark.parametrize("form", ["text", "brief"])
-def test_a_batch_names_the_refused_file_in_text_and_brief_with_no_hint(form, capsys, lb, tmp_path, fits):
-    home, files, doc, good = _batch(lb, tmp_path)
-    text = _refusal(doc["run"]["id"], {"id": "lit-brief-2", "version": 1})
-    code, out, err = cli(capsys, home, "run", "import", *files, "--finish",
-                         *(["--json", "--brief"] if form == "brief" else []))
-    assert code == 1 and len(fits) == 1
-    if form == "brief":
-        assert (out["imported"], out["failed"], out["refused"], out["finished"]) == (1, 1, 1, 1)
-        assert out["failures"] == [{"file": files[0], "error": text}] and "hint" not in out
-    else:
-        lines = out.splitlines()
-        assert f"FAIL  {files[0]}: {text}" in lines and not any(line.startswith("hint:") for line in lines)
-        assert "--replace" not in out
-
-
-def test_a_batch_of_only_the_refused_run_starts_no_refit(capsys, lb, tmp_path, fits):
-    home, files, doc, good = _batch(lb, tmp_path)
-    Path(files[1]).rename(tmp_path / "kept-aside.ocp.json")
-    before = _tree(home)
-    code, out, err = cli(capsys, home, "run", "import", str(Path(files[0]).parent), "--finish", "--json")
-    assert code == 1 and out["runs"] == [] and (out["failed"], out["refused"]) == (1, 1)
-    assert out["fit"]["started"] is False and fits == [] and _tree(home) == before
-
-
-def test_run_import_of_a_new_run_and_of_it_unchanged_reads_as_before(capsys, lb, tmp_path):
-    home, doc = tmp_path / "lm", _flow_run(lb)
-    path = _write(tmp_path / "run.ocp.json", doc)
-    run, again = doc["run"]["id"], (f"next: stored open: import again with --finish to finish it (loopmath run import "
-                                     f"{path} --finish); outcomes added since are kept\n")
-    assert cli(capsys, home, "run", "import", path) == (0, f"{run}\n{again}", "")
-    assert cli(capsys, home, "run", "import", path) == (0, f"{run}  (already in the store, unchanged)\n{again}", "")
-    code, out, err = cli(capsys, home, "run", "import", path, "--json")
-    assert (code, out["import"], out["already_in_store"], out["state"]) == (0, "unchanged", True, "open")

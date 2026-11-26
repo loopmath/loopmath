@@ -9,9 +9,6 @@ adds `comparison.decided`, true only when P(better) decided.
 from __future__ import annotations
 
 from loopmath.compare import Observation, paired
-from tests.compare.test_check_change_cli import (ARMS, home, import_rows, lm, record,  # noqa: F401  (home: fixture)
-                                                 status_both_ways, tasks_file)
-from tests.compare.test_compare_paired import verdict_rows
 
 
 def _arms(n: int, usd_b: float = 0.5, usd_c: float = 0.5, ok_c: bool = True):
@@ -35,47 +32,3 @@ def test_a_decision_on_the_evidence_is_decided():
     assert (reject.verdict, reject.stop, reject.decided) == ("reject", "decided", True)
     more = paired(*_arms(1), rule="tests", max_pairs=24, seed=1, lookahead=False)
     assert (more.verdict, more.stop, more.decided) == ("more", None, False)
-
-
-def test_status_at_the_cap_says_not_decided_and_names_the_flag(home, tmp_path, capsys):
-    code, out, err = lm(capsys, "check-change", "start", "--base", "A", "--cand", "B", "--tasks",
-                        str(tasks_file(tmp_path, 1)), "--json")
-    assert code == 0, err
-    chk = out["check"]
-    record(capsys, home, chk, "cand", "pass")
-    record(capsys, home, chk, "base", "pass")
-    st, text = status_both_ways(capsys, chk)
-    cmp = st["comparison"]
-    assert (cmp["verdict"], cmp["stop"], cmp["decided"]) == ("reject", "cap", False)
-    line = text.splitlines()[1]
-    assert line.startswith("not decided: the cap of 1 pair came first, the base stays (to go on, start a longer "
-                           "check with --n or --tasks)  P(better) "), text
-    assert "verdict: reject" not in text and "max_pairs" not in text
-
-
-def test_from_runs_at_the_cap_names_max_pairs(home, tmp_path, capsys):
-    import_rows(capsys, tmp_path, *verdict_rows(3))
-    code, out, err = lm(capsys, "check-change", "from-runs", *ARMS, "--rule", "accepted", "--max-pairs", "3", "--json")
-    assert code == 0 and (out["comparison"]["stop"], out["comparison"]["decided"]) == ("cap", False), err
-    code, text, err = lm(capsys, "check-change", "from-runs", *ARMS, "--rule", "accepted", "--max-pairs", "3")
-    assert text.splitlines()[1].startswith("not decided: the cap of 3 pairs came first, the base stays (to go on, "
-                                           "record more pairs and raise --max-pairs)"), text
-
-
-def test_budget_stops_say_not_decided(home, tmp_path, capsys):
-    import_rows(capsys, tmp_path, *verdict_rows(3))  # 6 runs at $0.30 each
-    sel = (*ARMS, "--rule", "accepted", "--budget-usd", "0.5")
-    code, out, err = lm(capsys, "check-change", "from-runs", *sel, "--json")
-    assert (out["comparison"]["stop"], out["comparison"]["decided"]) == ("budget", False), err
-    code, text, err = lm(capsys, "check-change", "from-runs", *sel)
-    assert text.splitlines()[1].startswith("not decided: the budget is spent, the base stays  P(better)"), text
-
-
-def test_stop_text_for_each_stop():
-    from loopmath.compare.commands import stop_text
-
-    assert stop_text({"stop": "value"}) == "not decided: the next pairs are certified not worth their price, the base stays"
-    assert (stop_text({"stop": "budget", "budget_usd": 2.0, "spent_usd": 1.0})
-            == "not decided: the budget left is under one pair, the base stays")
-    assert stop_text({"stop": "decided", "verdict": "reject"}) == "verdict: reject"
-    assert stop_text({"stop": None, "verdict": "more"}) == "verdict: more"

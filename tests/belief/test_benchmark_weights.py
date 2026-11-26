@@ -86,24 +86,25 @@ def test_a_file_without_weights_reads_as_five(tmp_path):
     assert benchmark_weights(tmp_path / "missing.toml") == {} and benchmark_factors(tmp_path / "missing.toml") == []
 
 
-def test_fit_records_the_weights_and_reads_the_config_override(tmp_path):
-    from loopmath.cli import main
+def test_fit_records_the_weights_and_reads_the_config_override(tmp_path, monkeypatch):
+    from loopmath.cmd import main
 
     path = _write(tmp_path, _toml("weight = 2.0\n"))
     docs, _ = simdata.simulate(80, seed=71, source="live")
     home = tmp_path / "lm"
+    monkeypatch.setenv("LOOPMATH_HOME", str(home))
     meta = json.loads((F.fit(home, docs=docs, benchmarks=path, now=NOW, bundle_dir=tmp_path / "none")
                        / "meta.json").read_text())
     assert meta["options"]["benchmark_prior_weight"] is None
     assert meta["options"]["benchmark_weights"] == {"tb": 2.0, "tb-tokens": 5.0}
     assert len(meta["heads"]["success"]["factors"]) == 7  # the store level: one per result, the reference's too
-    assert main(["config", "set", "benchmark_prior_weight", "0", "--home", str(home)]) == 0  # off, offset ones too
+    assert main(["self", "config", "set", "benchmark_prior_weight", "0"]) == 0  # off, offset ones too
     meta = json.loads((F.fit(home, docs=docs, benchmarks=path, now=NOW, bundle_dir=tmp_path / "none")
                        / "meta.json").read_text())
     assert meta["options"]["benchmark_prior_weight"] == 0.0
     assert meta["options"]["benchmark_weights"] == {"tb": 0.0, "tb-tokens": 0.0}
     assert meta["heads"]["success"]["factors"] == [] and "tokens" not in meta["heads"]  # 0.2.8: tokens fit no head
-    assert main(["config", "set", "benchmark_prior_weight", "-1", "--home", str(home)]) != 0
+    assert main(["self", "config", "set", "benchmark_prior_weight", "-1"]) != 0
 
 
 def test_two_identical_fits_are_identical_and_an_older_fit_loads(tmp_path):

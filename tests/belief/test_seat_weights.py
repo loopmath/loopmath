@@ -169,16 +169,16 @@ def test_the_config_key_chooses_the_rule_and_follows_the_level_when_unset():
 
 
 def test_config_set_takes_the_two_values_and_refuses_another(tmp_path, capsys, monkeypatch):
-    from loopmath.cli import main
+    from loopmath.cmd import main
     from loopmath.store.config import CHOICES, KEYS
 
     assert CHOICES["belief.seat_weights"] == ("role", "average") and "belief.seat_weights" in KEYS
     monkeypatch.setenv("LOOPMATH_HOME", str(tmp_path))
     for value in ("average", "role"):
-        assert main(["config", "set", "belief.seat_weights", value]) == 0
+        assert main(["self", "config", "set", "belief.seat_weights", value]) == 0
         assert f'seat_weights = "{value}"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
     capsys.readouterr()
-    assert main(["config", "set", "belief.seat_weights", "writer"]) != 0
+    assert main(["self", "config", "set", "belief.seat_weights", "writer"]) != 0
     assert "belief.seat_weights" in capsys.readouterr().err
     assert 'seat_weights = "role"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
 
