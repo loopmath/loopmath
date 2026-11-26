@@ -1,0 +1,129 @@
+"""The lowest line that holds a wanted error rate, and the study's whole table with its checks.
+
+On the paths of one null cell (no candidate meets the goal), `lowest_line` finds the lowest line, on a fine grid, at
+and above which the share of decided paths that adopt a candidate is at most the wanted rate. The policy hands out
+the same runs whatever the line (`record.py`), so one set of paths gives the rate of every line.
+
+`study_table` puts the lines of every cell into the table (`table.py`), takes the larger line where two cells fall in
+one row, makes the rows grow with the candidates and the looks, then reads the table back on fresh seeds and on the
+other truths, and holds the pair test (`pairs.py`) beside it on the same paths.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path as FilePath
+from typing import Any, Iterable, Sequence
+
+import numpy as np
+
+from . import replay, study, table
+from .record import Path
+from .truths import Cell
+
+ALPHAS = table.ALPHAS
+GRID = tuple(sorted({round(1 - 10 ** x, 5) for x in np.linspace(-0.6, -4.0, 341)}))  # 0.749 to 0.9999
+
+
+def rate(paths: Sequence[Path], line: float) -> tuple[int, int]:
+    """False adopts and decided paths under one flat line."""
+    counted = replay.count(paths, replay.flat(line))
+    return counted.false_adopt, counted.decided
+
+
+def rates(paths: Sequence[Path], grid: Sequence[float] = GRID) -> list[tuple[float, int, int]]:
+    """(line, false adopts, decided paths) for every line of the grid."""
+    return [(line, *rate(paths, line)) for line in grid]
+
+
+def lowest_line(paths: Sequence[Path], alpha: float, grid: Sequence[float] = GRID,
+                found: Sequence[tuple[float, int, int]] | None = None) -> float:
+    """The lowest line of the grid at and above which every line of the grid adopts in at most `alpha` of the decided
+    paths. The top of the grid when none does. `found`: the `rates` of the paths, worked out once."""
+    best = grid[-1]
+    for line, wrong, decided in reversed(found if found is not None else rates(paths, grid)):
+        if decided and wrong > alpha * decided:
+            break
+        best = line
+    return best
+
+
+def looks_of(paths: Sequence[Path]) -> int:
+    """The looks a cell plans: the most `planned` any look of its paths states."""
+    return max((look["planned"] or 1 for p in paths for look in p.looks), default=1)
+
+
+def cell_lines(paths: Sequence[Path]) -> dict[str, float]:
+    """The lowest line of each wanted rate on a cell's paths."""
+    found = rates(paths)
+    return {f"{a:g}": lowest_line(paths, a, found=found) for a in ALPHAS}
+
+
+def pair_outcome(path: Path) -> str:
+    """What today's pair test says on a path: `adopt` at the first look where it would adopt, `reject` at the first
+    where it would reject, else `none`."""
+    for look in path.looks:
+        pair = look.get("pair")
+        if not pair or pair["p"] is None:
+            continue
+        if pair["adopt"]:
+            return "adopt"
+        if pair["p"] <= 1 - 0.95:
+            return "reject"
+    return "none"
+
+
+def yardstick(paths: Sequence[Path], rule: replay.Rule) -> dict[str, Any]:
+    """The pair test and the table's line on the same paths of two candidates."""
+    got = [replay.outcome(p, rule) for p in paths]
+    pair = [pair_outcome(p) for p in paths]
+    good = [bool(p.facts.meets) for p in paths]
+    return {"paths": len(paths), "with_good": sum(good),
+            "line_adopts": sum(o.verdict == "adopt" for o in got),
+            "pair_adopts": sum(x == "adopt" for x in pair),
+            "line_right": sum(o.verdict == "adopt" and o.candidate in p.facts.meets for o, p in zip(got, paths)),
+            "pair_right": sum(x == "adopt" and g for x, g in zip(pair, good)),
+            "both_adopt": sum(o.verdict == "adopt" and x == "adopt" for o, x in zip(got, pair))}
+
+
+def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int]]],
+                checks: Iterable[tuple[Cell, Sequence[int]]], power: Iterable[tuple[Cell, Sequence[int]]]
+                ) -> dict[str, Any]:
+    """The table of lines from the calibration cells written in `folder`, and what it gives on the checks."""
+    measured: list[dict[str, Any]] = []
+    for cell, seeds in calibration:
+        paths = study.read(folder, cell, seeds)
+        if not paths:
+            continue
+        measured.append({"cell": cell.to_dict(), "name": cell.name, "paths": len(paths), "looks": looks_of(paths),
+                         "lines": cell_lines(paths), "secs_mean": round(float(np.mean([p.secs for p in paths])), 2)})
+    lines = table.from_measured(measured)
+    rule = table.rule(lines, alpha=table.ALPHA)
+    flat = replay.flat(0.95)
+    out: dict[str, Any] = {"lines": lines, "measured": measured, "check": [], "power": [], "yardstick": []}
+    for name, cells in (("check", checks), ("power", power)):
+        for cell, seeds in cells:
+            paths = study.read(folder, cell, seeds)
+            if not paths:
+                continue
+            row = {"cell": cell.to_dict(), "name": cell.name, "looks": looks_of(paths),
+                   "table": replay.count(paths, rule).to_dict(), "flat_095": replay.count(paths, flat).to_dict()}
+            wrong, decided = row["table"]["false_adopt"], row["table"]["decided"]
+            row["false_adopt_range"] = [round(x, 4) for x in replay.wilson(wrong, decided)]
+            out[name].append(row)
+            if cell.n == 2 and cell.goal == "best_under_cost" and any(lk.get("pair") for p in paths for lk in p.looks):
+                out["yardstick"].append({"name": cell.name, **yardstick(paths, rule)})
+    return out
+
+
+def pooled_calibration(rows: Iterable[dict[str, Any]], key: str = "table") -> list[dict[str, Any]]:
+    """Stated against realised over several cells: the bands of `replay.BINS` added up."""
+    bands: dict[tuple[float, float], list[float]] = {}
+    for row in rows:
+        for band in row[key]["calibration"]:
+            held = bands.setdefault((band["from"], band["to"]), [0, 0, 0.0])
+            held[0] += band["verdicts"]
+            held[1] += band["right"]
+            held[2] += band["stated_mean"] * band["verdicts"]
+    return [{"from": lo, "to": hi, "verdicts": v, "right": r, "stated_mean": round(s / v, 4) if v else math.nan}
+            for (lo, hi), (v, r, s) in sorted(bands.items())]

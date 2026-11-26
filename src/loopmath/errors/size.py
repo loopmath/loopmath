@@ -1,0 +1,80 @@
+"""The size table: with the table of lines in place, how often a planted gain is found, by goal, number of candidates,
+gain and budget, and what that took in runs and dollars. `experiment size` reads it.
+
+A row is measured on the study's truths (`truths.py`, family `one_best`): one candidate better than the base by the
+gain, the others the same as the base; with `cheapest_within_margin`, one candidate as good and 30% cheaper. The
+budget is in blocks: one run of each candidate on one task. `found` is the share of experiments that adopted the
+better one.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path as FilePath
+from typing import Any, Iterable, Mapping, Sequence
+
+from . import replay, study, table
+from .truths import Cell
+
+DEFAULT_BLOCKS = 30  # an experiment that states no budget gets 30 blocks' worth of runs
+POWER = 0.8
+
+# Filled from the study (`tests/errors/errors_study.py size`): one row per goal, candidates, gain and budget.
+SIZE: list[dict[str, Any]] = []
+
+
+def size_table(folder: FilePath, cells: Iterable[tuple[Cell, Sequence[int]]]) -> list[dict[str, Any]]:
+    """The rows of the size table from the study's paths of planted gains, under the table of lines."""
+    rule = table.rule()
+    out = []
+    for cell, seeds in cells:
+        if cell.family != "one_best" or cell.engine != "real":
+            continue
+        paths = study.read(folder, cell, seeds)
+        if not paths:
+            continue
+        counted = replay.count(paths, rule).to_dict()
+        out.append({"goal": cell.goal, "candidates": cell.n, "form": cell.form,
+                    "gain": None if cell.goal == "cheapest_within_margin" else cell.gain,
+                    "blocks": cell.blocks or DEFAULT_BLOCKS, "runs": (cell.blocks or DEFAULT_BLOCKS) * cell.n,
+                    "paths": counted["paths"], "found": counted["found_rate"],
+                    "false_adopt": counted["false_adopt"], "runs_mean": counted["runs_mean"],
+                    "usd_mean": counted["usd_mean"]})
+    return sorted(out, key=lambda r: (r["goal"], r["candidates"], r["gain"] or 0, r["blocks"]))
+
+
+def advice(goal: str, candidates: int, gain: float | None, power: float = POWER,
+           rows: Sequence[Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """What the size table says for an experiment: its measured rows, and the fewest blocks that found the gain in at
+    least `power` of the experiments. The rows of the fewest measured candidates at or above `candidates`, and of the
+    largest measured gain at or below `gain` (a smaller gain needs more runs, so this errs long)."""
+    rows = list(SIZE if rows is None else rows)
+    mine = [r for r in rows if r["goal"] == goal]
+    out: dict[str, Any] = {"goal": goal, "candidates": candidates, "gain": gain, "power": power, "rows": [],
+                           "blocks": None, "runs": None, "why": None}
+    if not mine:
+        out["why"] = f"the size table holds no rows for {goal}"
+        return out
+    counts = sorted({r["candidates"] for r in mine})
+    near = next((c for c in counts if c >= candidates), None)
+    if near is None:
+        out["why"] = f"the size table holds at most {counts[-1]} candidates"
+        return out
+    mine = [r for r in mine if r["candidates"] == near]
+    if goal != "cheapest_within_margin":
+        gains = sorted({r["gain"] for r in mine if gain is not None and r["gain"] <= gain + 1e-12})
+        if not gains:
+            out["why"] = f"the smallest gain in the size table is {min(r['gain'] for r in mine):g}"
+            return out
+        mine = [r for r in mine if r["gain"] == gains[-1]]
+        out["gain_read"] = gains[-1]
+    out["candidates_read"] = near
+    out["rows"] = sorted(mine, key=lambda r: r["blocks"])
+    enough = [r for r in out["rows"] if r["found"] is not None and r["found"] >= power]
+    if enough:
+        out["blocks"] = enough[0]["blocks"]
+        out["runs"] = enough[0]["blocks"] * candidates
+    else:
+        top = out["rows"][-1]
+        out["why"] = (f"no measured budget found it in {power:.0%} of experiments; {top['blocks']} blocks found it in "
+                      f"{top['found']:.0%}")
+    return out

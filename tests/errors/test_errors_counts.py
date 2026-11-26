@@ -1,0 +1,114 @@
+"""The counters, the lowest line and the table, on paths made by hand."""
+
+import pytest
+
+from loopmath.errors import calibrate, replay, table
+from loopmath.errors.record import Path
+from loopmath.errors.truths import Cell, Facts
+
+
+def look(made, sure, none=None, end=False, ok=True, planned=4, rank=None):
+    """One look: `sure` by candidate name."""
+    return {"nth": 1, "planned": planned, "made": made, "scored": made, "usd": float(made), "end": end,
+            "base_ok": ok, "all_ok": ok, "none": none,
+            "c": {n: [s, ok, rank[n] if rank else None if s is None else -s] for n, s in sure.items()}}
+
+
+def path(looks, meets=(), goal="best_under_cost", n=2, usd=None, seed=0):
+    names = [f"c{i}" for i in range(n)]
+    value = {name: (0.6 if name in meets else 0.5) for name in names}
+    facts = Facts({k: v for k, v in value.items()}, usd or {k: 1.0 for k in names}, tuple(meets), value,
+                  best=max(meets, key=lambda m: value[m]) if meets else None)
+    return Path(Cell(goal, "drawn", n), seed, facts, looks, runs=looks[-1]["made"], usd=looks[-1]["usd"])
+
+
+def test_the_first_look_over_the_line_gives_the_verdict():
+    one = path([look(8, {"c1": 0.7}, 0.3), look(16, {"c1": 0.96}, 0.04), look(24, {"c1": 0.5}, 0.5, end=True)])
+    assert replay.outcome(one, replay.flat(0.95)) == replay.Outcome("adopt", "c1", 0.96, 16, 16.0, 1)
+    assert replay.outcome(one, replay.flat(0.97)).verdict == "undecided"
+    kept = path([look(8, {"c1": 0.02}, 0.98), look(16, {"c1": 0.99}, 0.01, end=True)])
+    assert replay.outcome(kept, replay.flat(0.95)).verdict == "keep"
+    assert replay.outcome(kept, replay.flat(0.99)).verdict == "adopt"
+
+
+def test_no_verdict_without_support_and_the_order_picks_among_several():
+    early = path([look(2, {"c1": 0.99}, 0.01, ok=False), look(4, {"c1": 0.5}, 0.5, end=True)])
+    assert replay.outcome(early, replay.flat(0.9)).verdict == "undecided"
+    two = path([look(9, {"c1": 0.97, "c2": 0.96}, 0.0, rank={"c1": -0.55, "c2": -0.6}, end=True)], n=3)
+    assert replay.outcome(two, replay.flat(0.95)).candidate == "c2"  # the better quality, not the surer one
+
+
+def test_the_counters():
+    null = [path([look(8, {"c1": 0.97}, 0.03, end=True)], seed=0),
+            path([look(8, {"c1": 0.10}, 0.90, end=True)], seed=1)]
+    good = [path([look(8, {"c1": 0.97}, 0.03, end=True)], meets=("c1",), seed=2),
+            path([look(8, {"c1": 0.01}, 0.99, end=True)], meets=("c1",), seed=3)]
+    counted = replay.count(null + good, replay.flat(0.95))
+    assert (counted.decided, counted.false_adopt, counted.found, counted.wrong_keep, counted.missed) == (4, 1, 1, 1, 1)
+    assert counted.rate("false_adopt") == 0.25 and counted.rate("found") == 0.5
+    assert counted.regret == pytest.approx([0.0, 0.0, 0.0, 0.1])
+    assert counted.to_dict()["calibration"] == [{"from": 0.95, "to": 0.99, "verdicts": 2, "right": 1,
+                                                 "stated_mean": 0.97}]
+    assert counted.to_dict()["calibration_keep"] == [{"from": 0.99, "to": 1.0, "verdicts": 1, "right": 0,
+                                                      "stated_mean": 0.99}]
+
+
+def test_a_goal_with_cost_and_no_dollars_is_checked_for_giving_no_verdict():
+    usd = {"c0": 1.0, "c1": None}
+    quiet = path([look(8, {"c1": None}, None, end=True)], goal="cost_per_accepted", usd=usd)
+    counted = replay.count([quiet], replay.flat(0.95))
+    assert (counted.undecidable, counted.no_verdict_ok, counted.decided) == (1, 1, 1)
+    loud = path([look(8, {"c1": 0.99}, 0.01, end=True)], goal="cost_per_accepted", usd=usd)
+    counted = replay.count([loud], replay.flat(0.95))
+    assert (counted.undecidable, counted.no_verdict_ok, counted.decided, counted.false_adopt) == (1, 0, 0, 0)
+
+
+def test_the_counter_shows_a_gap_between_stated_and_realised():
+    """Picks stated at 0.8 to 0.95, right in 35 of 55: the bands must show it."""
+    paths = [path([look(8, {"c1": 0.85 + 0.0009 * i}, 0.0, end=True)], meets=("c1",) if i < 35 else (), seed=i)
+             for i in range(55)]
+    bands = replay.count(paths, replay.flat(0.8)).calibration()
+    assert [(b["from"], b["verdicts"], b["right"]) for b in bands] == [(0.8, 55, 35)]
+    assert calibrate.pooled_calibration([{"table": {"calibration": bands}}])[0]["right"] == 35
+
+
+def test_the_lowest_line_holds_the_wanted_rate():
+    sures = [0.5 + 0.005 * i for i in range(100)]  # 0.5 to 0.995, one path each, none meets the goal
+    paths = [path([look(8, {"c1": s}, 1 - s, end=True)], seed=i) for i, s in enumerate(sures)]
+    line = calibrate.lowest_line(paths, 0.05)
+    wrong, decided = calibrate.rate(paths, line)
+    assert wrong <= 5 and decided == 100
+    below = max(g for g in calibrate.GRID if g < line)
+    assert calibrate.rate(paths, below)[0] > 5
+
+
+def test_the_table_reads_rows_and_columns_and_spreads_past_them():
+    grid = [[0.90, 0.92, 0.94, 0.96, 0.97], [0.93, 0.94, 0.96, 0.97, 0.98], [0.95, 0.96, 0.97, 0.98, 0.99],
+            [0.97, 0.98, 0.985, 0.99, 0.995]]
+    lines = {"best_under_cost": {"0.05": grid, "0.01": grid, "0.1": grid}}
+    assert table.line("best_under_cost", 2, 1, lines=lines) == 0.90
+    assert table.line("best_under_cost", 3, 3, lines=lines) == 0.96  # 4 candidates, 4 looks
+    assert table.line("best_under_cost", 2, None, lines=lines) == 0.97  # the last column
+    assert table.line("best_under_cost", 2, 32, lines=lines) == pytest.approx(0.985)  # twice the looks
+    assert table.line("best_under_cost", 59, 16, lines=lines) == pytest.approx(0.9975)  # twice the others
+    assert table.line("cost_per_accepted", 2, 1, lines=lines) == table.FLAT
+    assert table.line("best_under_cost", 2, 1, alpha=0.02, lines=lines) == 0.90  # reads 0.01
+
+
+def test_the_table_is_filled_from_above_and_grows():
+    filled = table.fill([[0.9, None, None, 0.95, None], [None, None, None, None, None],
+                         [None, 0.93, None, 0.97, None], [None, None, None, None, None]])
+    assert filled[0] == [0.9, 0.95, 0.95, 0.95, 0.975]  # a gap takes the next column, the end spreads
+    assert filled[1][3] == 0.97 and filled[1][0] >= filled[0][0]
+    for r, row in enumerate(filled):
+        for c, value in enumerate(row):
+            assert value >= (row[c - 1] if c else 0) and value >= (filled[r - 1][c] if r else 0)
+
+
+def test_the_table_from_measured_cells_takes_the_larger_line():
+    measured = [{"cell": {"goal": "best_under_cost", "n": 2}, "looks": 8, "lines": {"0.01": 0.99, "0.05": 0.96,
+                                                                                   "0.1": 0.93}},
+                {"cell": {"goal": "best_under_cost", "n": 2}, "looks": 7, "lines": {"0.01": 0.995, "0.05": 0.95,
+                                                                                   "0.1": 0.94}}]
+    made = table.from_measured(measured)["best_under_cost"]
+    assert made["0.05"][0][3] == 0.96 and made["0.01"][0][3] == 0.995 and made["0.1"][0][3] == 0.94

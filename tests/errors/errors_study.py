@@ -1,0 +1,115 @@
+"""The whole error study: slow, run once by hand, its results written down (plans/03-widen.md section 4.3).
+
+    python tests/errors/errors_study.py record PLAN --out FOLDER [--workers 4] [--seeds A:B]
+    python tests/errors/errors_study.py table --out FOLDER [--check]
+    python tests/errors/errors_study.py size --out FOLDER
+
+`record` plays the paths of a plan into FOLDER (one file of JSON lines a cell) and goes on where it stopped. `table`
+works out the lines from the calibration paths, checks them on fresh seeds, and prints the table and the counters as
+JSON. `size` prints the size table. The application is built here, because `loopmath.errors` may not import it:
+fake log and store (the study needs no files), the real policy, and the real engine or the exact one by cell.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path as FilePath
+from typing import Any, Callable
+
+from loopmath.errors import study
+from loopmath.errors.truths import Cell
+
+GOALS = (("best_under_cost", "equal", "line"), ("cheapest_within_margin", "at_margin", "line"),
+         ("cost_per_accepted", "equal", "accepted"))
+CALIBRATE, CHECK = range(0, 400), range(10_000, 10_200)
+
+
+def build_app(engine: str) -> Any:
+    """A fresh application with its own log in memory."""
+    from loopmath.app import build
+
+    use = {"log": "fake", "store": "fake"}
+    if engine == "exact":
+        use["engine"] = "fake"
+    return build(use)
+
+
+def factory(cell: Cell) -> Callable[[], Any]:
+    """What makes a cell's application, as `study.run` wants it."""
+    return lambda: build_app(cell.engine)
+
+
+def calibration_cells() -> list[tuple[Cell, range]]:
+    """The null cells the lines are tuned on, with their seeds."""
+    out: list[tuple[Cell, range]] = []
+    for goal, family, form in GOALS:
+        out += [(Cell(goal, family, 2, form, blocks=b), CALIBRATE) for b in (4, 8, 16, None, 64)]
+        out += [(Cell(goal, family, 4, form, blocks=b), range(0, 300)) for b in (4, 8, None)]
+        out += [(Cell(goal, family, 8, form, blocks=b), range(0, 200)) for b in (None,)]
+        out += [(Cell(goal, family, 30, form, blocks=None, engine="exact"), range(0, 120))]
+    return out
+
+
+def check_cells() -> list[tuple[Cell, range]]:
+    """Fresh seeds of the calibration cells, and the other truths, to check the lines on."""
+    out = [(cell, CHECK if cell.n <= 4 else range(10_000, 10_060)) for cell, _ in calibration_cells()]
+    out += [(Cell(g, f, 30, form, blocks=None), range(10_000, 10_016)) for g, f, form in GOALS]  # the real engine
+    out += [(Cell("best_under_cost", "parts", n, "line", blocks=None), range(10_000, 10_150)) for n in (4, 6)]
+    out += [(Cell("best_under_cost", "equal", 2, "accepted", blocks=None), CHECK)]
+    out += [(Cell(g, "no_dollars", n, form, blocks=None), range(10_000, 10_100)) for g, _, form in GOALS[1:]
+            for n in (2, 4)]
+    return out
+
+
+def power_cells() -> list[tuple[Cell, range]]:
+    """Truths where some candidate meets the goal: how often it is found, the regret, runs and dollars."""
+    out: list[tuple[Cell, range]] = []
+    for goal, _, form in GOALS:
+        for n in (2, 4):
+            for blocks in (8, 16, None, 64):
+                out += [(Cell(goal, "one_best", n, form, gain=g, blocks=blocks), range(20_000, 20_100))
+                        for g in ((0.05, 0.1) if goal != "cheapest_within_margin" else (0.1,))]
+        out += [(Cell(goal, "just_under", 4, form, blocks=None), range(20_000, 20_100))]
+        out += [(Cell(goal, "drawn", n, form, blocks=None), range(20_000, 20_200)) for n in (2, 4)]
+        out += [(Cell(goal, "one_best", 8, form, blocks=None), range(20_000, 20_060))]
+    return out
+
+
+PLANS: dict[str, Callable[[], list[tuple[Cell, range]]]] = {
+    "calibrate": calibration_cells, "check": check_cells, "power": power_cells}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="errors_study")
+    sub = parser.add_subparsers(dest="what", required=True)
+    rec = sub.add_parser("record")
+    rec.add_argument("plan", choices=sorted(PLANS))
+    rec.add_argument("--out", required=True, type=FilePath)
+    rec.add_argument("--workers", type=int, default=1)
+    rec.add_argument("--n", type=int, action="append", help="only the cells with this many candidates")
+    rec.add_argument("--engine", choices=("real", "exact"))
+    for name in ("table", "size"):
+        one = sub.add_parser(name)
+        one.add_argument("--out", required=True, type=FilePath)
+    args = parser.parse_args(argv)
+    if args.what == "record":
+        jobs = [(c, s) for c, s in PLANS[args.plan]() if (not args.n or c.n in args.n)
+                and (args.engine is None or c.engine == args.engine)]
+        jobs.sort(key=lambda job: (job[0].n, job[0].blocks or 30))  # the quick cells first
+        played = study.run(args.out, jobs, factory, workers=args.workers, pairs=True)
+        print(json.dumps({"plan": args.plan, "played": played}))
+        return 0
+    from loopmath.errors import calibrate, size
+
+    if args.what == "table":
+        made = calibrate.study_table(args.out, calibration_cells(), check_cells(), power_cells())
+        print(json.dumps(made, indent=1, sort_keys=True))
+        return 0
+    print(json.dumps(size.size_table(args.out, power_cells()), indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

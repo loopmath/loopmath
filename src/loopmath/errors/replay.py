@@ -112,8 +112,9 @@ class Counts:
         unknown = [n for n, c in facts.usd.items() if c is None]
         if cell.goal != "best_under_cost" and unknown:
             self.undecidable += 1
-            self.no_verdict_ok += not (got.verdict == "keep" or (got.verdict == "adopt" and got.candidate in unknown))
-            if got.verdict == "keep" or got.candidate in unknown:
+            given = got.verdict == "keep" or (got.verdict == "adopt" and got.candidate in unknown)
+            self.no_verdict_ok += not given
+            if given:
                 return  # a verdict that could not be given: counted above, not as right or wrong
         self.decided += 1
         good = set(facts.meets)
@@ -141,12 +142,12 @@ class Counts:
         whole = self.decided if name in ("false_adopt", "adopts", "keeps", "undecided") else self.with_good
         return getattr(self, name) / whole if whole else None
 
-    def calibration(self, bins: Sequence[tuple[float, float]] = BINS) -> list[dict[str, Any]]:
-        """Stated against realised: for each band of stated `sure`, how many verdicts stated it and how many were
-        right."""
+    def calibration(self, kind: str = "adopt", bins: Sequence[tuple[float, float]] = BINS) -> list[dict[str, Any]]:
+        """Stated against realised: for each band of stated `sure`, how many verdicts of a kind (`adopt` or `keep`)
+        stated it and how many were right."""
         out = []
         for lo, hi in bins:
-            held = [(s, ok) for _, s, ok in self.stated if s is not None and lo <= s < hi]
+            held = [(s, ok) for k, s, ok in self.stated if k == kind and s is not None and lo <= s < hi]
             if held:
                 out.append({"from": lo, "to": min(hi, 1.0), "verdicts": len(held), "right": sum(ok for _, ok in held),
                             "stated_mean": round(sum(s for s, _ in held) / len(held), 4)})
@@ -164,7 +165,7 @@ class Counts:
                 "adopts": self.adopts, "keeps": self.keeps, "undecided": self.undecided,
                 "regret_mean": mean(self.regret), "runs_mean": mean(self.runs), "usd_mean": mean(self.usd),
                 "undecidable": self.undecidable, "no_verdict_ok": self.no_verdict_ok,
-                "calibration": self.calibration()}
+                "calibration": self.calibration(), "calibration_keep": self.calibration("keep")}
 
 
 def _round(value: float | None) -> float | None:

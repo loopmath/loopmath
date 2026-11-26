@@ -1,0 +1,65 @@
+"""`experiment size` and the size table."""
+
+import json
+
+import pytest
+
+from loopmath import cmd
+from loopmath.app import build
+from loopmath.contracts import builders
+from loopmath.errors import size, table
+
+ROWS = [{"goal": "best_under_cost", "candidates": 2, "form": "line", "gain": 0.1, "blocks": b, "runs": 2 * b,
+         "paths": 100, "found": f, "false_adopt": 0, "runs_mean": 1.5 * b, "usd_mean": 1.5 * b}
+        for b, f in ((8, 0.4), (16, 0.7), (30, 0.85), (64, 0.97))]
+
+
+def shell(capsys, *argv, app=None, code=0):
+    capsys.readouterr()
+    try:
+        got = cmd.main([str(a) for a in argv], app or build({"log": "fake", "store": "fake"}))
+    except SystemExit as exc:
+        got = exc.code
+    out = capsys.readouterr()
+    assert got == code, (argv, got, out.out, out.err)
+    return out
+
+
+def test_the_fewest_blocks_that_find_the_gain():
+    said = size.advice("best_under_cost", 2, 0.1, 0.8, ROWS)
+    assert (said["blocks"], said["runs"], len(said["rows"])) == (30, 60, 4)
+    assert size.advice("best_under_cost", 2, 0.15, 0.8, ROWS)["gain_read"] == 0.1  # a larger gain reads 0.1
+    assert size.advice("best_under_cost", 2, 0.05, 0.8, ROWS)["blocks"] is None  # no row that small
+    assert "at most 2 candidates" in size.advice("best_under_cost", 3, 0.1, 0.8, ROWS)["why"]
+    assert size.advice("best_under_cost", 2, 0.1, 0.99, ROWS)["why"].startswith("no measured budget")
+    assert size.advice("cost_per_accepted", 2, 0.1, 0.8, ROWS)["why"]
+
+
+def test_the_command_in_text_and_json(capsys, monkeypatch):
+    monkeypatch.setattr(size, "SIZE", ROWS)
+    out = json.loads(shell(capsys, "experiment", "size", "--json").out)
+    assert out["schema"] == "loopmath.experiment_size/1"
+    assert (out["blocks"], out["runs"], out["error_rate"]) == (30, 60, table.ALPHA)
+    assert out["line"] == table.line("best_under_cost", 2, 8)
+    text = shell(capsys, "experiment", "size", "--gain", "0.1").out
+    assert "30 blocks (60 runs)" in text and "85%" in text
+    assert "--power" in shell(capsys, "experiment", "size", "--power", "2", code=1).err
+
+
+def test_the_command_reads_an_experiment(capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr(size, "SIZE", ROWS)
+    truth = builders.Truth({"old": builders.Arm(0.5, base=True), "new": builders.Arm(0.5)},
+                           builders.task_shifts(["t1", "t2"], 0.1, 0))
+    app = build({"log": "fake", "store": "fake"}, home=tmp_path)
+    given = tmp_path / "input.json"
+    given.write_text(json.dumps(builders.experiment_input(truth, builders.Plan(id="tone", budget={"runs": 40}))))
+    shell(capsys, "experiment", "define", "--file", given, app=app)
+    out = json.loads(shell(capsys, "experiment", "size", "--experiment", "tone", "--json", app=app).out)
+    assert (out["experiment"], out["candidates"], out["budget_runs"], out["blocks"]) == ("tone", 2, 40, 30)
+
+
+@pytest.mark.skipif(not size.SIZE, reason="the size table is not filled yet")
+def test_the_measured_table_has_every_goal():
+    assert {r["goal"] for r in size.SIZE} == {"best_under_cost", "cheapest_within_margin", "cost_per_accepted"}
+    for goal in ("best_under_cost", "cost_per_accepted"):
+        assert size.advice(goal, 2, 0.1)["rows"]

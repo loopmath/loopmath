@@ -19,7 +19,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
-from ..contracts import builders, goals, pipeline, testing
+from ..contracts import builders, goals, pipeline
+from ..contracts import prices as price_tables
 from . import truths
 from .truths import Cell
 
@@ -115,10 +116,17 @@ def watching(found: list[dict[str, Any]], also: Callable[[Any, Any, Any], dict[s
         goals.verdict, goals.line_for = real_verdict, real_line
 
 
+def _written(report: Any) -> None:
+    if not report.ok:
+        raise RuntimeError(f"the log refused what the made up customer wrote: {report.to_dict()}")
+
+
 def drive(app: Any, truth: Any, plan: Any, seed: int, path: Path) -> dict[str, Any]:
     """Drive one experiment as its customer would, to its stop: ask `next`, make the runs it hands out, write them,
     ask again. Gives the last answer, and counts its runs, dollars and answers in `path`."""
-    testing.define(app, truth, plan)
+    line, data = builders.define_line(builders.experiment_input(truth, plan), plan.start, price_tables.load(app.prices))
+    app.log.attach(data)
+    _written(app.log.append([line]))
     minute, held, answer = 1, [], {}
     for _ in range(MOST_ANSWERS):
         answer = pipeline.next_answer(app, plan.id)
@@ -130,7 +138,7 @@ def drive(app: Any, truth: Any, plan: Any, seed: int, path: Path) -> dict[str, A
             if not held:
                 path.ended = "it waits for nothing the customer holds"
                 return answer
-            assert app.log.append(held).ok
+            _written(app.log.append(held))
             held = []
             continue
         lines = []
@@ -142,8 +150,7 @@ def drive(app: Any, truth: Any, plan: Any, seed: int, path: Path) -> dict[str, A
             path.runs += 1
             cost = (drawn.row.get("cost") or {}).get("usd")
             path.usd += cost if cost is not None else 0.0
-        report = app.log.append(lines)
-        assert report.ok, report.to_dict()
+        _written(app.log.append(lines))
     path.ended = f"no stop after {MOST_ANSWERS} answers"
     return answer
 
