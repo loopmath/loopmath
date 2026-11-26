@@ -61,10 +61,10 @@ from outside the tree, with a temporary home and store, these must succeed:
 `loopmath experiment list --json`, `loopmath record check --json`,
 `loopmath describe --json`, `loopmath ui report --out FILE`,
 `loopmath ui runs --out FILE` and `loopmath self status --json`.
-`loopmath score study import` must read the example study of the eval
-tutorial (`docs/examples/eval-recording/study`, simulated runs), and
-`loopmath score fit --engine pymc` on it must fail and name the missing
-`loopmath[bayes]` extra.
+`loopmath score study import docs/examples/eval-recording/study --study example --allow-simulated --json`
+must read the example study of the eval tutorial (simulated runs), and
+`loopmath score fit example --engine pymc --allow-simulated` on it must fail
+and name the missing `loopmath[bayes]` extra.
 This check catches a missing console entry point or package data, including
 `loopmath/prices.toml`, the skill under `loopmath/skill/skills/`, the guides under
 `loopmath/skill/guides/`, the OCP schemas, the workflow catalog, the prior

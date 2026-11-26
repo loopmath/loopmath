@@ -97,6 +97,17 @@ def test_the_upgrade_table_maps_each_moved_command_and_every_0_5_command_it_name
             assert not problems("inline", command, top), (left, span, problems("inline", command, top))
 
 
+def test_the_release_page_shows_each_command_the_release_check_runs_as_it_runs_it():
+    script = (ROOT / "scripts" / "release-check.sh").read_text(encoding="utf-8").replace("\\\n", " ")
+    ran = re.findall(r'^check "[^"]*" (loopmath [^\n]*)$', script, re.M)
+    ran += re.findall(r"(loopmath score fit [^\n]*?) 2>&1", script)
+    assert len(ran) >= 20 and any("--engine pymc" in line for line in ran)
+    page = " ".join((DOCS / "release.md").read_text(encoding="utf-8").split())
+    for line in ran:
+        shown = re.sub(r'"\$work/[^"]*"', "FILE", re.sub(r'"\$root/([^"]*)"', r"\1", " ".join(line.split())))
+        assert f"`{shown}`" in page, shown
+
+
 def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
     top = parser()
     assert {shlex.split(command)[1] for _, command in skipped(top)} <= {"route", "ui"}
