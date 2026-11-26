@@ -24,7 +24,7 @@ from .truths import Cell
 ALPHAS = table.ALPHAS
 # A cell's line is tuned to hold this share of the wanted rate on its tuning seeds. The lowest line that holds the
 # rate itself sits on the noise of those seeds: on fresh seeds, where the table is above its floor, such lines gave
-# 54 wrong adoptions in 899 experiments (6.0%); tuned at 0.8 of the rate, 44 (4.9%), at the cost of about one found
+# 54 wrong adoptions in 1003 experiments (5.4%); tuned at 0.8 of the rate, 44 (4.4%), at the cost of about one found
 # gain in 80.
 TUNE_AT = 0.8
 GRID = tuple(sorted({round(float(1 - 10 ** x), 5) for x in np.linspace(-0.6, -4.0, 341)}))  # 0.749 to 0.9999
