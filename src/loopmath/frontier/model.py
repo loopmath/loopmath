@@ -861,7 +861,7 @@ class TaskPosterior(PoolMixin, Posterior):
         in 5 as the runs alone have it, and weighted for that."""
         z, L = self._runs_alone()
         value, sd = np.array([v for *_, v, _ in self.stated]), np.array([s for *_, s in self.stated])
-        V = np.linalg.qr((self._looks(self.z[None])[1][0] @ L).T)[0]  # S + T by at most m, in units of the sds of z
+        V = self._stated_basis((self._looks(self.z[None])[1][0] @ L).T)  # S + T by at most m, in units of the sds of z
         A, size = V.T @ L.T, V.shape[1]
         held, weight = [], []
         for _ in range(0, max(4 * K, 4096), 2048):
@@ -881,6 +881,24 @@ class TaskPosterior(PoolMixin, Posterior):
         upto = np.cumsum(np.exp(weight - weight.max()))
         taken = np.searchsorted(upto, (rng.random() + np.arange(K)) / K * upto[-1])
         return Z[rng.permutation(np.minimum(taken, len(Z) - 1))]
+
+    def _stated_basis(self, M):
+        """An orthonormal basis of the directions that the statements look along. M has a column for each statement.
+
+        A statement that looks along no new direction adds none: a second one on names that share a key, or one that is
+        the sum of others. A full QR would make up a direction for it from rounding, and the draws would follow that,
+        so they would change with the order of the runs. Which statements are new is read from what they are about,
+        never from rounding. Every statement is still heard in the weights. With each one new, the QR is as it was."""
+        forms = np.zeros((len(self.stated), self.S_))
+        for i, (s, r, *_) in enumerate(self.stated):
+            forms[i, s] += 1.0
+            if r is not None:
+                forms[i, r] -= 1.0
+        new = []
+        for i in range(len(forms)):
+            if np.linalg.matrix_rank(forms[new + [i]]) > len(new):
+                new.append(i)
+        return np.linalg.qr(M if len(new) == M.shape[1] else M[:, new])[0]
 
     def _agree(self, rest, A, value, sd):
         """Where `rest` + c A agrees best with what is stated, with a standard normal prior on c, and the curvature
