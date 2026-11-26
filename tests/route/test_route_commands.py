@@ -143,6 +143,13 @@ def test_a_finished_run_cannot_be_finished_again(shell):
     assert len([x for x in runs_in_log(shell.app) if x["id"] == run]) == 1
 
 
+def test_finish_refuses_dollars_that_are_not_a_cost(shell):
+    _, out = started(shell)
+    for bad in ("-1", "nan", "inf"):
+        shell("route", "finish", "--usd", bad, code=1)
+    assert len(list((shell.app.home / "route" / "open").iterdir())) == 1
+
+
 def test_finish_with_no_open_run_says_so(shell):
     shell("route", "finish", code=1)
     shell("route", "finish", "--run", "run_nothing", code=2)

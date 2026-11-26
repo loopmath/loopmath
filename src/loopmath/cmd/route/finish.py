@@ -32,8 +32,12 @@ def run(args: Any, app: Any) -> int:
     from ...route import live
     from ..common import Stop, emit, now
 
+    import math
+
     if app.home is None:
         raise Stop("an open run is kept under the root folder; name it with --home")
+    if args.usd is not None and not (math.isfinite(args.usd) and args.usd >= 0):
+        raise Stop(f"--usd is what the run cost in dollars, a finite number at least 0; got {args.usd}", EXIT_USER)
     ident = args.run
     if ident is None:
         held = [d["run"].get("id") for d in live.open_runs(app.home)]
