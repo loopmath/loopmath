@@ -6,7 +6,8 @@ must parse whole. A missing required option, two options that exclude each other
 option refuses fails. An inline span of a command's name alone, such as `loopmath next act`, must name a command. A
 placeholder in capitals stands for a value. The commands of a group that is not built yet (`route`, `ui`) are
 skipped while the group has no commands, and held to the parser as soon as it has one. Only a page of `docs/` whose
-line under the title marks it as about loopmath 0.4 is skipped. A file a command reads with `--answer` is written by
+line under the title marks it as about loopmath 0.4 is skipped. A plugin's page, and a plugin's README, are held to the
+parser with that plugin attached. A file a command reads with `--answer` is written by
 an earlier line. The texts carry no em dash, and every link of the README and the integration guide lands.
 """
 
@@ -17,8 +18,8 @@ import shlex
 
 import pytest
 
-from doc_texts import (DOCS, NOT_OURS, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical, parser,
-                       problems, skipped, texts, waiting)
+from doc_texts import (DOCS, NOT_OURS, PLUGIN_PAGES, ROOT, SH_BLOCK, VERSION, changelog_section, commands, historical,
+                       parser, parser_for, plugin_parser, problems, skipped, subcommands, texts, waiting)
 from loopmath.skill import guide
 
 TEXTS = texts()
@@ -26,7 +27,7 @@ TEXTS = texts()
 
 @pytest.mark.parametrize("name", sorted(TEXTS))
 def test_every_command_shown_parses(name):
-    top = parser()
+    top = parser_for(name)
     shown = commands(TEXTS[name])
     assert shown, f"{name} shows no loopmath command"
     bad = [problem for kind, command in shown for problem in problems(kind, command, top)]
@@ -49,6 +50,22 @@ def test_the_check_finds_what_is_wrong():
     assert not problems("sh", "loopmath prior state --about ABOUT --candidate NAME --value NUMBER --sd NUMBER", top)
     assert not problems("inline", "loopmath next act", top)  # an inline span may name a command alone
     assert not problems("inline", "loopmath record add", top)
+
+
+def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():
+    from loopmath.plugin import KNOWN
+
+    assert set(PLUGIN_PAGES) <= {page.name for page in DOCS.glob("*.md")}
+    assert set(PLUGIN_PAGES.values()) <= set(KNOWN)
+    command = "loopmath adapters adapt plugin-eval result.json --rows rows.jsonl"
+    assert problems("sh", command, parser()) == [f"{command}: no such command"]  # not a command of the core
+    adapters = plugin_parser("adapters")
+    assert not problems("sh", command, adapters)
+    assert problems("sh", command + " --nope", adapters)  # and held to the plugin's own options
+    assert problems("sh", "loopmath prior state --candidate NAME", adapters)  # the core's commands are held as before
+    assert "adapters" in subcommands(parser_for("docs/plugin-eval.md"))
+    assert "adapters" in subcommands(parser_for("plugins/adapters/README.md"))
+    assert "adapters" not in subcommands(parser_for("docs/integration.md"))
 
 
 def test_only_groups_not_built_yet_are_skipped_and_the_skip_ends_when_one_is_built():
