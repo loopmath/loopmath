@@ -807,3 +807,93 @@ def test_15_with_plugins_that_are_no_good_every_command_of_the_core_still_works(
         said = [line for line in step.err.splitlines() if line.startswith("warning:")]
         assert all(any(name in line for line in said) for name in names), step.err
 
+
+# Row 16: with no plugin on the path a plain row goes through the whole loop, and with a plugin on the path its
+# commands work. Lane `cut-plugins` moves loopmath's own plugins out of the core, each into a folder under `plugins/`.
+
+REPO = Path(__file__).resolve().parents[2]
+OWN = ("adapters", "harness", "ocp-old", "research")  # loopmath's own plugins (`plugins/README.md`)
+LEAVES = ("loopmath.harness", "loopmath.adapters", "loopmath.graph", "loopmath.onboard", "loopmath.e0")
+CUT = pytest.mark.capability(stage=3, station="cut-plugins")
+
+# One loop in a process of its own, which then says what it loaded and what it could still import.
+ALONE = """
+import importlib.util, json, sys
+from pathlib import Path
+from loopmath.kit.thin import run
+from loopmath.kit.thin.matrix import Scenario
+from loopmath.kit.thin.seam import build
+
+played = run.play(Scenario(), lambda scratch: build({}, scratch), Path(sys.argv[1]))
+leaves = sys.argv[2:]
+print(json.dumps({
+    "verdict": played.verdict, "skipped": played.skipped, "rows": played.rows,
+    "problems": [str(problem) for problem in played.problems],
+    "loaded": sorted(m for m in sys.modules if any(m == name or m.startswith(name + ".") for name in leaves)),
+    "there": [name for name in leaves if importlib.util.find_spec(name) is not None],
+    "plugins": sorted(m for m in sys.modules if m.startswith("loopmath_"))}))
+"""
+
+
+@pytest.fixture(scope="module")
+def alone(tmp_path_factory):
+    """What a loop on the real modules says, in a process that has the core on its path and nothing else of ours."""
+    import os
+    import subprocess
+
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "LOOPMATH_NO_UPDATE_CHECK": "1"}
+    done = subprocess.run([sys.executable, "-c", ALONE, str(tmp_path_factory.mktemp("alone")), *LEAVES], env=env,
+                          capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_16_with_no_plugin_on_the_path_a_plain_row_goes_through_the_whole_loop(alone):
+    assert alone["skipped"] is None and alone["problems"] == []
+    assert alone["verdict"] == "adopt" and alone["rows"] > 0
+    assert alone["plugins"] == []  # no package of a plugin was there to load
+    assert alone["loaded"] == []  # and the loop loaded nothing of what leaves the core
+
+
+@CUT
+def test_16_what_the_plugins_took_is_gone_from_the_core(alone):
+    assert alone["there"] == []
+    assert all((REPO / "plugins" / name / "pyproject.toml").is_file() for name in OWN)
+
+
+def points_of(folder: Path) -> list[Any]:
+    """The entry points that a plugin's project file names, as its installed package would give them."""
+    import tomllib
+    from importlib.metadata import EntryPoint
+
+    project = tomllib.loads((folder / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    return [EntryPoint(name, value, "loopmath.plugins")
+            for name, value in project["entry-points"]["loopmath.plugins"].items()]
+
+
+@pytest.mark.parametrize("name", ["sample", *[pytest.param(name, marks=CUT) for name in OWN]])
+def test_16_with_a_plugin_on_the_path_what_it_adds_is_there_and_the_loop_is_as_before(shop, monkeypatch, name):
+    folder = REPO / "plugins" / name
+    assert (folder / "pyproject.toml").is_file(), f"plugins/{name} is not there"
+    monkeypatch.syspath_prepend(str(folder / "src"))
+    plain, c = (shop.customer(change=named(which)) for which in ("plain", "with-it"))
+    names = c.seam.with_plugins(points_of(folder))
+    if not names:  # a fake host loads no plugin
+        assert "plugins" in c.seam.fake
+        return
+    shown = c.seam.cmd("self", "plugins", "list")
+    assert shown.code == 0 and not shown.data.get("warnings"), shown.said
+    held = {plugin["name"]: plugin for plugin in shown.data["plugins"]}
+    assert set(names) <= set(held)
+    added = {kind: [one for which in names for one in held[which][kind]]
+             for kind in ("commands", "generators", "adapters")}
+    assert any(added.values()), held
+    for command in added["commands"]:  # each command it adds is in the command line, with its help
+        helped = c.seam.cmd(*command.split(), "--help", as_json=False)
+        assert helped.code == 0 and "usage:" in helped.out, (command, helped.said)
+    if name == "sample":
+        counted = c.seam.cmd("record", "count")
+        assert counted.code == 0 and counted.data["counts"]["experiment"] == 1
+    assert stop_of(plain.play()) == stop_of(c.play())  # the loop of the core is what it is without the plugin
+    for one in c.frame.names:
+        assert belief(describe(c), one) == pytest.approx(belief(describe(plain), one), abs=1e-9)

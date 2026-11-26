@@ -164,20 +164,27 @@ class Seam:
         that is installed. Gives their names, or none when the application's host loads no plugins."""
         from importlib.metadata import EntryPoint
 
-        loads, group = self.app.use.get("plugins"), "loopmath.plugins"
-        points = [EntryPoint("kit-gone", "loopmath_kit_no_such_package:join", group),
-                  EntryPoint("kit-raises", "loopmath.kit.thin.faults:plugin_that_raises", group),
-                  EntryPoint("kit-takes", "loopmath.kit.thin.faults:plugin_that_takes_a_command", group)]
+        group = "loopmath.plugins"
+        return self.with_plugins([EntryPoint("kit-gone", "loopmath_kit_no_such_package:join", group),
+                                  EntryPoint("kit-raises", "loopmath.kit.thin.faults:plugin_that_raises", group),
+                                  EntryPoint("kit-takes", "loopmath.kit.thin.faults:plugin_that_takes_a_command",
+                                             group)])
+
+    def with_plugins(self, points: Sequence[Any]) -> tuple[str, ...]:
+        """Start again as a new process whose host finds these entry points of plugins, as it would find those of
+        installed packages. Once for a seam. Gives their names, or none when the application's host loads no
+        plugins."""
+        loads = self.app.use.get("plugins")
         try:
             loads(points)
         except TypeError:  # a host that is given no entry points: the fake one
             return ()
 
-        def with_bad_ones() -> Any:
+        def with_these() -> Any:
             return loads(points)
 
-        with_bad_ones.stands_for = getattr(loads, "stands_for", loads)
-        self.app.use["plugins"] = with_bad_ones
+        with_these.stands_for = getattr(loads, "stands_for", loads)
+        self.app.use["plugins"] = with_these
         self.restart()
         return tuple(point.name for point in points)
 
