@@ -23,7 +23,7 @@ from loopmath.output import fmt_time, fmt_usd
 from loopmath.store.record import _times
 from loopmath.views import posterior
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository
+ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "src" / "loopmath" / "views" / "assets"
 SAMPLES = [0, 0.002, 0.00096, 0.0096, 0.0001, 0.1, 0.125, 1, 10, 10.1, 10.4, 100, 1234.4, 1e6, -2.5, -0.003]
 
