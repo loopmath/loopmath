@@ -50,7 +50,7 @@ def _write(folder: FilePath, path: Path) -> None:
     target = file_of(folder, path.cell)
     target.parent.mkdir(parents=True, exist_ok=True)
     with open(target, "a") as out:  # one line, written whole, by the one parent process
-        out.write(json.dumps(path.to_dict(), sort_keys=True) + "\n")
+        out.write(json.dumps(path.to_dict(), sort_keys=True, allow_nan=False) + "\n")
 
 
 def _one(factory: Factory, cell: Cell, seed: int, pairs: bool) -> dict[str, Any]:

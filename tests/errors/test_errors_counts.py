@@ -14,12 +14,22 @@ def look(made, sure, none=None, end=False, ok=True, planned=4, rank=None):
             "c": {n: [s, ok, rank[n] if rank else None if s is None else -s] for n, s in sure.items()}}
 
 
-def path(looks, meets=(), goal="best_under_cost", n=2, usd=None, seed=0):
+def path(looks, meets=(), goal="best_under_cost", n=2, usd=None, seed=0, facts=None):
     names = [f"c{i}" for i in range(n)]
     value = {name: (0.6 if name in meets else 0.5) for name in names}
-    facts = Facts({k: v for k, v in value.items()}, usd or {k: 1.0 for k in names}, tuple(meets), value,
-                  best=max(meets, key=lambda m: value[m]) if meets else None)
+    usd = usd or {k: 1.0 for k in names}
+    facts = facts or Facts({k: v for k, v in value.items()}, usd, tuple(meets), value,
+                           decidable=goal == "best_under_cost" or all(c is not None for c in usd.values()),
+                           best=max(meets, key=lambda m: value[m]) if meets else None)
     return Path(Cell(goal, "drawn", n), seed, facts, looks, runs=looks[-1]["made"], usd=looks[-1]["usd"])
+
+
+def planted(goal, family, n, seed, form="line"):
+    """What the study's truth of a cell and seed says, as `truths.facts` gives it."""
+    from loopmath.errors import truths
+
+    cell = Cell(goal, family, n, form)
+    return truths.facts(cell, truths.truth_of(cell, seed))
 
 
 def test_the_first_look_over_the_line_gives_the_verdict():
@@ -77,10 +87,46 @@ def test_a_goal_with_cost_and_no_dollars_is_checked_for_giving_no_verdict():
     usd = {"c0": 1.0, "c1": None}
     quiet = path([look(8, {"c1": None}, None, end=True)], goal="cost_per_accepted", usd=usd)
     counted = replay.count([quiet], replay.flat(0.95))
-    assert (counted.undecidable, counted.no_verdict_ok, counted.decided) == (1, 1, 1)
+    assert (counted.undecidable, counted.no_verdict_ok, counted.decided) == (1, 1, 0)
     loud = path([look(8, {"c1": 0.99}, 0.01, end=True)], goal="cost_per_accepted", usd=usd)
     counted = replay.count([loud], replay.flat(0.95))
     assert (counted.undecidable, counted.no_verdict_ok, counted.decided, counted.false_adopt) == (1, 0, 0, 0)
+
+
+def test_paths_with_no_dollars_stay_out_of_the_error_and_the_regret():
+    """A missing dollar cell of the study (seed 10000): checked for giving no verdict, and nothing more."""
+    facts = planted("cost_per_accepted", "no_dollars", 2, 10_000, "accepted")
+    assert not facts.decidable
+    quiet = path([look(8, {"c1": None}, None, end=True)], goal="cost_per_accepted", facts=facts)
+    counted = replay.count([quiet, quiet], replay.flat(0.95))
+    assert (counted.undecidable, counted.no_verdict_ok, counted.decided, counted.regret) == (2, 2, 0, [])
+    held = counted.to_dict()
+    assert held["false_adopt_rate"] is None and held["usd_partial"] == 2
+    assert calibrate.false_adopt_range(held) is None  # no interval on no decided path
+    assert calibrate.false_adopt_range({"false_adopt": 1, "decided": 20}) == pytest.approx([0.0089, 0.2361], abs=1e-4)
+
+
+def test_regret_is_against_the_best_choice_the_goal_allows():
+    """Margin goal, seed 20050: the cheaper candidate is 0.16 worse, outside the margin. Keeping the base is right."""
+    facts = planted("cheapest_within_margin", "drawn", 2, 20_050)
+    assert facts.meets == () and facts.value["c1"] > facts.value["c0"]  # cheaper, and still not allowed
+    kept = path([look(8, {"c1": 0.01}, 0.99, end=True)], goal="cheapest_within_margin", facts=facts)
+    adopted = path([look(8, {"c1": 0.99}, 0.01, end=True)], goal="cheapest_within_margin", facts=facts)
+    assert replay.count([kept], replay.flat(0.95)).regret == [0.0]
+    assert replay.count([adopted], replay.flat(0.95)).regret == [0.0]  # no credit for its lower price
+    value = {"c0": -1.0, "c1": -0.8, "c2": -0.5}  # c1 meets the goal; c2 is cheaper still and does not
+    three = Facts({"c0": 0.5, "c1": 0.45, "c2": 0.3}, {"c0": 1.0, "c1": 0.8, "c2": 0.5}, ("c1",), value, best="c1")
+    wrong = path([look(8, {"c1": 0.5, "c2": 0.99}, 0.0, end=True)], goal="cheapest_within_margin", n=3, facts=three)
+    assert replay.count([wrong], replay.flat(0.95)).regret == pytest.approx([0.2])  # as bad as keeping the base
+
+
+def test_a_wrong_adoption_where_a_good_one_exists_is_also_a_miss():
+    """Four candidates, quality, seed 20024: only c3 meets the goal, and a line of 0.95 adopted c1."""
+    facts = planted("best_under_cost", "one_best", 4, 20_024)
+    assert facts.meets == ("c3",)
+    wrong = path([look(8, {"c1": 0.97, "c2": 0.2, "c3": 0.6}, 0.0, end=True)], n=4, facts=facts)
+    counted = replay.count([wrong], replay.flat(0.95))
+    assert (counted.false_adopt, counted.found, counted.missed, counted.with_good) == (1, 0, 1, 1)
 
 
 def test_the_counter_shows_a_gap_between_stated_and_realised():

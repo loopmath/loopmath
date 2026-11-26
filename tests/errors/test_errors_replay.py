@@ -63,3 +63,22 @@ def test_the_truths_say_what_meets_the_goal():
     assert not facts.decidable and facts.usd["c1"] is None
     assert len({tuple(sorted(a.parts.items())) for a in truths.truth_of(Cell("best_under_cost", "parts", 6),
                                                                         0).arms.values()}) == 6
+
+
+def test_unknown_worth_is_written_as_null_and_read_back(tmp_path):
+    """A candidate that never states its dollars is worth minus infinity under a goal with cost; the file of JSON
+    lines must stay strict JSON."""
+    import json
+    import math
+
+    from loopmath.errors import study, truths
+    from loopmath.errors.record import Path
+
+    cell = truths.Cell("cost_per_accepted", "no_dollars", 2, "accepted")
+    one = Path(cell, 7, truths.facts(cell, truths.truth_of(cell, 7)), [], 0, 0.0)
+    assert one.facts.value["c1"] == -math.inf
+    study._write(tmp_path, one)
+    text = study.file_of(tmp_path, cell).read_text()
+    assert "Infinity" not in text and json.loads(text, parse_constant=lambda name: 1 / 0)["facts"]["value"]["c1"] is None
+    back = study.read(tmp_path, cell)[0]
+    assert back.facts.value["c1"] == -math.inf and back.facts.value["c0"] == one.facts.value["c0"]

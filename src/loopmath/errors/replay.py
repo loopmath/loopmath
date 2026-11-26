@@ -115,12 +115,15 @@ class Counts:
     """The counters of a set of paths under one line rule.
 
     `decided`: the paths where the goal can be decided. `false_adopt`: adopted a candidate that does not meet the goal.
-    `wrong_keep`: kept the base while some candidate meets it. `missed`: adopted none of those that meet it (kept, or
-    undecided). `found`: adopted one that meets it. `best`: adopted the best of them. `regret`: what the truth's best
-    choice is worth less what was chosen (the base when nothing is adopted), in the goal's units. `no_verdict_ok`:
-    where the goal reads cost and a candidate never states its dollars, the paths that neither adopted that candidate
-    nor kept the base, against `undecidable`, the number of such paths. `stated`: each verdict's stated `sure` with
-    whether it was right."""
+    `wrong_keep`: kept the base while some candidate meets it. `missed`: some candidate meets it and none of those
+    was adopted (kept, undecided, or another one adopted). `found`: adopted one that meets it. `best`: adopted the
+    best of them. `regret`: what the best choice the goal allows (the base, or a candidate that meets the goal) is
+    worth less what was chosen (the base when nothing is adopted), in the goal's units; a candidate that does not meet
+    the goal is worth no more than the base, whatever it saves. `no_verdict_ok`: where the goal reads cost and a
+    candidate never states its dollars, the paths that neither adopted that candidate nor kept the base, against
+    `undecidable`, the number of such paths. Those paths are counted for that and nothing else: not in `decided`, the
+    errors or the regret. Their dollars are the known dollars only, counted in `usd_partial`. `stated`: each
+    verdict's stated `sure` with whether it was right."""
 
     paths: int = 0
     decided: int = 0
@@ -138,6 +141,7 @@ class Counts:
     usd: list[float] = field(default_factory=list)
     undecidable: int = 0
     no_verdict_ok: int = 0
+    usd_partial: int = 0  # paths whose dollars leave out runs with unknown dollars
     stated: list[tuple[str, float, bool]] = field(default_factory=list)
 
     def add(self, path: Path, got: Outcome) -> None:
@@ -149,33 +153,34 @@ class Counts:
         self.adopts += got.verdict == "adopt"
         self.keeps += got.verdict == "keep"
         self.undecided += got.verdict == "undecided"
-        unknown = [n for n, c in facts.usd.items() if c is None]
-        if cell.goal != "best_under_cost" and unknown:
+        if not facts.decidable:  # the goal reads cost and some candidate never states its dollars
+            unknown = [n for n, c in facts.usd.items() if c is None]
             self.undecidable += 1
+            self.usd_partial += 1
             given = got.verdict == "keep" or (got.verdict == "adopt" and got.candidate in unknown)
             self.no_verdict_ok += not given
-            if given:
-                return  # a verdict that could not be given: counted above, not as right or wrong
+            return  # checked for giving no verdict, and not counted as right or wrong
         self.decided += 1
         good = set(facts.meets)
         self.with_good += bool(good)
+        right = got.verdict == "adopt" and got.candidate in good
         if got.verdict == "adopt":
-            right = got.candidate in good
             self.false_adopt += not right
             self.found += right
             self.best += got.candidate == facts.best
             self.stated.append(("adopt", got.sure, right))
-        else:
-            self.missed += bool(good)
-            if got.verdict == "keep":
-                self.wrong_keep += bool(good)
-                self.stated.append(("keep", got.sure, not good))
-        values = [v for n, v in facts.value.items() if n not in unknown]
-        top = max(values) if values else 0.0
+        elif got.verdict == "keep":
+            self.wrong_keep += bool(good)
+            self.stated.append(("keep", got.sure, not good))
+        self.missed += bool(good) and not right
+        allowed = [facts.base, *sorted(good)]
+        values = [facts.value[n] for n in allowed if math.isfinite(facts.value.get(n, -math.inf))]
         chosen = got.candidate if got.verdict == "adopt" else facts.base
         worth = facts.value.get(chosen, -math.inf)
-        if math.isfinite(top) and math.isfinite(worth):
-            self.regret.append(top - worth)
+        if chosen not in allowed:
+            worth = min(worth, facts.value.get(facts.base, -math.inf))
+        if values and math.isfinite(worth):
+            self.regret.append(max(values) - worth)
 
     def rate(self, name: str) -> float | None:
         """A counter as a share: false adopts and keeps of all decided paths, the others of the paths with a good one."""
@@ -204,7 +209,7 @@ class Counts:
                 "found_rate": _round(self.rate("found")), "best": self.best,
                 "adopts": self.adopts, "keeps": self.keeps, "undecided": self.undecided,
                 "regret_mean": mean(self.regret), "runs_mean": mean(self.runs), "usd_mean": mean(self.usd),
-                "undecidable": self.undecidable, "no_verdict_ok": self.no_verdict_ok,
+                "undecidable": self.undecidable, "no_verdict_ok": self.no_verdict_ok, "usd_partial": self.usd_partial,
                 "calibration": self.calibration(), "calibration_keep": self.calibration("keep")}
 
 

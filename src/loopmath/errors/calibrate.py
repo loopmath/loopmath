@@ -163,12 +163,20 @@ def study_table(folder: FilePath, calibration: Iterable[tuple[Cell, Sequence[int
                 continue
             row = {"cell": cell.to_dict(), "name": cell.name, "looks": looks_of(paths),
                    "table": replay.count(paths, rule).to_dict(), "flat_095": replay.count(paths, flat).to_dict()}
-            wrong, decided = row["table"]["false_adopt"], row["table"]["decided"]
-            row["false_adopt_range"] = [round(x, 4) for x in replay.wilson(wrong, decided)]
+            row["false_adopt_range"] = false_adopt_range(row["table"])
             out[name].append(row)
             if cell.n == 2 and cell.goal == "best_under_cost" and any(lk.get("pair") for p in paths for lk in p.looks):
                 out["yardstick"].append({"name": cell.name, **yardstick(paths, rule)})
     return out
+
+
+def false_adopt_range(counted: Mapping[str, Any]) -> list[float] | None:
+    """A 95% range for the share of wrong adoptions of one cell's counters, or None when no path could be decided.
+    The paths of one cell have seeds of their own; cells that share seeds are not independent, so ranges are not
+    pooled across cells."""
+    if not counted["decided"]:
+        return None
+    return [round(x, 4) for x in replay.wilson(counted["false_adopt"], counted["decided"])]
 
 
 def pooled_calibration(rows: Iterable[dict[str, Any]], key: str = "table") -> list[dict[str, Any]]:

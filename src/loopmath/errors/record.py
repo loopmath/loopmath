@@ -44,16 +44,20 @@ class Path:
     steps: list[Any] | None = field(default=None, repr=False, compare=False)  # `replay.steps`, never written
 
     def to_dict(self) -> dict[str, Any]:
-        """The path as data, for a file of JSON lines."""
-        return {"cell": self.cell.to_dict(), "seed": self.seed, "facts": self.facts.to_dict(), "looks": self.looks,
+        """The path as data, for a file of JSON lines. A worth that is not known (minus infinity: a candidate with no
+        dollars under a goal with cost) is written as null, so the line is strict JSON."""
+        facts = self.facts.to_dict()
+        facts["value"] = {n: v if math.isfinite(v) else None for n, v in facts["value"].items()}
+        return {"cell": self.cell.to_dict(), "seed": self.seed, "facts": facts, "looks": self.looks,
                 "runs": self.runs, "usd": self.usd, "answers": self.answers, "secs": round(self.secs, 3),
                 "ended": self.ended}
 
     @classmethod
     def of(cls, data: dict[str, Any]) -> "Path":
-        """A path from its data."""
+        """A path from its data; a null worth is read back as minus infinity."""
         held = dict(data["facts"])
         held["meets"] = tuple(held["meets"])
+        held["value"] = {n: -math.inf if v is None else v for n, v in held["value"].items()}
         return cls(Cell.of(data["cell"]), data["seed"], truths.Facts(**held), list(data["looks"]), data["runs"],
                    data["usd"], data["answers"], data["secs"], data.get("ended", ""))
 
