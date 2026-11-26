@@ -3,11 +3,14 @@ what the store or the answer of `describe` holds, never a number of the page's o
 
 import datetime as real_dt
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
 
-from loopmath.contracts import pipeline, warnings
+from loopmath import cmd
+from loopmath.contracts import pipeline, testing, warnings
+from loopmath.contracts.builders import Plan
 from loopmath.contracts.cost import run_usd
 from loopmath.contracts.state import readings_of
 from loopmath.ui import pages
@@ -87,6 +90,37 @@ def test_a_page_with_no_file_named_goes_under_the_root_folder_and_never_over_ano
     folder = Path(full.app.home) / "views"
     assert (first, second) == (str(folder / "runs-20261125-093005.html"), str(folder / "runs-20261125-093005-2.html"))
     assert Path(first).is_file() and Path(second).is_file()
+
+
+def test_two_pages_that_took_the_same_name_each_keep_a_file_of_their_own(shell, monkeypatch):
+    """Two pages written in the same second that both chose the same free name end as two files, each holding its own
+    experiment. The second page is written from start to end while the first is between its name and its file."""
+    class Clock(real_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt.datetime(2026, 11, 25, 12, 30, 0)
+
+    monkeypatch.setattr("loopmath.cmd.ui.dt.datetime", Clock)
+    for ident in ("first", "second"):
+        testing.define(shell.app, testing.a_truth(), Plan(id=ident, blocks=1))
+    real, waiting = tempfile.mkstemp, ["second"]
+
+    def mkstemp(*args, **kwargs):  # the first writer's file is about to be made: the second writes its page now
+        if waiting:
+            assert cmd.main(["ui", "runs", "--experiment", waiting.pop(), "--json"], shell.app) == 0
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    out, decoder, said, at = shell("ui", "runs", "--experiment", "first", "--json"), json.JSONDecoder(), [], 0
+    while out[at:].strip():
+        one, at = decoder.raw_decode(out, len(out) - len(out[at:].lstrip()))
+        said.append(one)
+    paths = {one["data"]["experiment"]: one["path"] for one in said}
+    folder = Path(shell.app.home) / "views"
+    assert sorted(paths) == ["first", "second"] and paths["first"] != paths["second"]
+    assert sorted(p.name for p in folder.iterdir()) == ["runs-20261125-123000-2.html", "runs-20261125-123000.html"]
+    for ident, path in paths.items():
+        assert extract_data(Path(path).read_text("utf-8"))["experiment"] == ident
 
 
 def test_with_no_root_folder_the_file_must_be_named(capsys, tmp_path):
