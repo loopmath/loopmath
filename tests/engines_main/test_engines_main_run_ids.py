@@ -7,12 +7,14 @@ with the smallest id stated. Here the same runs under other ids give every read 
 policy finds them and the fit must not look: in the block of a run with no pair (`task@id`) and in `chosen`."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import numpy as np
 import pytest
 from main_world import a_home, a_run, add
 
 from loopmath.app import build
+from loopmath.belief import design
 from loopmath.contracts import builders, pipeline, prices
 from loopmath.contracts.canon import canonical
 from loopmath.contracts.project import LOG_KEY
@@ -348,10 +350,12 @@ def test_a_store_copy_of_a_shipped_run_seeds_the_fit_by_its_canonical_name(monke
     assert fits[0] == fits[1]
 
 
-def test_a_belief_kept_before_the_order_changed_is_made_again(tmp_path):
+@pytest.mark.parametrize("revision", [None, 1])
+def test_a_belief_kept_before_the_order_changed_is_made_again(tmp_path, revision):
     """Finding 4. A home keeps its belief under a key of the log's state and of what made it. A belief kept by this
     version before the fit took its documents in their new order and names (`9cdb36d`, `29a1b89`) has a key without
-    the order's revision; it is not read, and the belief is made again."""
+    the order's revision, and one kept by `47a694d` a key of revision 1; it is not read, and the belief is made
+    again."""
     def home(name, *rows):
         app = a_home(tmp_path, name)
         add(app, *rows)
@@ -366,7 +370,112 @@ def test_a_belief_kept_before_the_order_changed_is_made_again(tmp_path):
     before = main_fit.short("fit-", {"as_of": main_fit.answers.plain_as_of(dict(app.store.as_of)),
                                      "design": main_fit.CANDIDATE_DESIGN_VERSION, "full": False,
                                      "config": dict(main_fit.settings(app)), "software": main_fit.__version__,
-                                     **made_with}, 24)
+                                     **({} if revision is None else {"order": revision}), **made_with}, 24)
     main_fit._keep(main_fit._path(app, False), before, kept)  # some other belief, under the key it had before
     fresh = home("three", a_run(0), a_run(1, accepted=False))
     assert fit_of(app) == fit_of(fresh)
+
+
+# Review 2 (lanes/main-order/REVIEW-2.md): each case as the reviewer made it.
+
+
+def test_a_copy_of_a_free_run_changes_no_cost_and_no_support():
+    """Finding 1. The cost and the support of a key count the runs the fit reads: a document attached again under its
+    id gives no row, as it gives the fit no run, and the share of runs that were paid stays one half."""
+    def world(copy):
+        app = app_with(a_run(0, usd=0), a_run(1, accepted=False, usd=1))
+        if copy:
+            (doc,) = [d for d in app.store.runs(None) if d["run"]["ext"][LOG_KEY]["run"] == "run_own0"]
+            add(app, attached(app, doc))
+        return app
+
+    plain, copied = world(False), world(True)
+    assert live_belief(copied).state.meta["dropped"].get("duplicate run id") == 1
+    one, two = everything(plain), everything(copied)
+    assert one.keys == two.keys and [two.support(k)["own_priced_runs"] for k in two.keys] == [2]
+    assert [one.support(k) for k in one.keys] == [two.support(k) for k in two.keys]
+    assert differ(reads(one), reads(two)) == [] and fit_of(plain) == fit_of(copied)
+
+
+class Clock(datetime):
+    """The wall clock, at a time a test sets."""
+
+    at = datetime(2026, 10, 2, tzinfo=timezone.utc)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+def test_a_belief_kept_before_a_recorded_event_is_the_one_made_after_it(tmp_path, monkeypatch):
+    """Finding 2. Two accepted runs, the first reverted at 01:00 the next day. The order of the documents is read as of
+    the times they hold, as the fit reads them, not of the clock: a belief kept at 00:59 and read at 01:01 is the one a
+    new home makes at 01:01."""
+    source = app_with(a_run(0, id="run_p", outcome={"accepted": True, "observed_at": "2026-10-01T00:11:00+00:00"}),
+                      a_run(0, id="run_q", outcome={"accepted": True, "observed_at": "2026-10-01T00:10:00+00:00"}))
+    first, second = sorted(source.store.runs(None), key=lambda d: d["run"]["ext"][LOG_KEY]["run"])
+    revert = {"id": "sig_revert", "kind": "event", "name": "revert", "value": "pr-7",
+              "observed_at": "2026-10-02T01:00:00+00:00", "tier": "reported"}
+    docs = [{**first, "run": {**first["run"], "signals": [*first["run"]["signals"], revert]}}, second]
+
+    def home(name):
+        app = a_home(tmp_path, name)
+        add(app, *[attached(app, d) for d in docs])
+        return app
+
+    monkeypatch.setattr(design, "datetime", Clock)
+    monkeypatch.setattr(Clock, "at", datetime(2026, 10, 2, 0, 59, tzinfo=timezone.utc))
+    kept = home("kept")
+    before = fit_of(kept)
+    monkeypatch.setattr(Clock, "at", datetime(2026, 10, 2, 1, 1, tzinfo=timezone.utc))
+    assert fit_of(kept) == before == fit_of(home("fresh"))
+
+
+def by_own(ids, flow):
+    """Two accepted runs on the tasks aa and zz, each with its verdict by its own id (`outcome.by`), or with a flow
+    whose plan is its id."""
+    rows = [a_run(0, task=task, id=ident, **({} if flow else {"outcome": {"accepted": True, "by": ident}}))
+            for task, ident in zip(("aa", "zz"), ids)]
+    app = app_with(*rows)
+    if not flow:
+        return app
+    out = build()
+    add(out, *[attached(out, {**d, "run": {**d["run"], "flow": {"id": "f1", "arm": "base", "plan": d["run"]["id"]}}})
+               for d in app.store.runs(None)])
+    return out
+
+
+@pytest.mark.parametrize("flow", [False, True])
+def test_a_run_named_in_a_verdict_or_a_flow_plan_does_not_order_the_fit(flow):
+    """Finding 3. The source of a verdict and the plan of a flow are not read by this fit, and do not order it: swapping
+    the ids of two runs, each named in its own verdict or plan, gives the same fit."""
+    assert fit_of(by_own(("run_a", "run_z"), flow)) == fit_of(by_own(("run_z", "run_a"), flow))
+
+
+def test_a_copy_does_not_move_the_names_past_a_prior_named_as_a_place():
+    """Finding 5. A shared prior's run is called `fit-2`. Two runs and a copy of the first are two runs, named `fit-0`
+    and `fit-1` as without the copy, so the copy moves no draw."""
+    other = app_with(a_run(5))
+    (prior,) = other.store.runs(None)
+
+    class Source:
+        def __init__(self, log=None, home=None):
+            pass
+
+        def documents(self, experiment=None):
+            return [("shared", {**prior, "run": {**prior["run"], "id": "fit-2"}})]
+
+    def world(copy):
+        app = build({"prior_source": Source})
+        add(app, a_run(0), a_run(1, accepted=False))
+        if copy:
+            (doc,) = [d for d in app.store.runs(None) if d["run"]["ext"][LOG_KEY]["run"] == "run_own0"]
+            add(app, attached(app, doc))
+        return app
+
+    plain, copied = world(False), world(True)
+    for app in (plain, copied):
+        meta = live_belief(app).state.meta
+        assert meta["runs_by_source"]["user"] == 2 and meta["runs_by_source"]["shared"] == 1
+    assert live_belief(copied).state.meta["dropped"].get("duplicate run id") == 1
+    assert fit_of(plain) == fit_of(copied)
