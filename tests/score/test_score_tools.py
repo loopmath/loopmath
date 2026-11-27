@@ -194,7 +194,7 @@ def test_a_study_with_no_fit_and_a_log_with_no_study(shell):
 def test_a_tool_that_stops_without_a_word_on_its_output_is_an_error(shell, small, monkeypatch):
     monkeypatch.setattr(engine_pymc, "available", lambda: False)
     shell("fit", "--engine", "pymc", code=1)
-    assert shell.err == f"error: {tools.say(engine_pymc.INSTALL)}\n" and "score fit needs" in shell.err
+    assert shell.err == f"error: {tools.say(engine_pymc.INSTALL)}\n" and "loopmath score fit --engine pymc needs" in shell.err
     assert shell.json("fit", "--engine", "pymc", code=1)["schema"] == "loopmath.error/1"
 
 
