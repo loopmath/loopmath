@@ -14,7 +14,7 @@ of the names of its runs. A choice between runs, such as the task of a key, is b
 
 from __future__ import annotations
 
-import copy
+import dataclasses
 import io
 import json
 import math
@@ -37,11 +37,11 @@ from ..belief.priors import bundle_entries, run_id_of
 from ..belief.state import FitState
 from ..contracts import answers, pipeline, prices as price_tables
 from ..contracts.canon import short
-from ..contracts.cost import ADAPTER_KEY, COST_KEY, WORKED_OUT, of_document, run_usd
+from ..contracts.cost import COST_KEY, WORKED_OUT, of_document, run_usd
 from ..contracts.experiment import Experiment, Goal
 from ..contracts.interfaces import Design, ScoreInput, ScoreResult
-from ..contracts.project import CHOSEN_KEY, LOG_KEY
-from ..contracts.readings import READING_KEY
+from ..contracts.project import LOG_KEY
+from ..contracts.readings import JUDGE_KEY
 from ..contracts.state import LoopState, Overview, RunRow, overview, run_rows
 from ..contracts.times import START, instant
 from ..harness_runs.ocp import to_ocp
@@ -51,6 +51,9 @@ from .main import PLACE, USER, Everything, not_fitted, said_of
 from .main_reads import Pair, Reads, Subject, empty_state
 
 HELD = "__belief__"  # the member of a kept fit with everything that is no array
+# How the fit orders and names the store's runs (plan 02, section 6.3, check 9). A belief kept under another
+# revision is made again, though the log has not moved (D1): before revision 1 the order was the ids'.
+ORDER = 1
 
 
 @dataclass
@@ -75,18 +78,28 @@ class Gathered:
     notes: list[str] = field(default_factory=list)  # what the belief does not fit of a design
     scores: dict[str, ScoreResult] = field(default_factory=dict)
     unread: Counter = field(default_factory=Counter)  # the runs the belief cannot read, by why
+    read: list[str | None] = field(default_factory=list)  # what the fit reads of each of `documents` (`read_of`)
 
-    def take(self, document: Mapping[str, Any], prices: Any, key: str | None = None) -> ParsedRun | None:
+    def take(self, document: Mapping[str, Any], prices: Any, key: str | None = None,
+             parsed: ParsedRun | str | None = None) -> ParsedRun | None:
         """Take the document of a run of a key, or of the key of its configuration. None for one that the belief cannot
-        read."""
+        read. `parsed` is what `parsed_of` gave of it, where that was asked before."""
         self.documents.append((USER, dict(document)))
-        try:
-            parsed = parse_run(dict(document), origin=USER, quality=(None, None), paid=paid_for(document, prices))
-        except (Unusable, KeyError, TypeError, ValueError) as exc:
-            self.unread[str(exc) if isinstance(exc, Unusable) else f"unreadable: {type(exc).__name__}"] += 1
+        parsed = parsed_of(document, prices) if parsed is None else parsed
+        self.read.append(read_of(document, parsed))
+        if isinstance(parsed, str):
+            self.unread[parsed] += 1
             return None
         self.parsed.setdefault(parsed.config.id if key is None else key, []).append(parsed)
         return parsed
+
+
+def parsed_of(document: Mapping[str, Any], prices: Any) -> ParsedRun | str:
+    """A run's document as the fit parses it, or why it cannot."""
+    try:
+        return parse_run(dict(document), origin=USER, quality=(None, None), paid=paid_for(document, prices))
+    except (Unusable, KeyError, TypeError, ValueError) as exc:
+        return str(exc) if isinstance(exc, Unusable) else f"unreadable: {type(exc).__name__}"
 
 
 def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult], prices: Any) -> Gathered:
@@ -94,9 +107,11 @@ def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult], prices: 
     out = Gathered(scores=dict(scores))
     for found in seen.experiments:
         _experiment(app, found, seen.states[found.id], prices, out)
-    for document in sorted(seen.others, key=lambda d: (*_when(d), unnamed(d))):
-        _other(document, prices, out)
-    out.documents.sort(key=lambda pair: stated(pair[1], out))
+    others = [(document, parsed_of(document, prices)) for document in seen.others]
+    for document, parsed in sorted(others, key=lambda pair: (*_when(pair[0]), told(pair[0], read_of(*pair)))):
+        _other(document, parsed, prices, out)
+    order = sorted(range(len(out.documents)), key=lambda i: stated(out, i))
+    out.documents, out.read = [out.documents[i] for i in order], [out.read[i] for i in order]
     return out
 
 
@@ -108,34 +123,74 @@ def _when(document: Mapping[str, Any]) -> tuple[bool, datetime]:
     return at is not None, at or instant(START)
 
 
-def stated(document: Mapping[str, Any], held: Gathered) -> tuple[str, str, str, str]:
-    """The place of a store document in the fit: by what the fit is told of its run, which is the document less what
-    names it (`unnamed`), the quality the scorer gave it and the nodes of its candidate, and by its id only last. The
-    fit sums in that order, and a sum in floats depends on its order a little. Documents alike in all of that differ in
-    their names alone, which the fit does not read (`placed`)."""
+def stated(held: Gathered, at: int) -> tuple[bool, str, str, str, str]:
+    """The place of a store document in the fit: by what the fit reads of its run (`read_of`), the quality the scorer
+    gave it and the nodes of its candidate, and by its id only last. The fit sums in that order, and a sum in floats
+    depends on its order a little. Documents alike in all of that differ only in what the fit does not read, and are
+    named by their place (`placed`)."""
+    document = held.documents[at][1]
     ident = str(document["run"]["id"])
-    return unnamed(document), repr(held.quality.get(ident)), repr(held.candidates.get(ident)), ident
+    return told(document, held.read[at])[:2] + (repr(held.quality.get(ident)), repr(held.candidates.get(ident)), ident)
 
 
-def unnamed(document: Mapping[str, Any]) -> str:
-    """A document as the text of what it holds, less what names its run: the ids of the run, its attempts, its readings
-    and its lines, which a value anywhere in it may be, how it was chosen, whose members may name runs too, and what the
-    log says of its line, which names its experiment and arm. The fit reads neither of the last two. A reading names
-    its attempt by its place."""
-    doc = copy.deepcopy(dict(document))
-    run = _member(doc, "run")
-    ext = _member(run, "ext")
-    log, adapter = _member(ext, LOG_KEY), _member(ext, ADAPTER_KEY)
-    ext.pop(CHOSEN_KEY, None)
-    ext.pop(LOG_KEY, None)
-    attempts = {a["id"]: i for i, a in enumerate(_items(doc.get("attempts"))) if isinstance(a.get("id"), str)}
-    names = {run.get("id"), log.get("run"), adapter.get("row_id"), *_items(log.get("lines"), str), *attempts}
-    for signal in _items(run.get("signals")):
-        names |= {signal.get("id"), _member(_member(signal, "ext"), READING_KEY).get("run")}
-        if isinstance(signal.get("at_attempt"), str) and signal["at_attempt"] in attempts:
-            signal["at_attempt"] = attempts[signal["at_attempt"]]
-    names = {n for n in names if isinstance(n, str)}
-    return json.dumps(_blank(doc, names), sort_keys=True, separators=(",", ":"), default=repr)
+def told(document: Mapping[str, Any], read: str | None) -> tuple[bool, str, str]:
+    """A document by what the fit reads of it, one that it cannot read last, and then by the id of its run."""
+    return read is None, read or "", str(_member(document, "run").get("id"))
+
+
+def read_of(document: Mapping[str, Any], parsed: ParsedRun | str) -> str | None:
+    """What the fit reads of a run, as text, and None for a run it cannot read: the run as the fit parses it, less its
+    id and the members that no part of the fit reads (`extra`, but for the task's label and the acceptance rule's, and
+    of the harness record all but its digest, source and factors); and the run's flow and the members of its signals
+    that a flow's judges read of a flow run (`flows.judges`). No id of the run, of its line, its attempts or its
+    readings is in it, nor an id that a tool gave it, nor the text of an extension."""
+    if isinstance(parsed, str):
+        return None
+    out = _plain(replace(parsed, run_id=""))
+    out["task"]["label"] = parsed.task.extra.get("source_label")
+    out["rule"]["extra"] = _plain(parsed.rule.extra)
+    harness = parsed.harness if isinstance(parsed.harness, dict) else None
+    out["harness"] = None if harness is None else {"digest": _plain(harness.get("digest")),
+                                                   "source": _plain(harness.get("source")),
+                                                   "factors": list(parsed.factors)}
+    run = _member(document, "run")
+    flow = _member(run, "flow")
+    out["flow"] = {k: _plain(v) for k, v in flow.items() if k != "ext"} if flow else None
+    out["signals"] = _signals(document)
+    return json.dumps(out, sort_keys=True, separators=(",", ":"), default=repr)
+
+
+def _signals(document: Mapping[str, Any]) -> list[str]:
+    """What the judges of a flow read of a run's signals, each as text, in the order of that text: its kind, name,
+    value, scale, source, time and tier, the range a judge gave, and of its attempt the place."""
+    attempts = {a["id"]: i for i, a in enumerate(_items(document.get("attempts"))) if isinstance(a.get("id"), str)}
+    out = []
+    for signal in _items(_member(document, "run").get("signals")):
+        said = {k: signal[k] for k in ("kind", "name", "value", "scale", "observed_at", "tier") if k in signal}
+        source = _member(signal, "source")
+        said["source"] = {k: source[k] for k in ("kind", "ref") if k in source}
+        said["range"] = _member(_member(signal, "ext"), JUDGE_KEY).get("range")
+        at = signal.get("at_attempt")
+        said["attempt"] = attempts.get(at) if isinstance(at, str) else None
+        out.append(json.dumps(_plain(said), sort_keys=True, separators=(",", ":"), default=repr))
+    return sorted(out)
+
+
+def _plain(value: Any) -> Any:
+    """A value as plain data for a text: a dataclass or a named tuple as an object of its fields, less `extra`."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _plain(getattr(value, f.name)) for f in dataclasses.fields(value) if f.name != "extra"}
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        return {name: _plain(item) for name, item in zip(value._fields, value)}
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_plain(v) for v in value), key=repr)
+    if isinstance(value, float) and not math.isfinite(value):
+        return repr(value)
+    return value
 
 
 def _member(held: Any, name: str) -> Any:
@@ -147,15 +202,6 @@ def _member(held: Any, name: str) -> Any:
 def _items(held: Any, kind: type = dict) -> list[Any]:
     """The items of a list that are of a kind."""
     return [item for item in held if isinstance(item, kind)] if isinstance(held, list) else []
-
-
-def _blank(value: Any, names: set[str]) -> Any:
-    """A value with every text that is one of some names blanked."""
-    if isinstance(value, dict):
-        return {k: _blank(v, names) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_blank(v, names) for v in value]
-    return "" if isinstance(value, str) and value in names else value
 
 
 def _experiment(app: Any, found: Experiment, state: LoopState, prices: Any, out: Gathered) -> None:
@@ -194,9 +240,9 @@ def _experiment(app: Any, found: Experiment, state: LoopState, prices: Any, out:
         out.rows.append(replace(row, key=mine, usd=_taken(row.usd, parsed)))
 
 
-def _other(document: Mapping[str, Any], prices: Any, out: Gathered) -> None:
-    """Take a run of no experiment, under its configuration. It is a block of its own."""
-    parsed = out.take(document, prices)
+def _other(document: Mapping[str, Any], parsed: ParsedRun | str, prices: Any, out: Gathered) -> None:
+    """Take a run of no experiment, under its configuration, as it was parsed. It is a block of its own."""
+    parsed = out.take(document, prices, parsed=parsed)
     if parsed is None:
         return
     key, ident = parsed.config.id, document["run"]["ext"][LOG_KEY]["run"]
@@ -299,24 +345,32 @@ def _read(app: Any, full: bool, rows: bool = True) -> tuple[FitState, Gathered |
 
 
 def placed(held: Gathered, others: Sequence[tuple[str, dict[str, Any]]]) -> tuple[Gathered, list[tuple[str, dict]]]:
-    """What the fit reads: the store's documents, each named by its place among them, and then the others, with what
+    """What the fit reads: the store's documents, each run named by its place among them, and then the others, with what
     the fit is told of each run under that name. The fit is seeded by a hash of the names of its runs, so the store's
-    ids would choose its draws. A store document of which a shipped or shared one is a copy keeps its id, by which the
-    copy is known (`run_id_of`), and no name is one that another document has."""
+    ids would choose its draws. Documents that hold one id are of one run, which the fit reads once (D23): they have
+    one name. A store run of which a shipped or shared document is a copy is matched to it by its id less its start
+    stamp (`run_id_of`), and is named by that, so that the fit still finds the copy and its seed holds no stamp; a
+    further store run of that name has a stamp of its place. No name by place is one that another document has."""
     theirs = [d for _, d in others if isinstance(d, dict) and isinstance(d.get("run"), dict)]
     copies = {run_id_of(d) for d in theirs}
-    kept = {str(d["run"]["id"]) for _, d in held.documents if run_id_of(d) in copies}
-    taken = copies | kept | {str(d["run"].get("id")) for d in theirs}
+    taken = copies | {str(d["run"].get("id")) for d in theirs}
     prefix = PLACE
     while any(f"{prefix}{i}" in taken for i in range(len(held.documents))):
         prefix += "-"
-    names, documents = {}, []
-    for place, (origin, document) in enumerate(held.documents):
+    names: dict[str, str] = {}
+    places, again = 0, Counter()
+    for _, document in held.documents:
         ident = str(document["run"]["id"])
-        if ident not in kept:
-            names[ident] = f"{prefix}{place}"
-            document = {**document, "run": {**document["run"], "id": names[ident]}}
-        documents.append((origin, document))
+        if ident in names:
+            continue
+        canonical = run_id_of(document)
+        if canonical in copies:
+            names[ident] = canonical if not again[canonical] else f"{canonical}-00000000-{again[canonical]:06d}"
+            again[canonical] += 1
+        else:
+            names[ident], places = f"{prefix}{places}", places + 1
+    documents = [(origin, {**document, "run": {**document["run"], "id": names[str(document["run"]["id"])]}})
+                 for origin, document in held.documents]
     told = replace(held, quality={names.get(i, i): v for i, v in held.quality.items()},
                    candidates={names.get(i, i): v for i, v in held.candidates.items()})
     return told, [*documents, *others]
@@ -347,7 +401,7 @@ def _key(app: Any, full: bool, as_of: Mapping[str, Any], config: Mapping[str, An
     """What a fit depends on: the state of the store, and what the belief is made with."""
     made_with = {name: app.name_of(name) for name in ("scorer", "designer", "prior_source")}
     return short("fit-", {"as_of": answers.plain_as_of(as_of), "design": CANDIDATE_DESIGN_VERSION, "full": full,
-                          "config": dict(config), "software": __version__, **made_with}, 24)
+                          "config": dict(config), "software": __version__, "order": ORDER, **made_with}, 24)
 
 
 def _path(app: Any, full: bool) -> Path | None:

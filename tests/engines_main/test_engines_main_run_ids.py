@@ -10,14 +10,16 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from main_world import a_run
+from main_world import a_home, a_run, add
 
 from loopmath.app import build
-from loopmath.contracts import builders, pipeline
+from loopmath.contracts import builders, pipeline, prices
+from loopmath.contracts.canon import canonical
+from loopmath.contracts.project import LOG_KEY
 from loopmath.contracts.testing import EngineThinContract
 from loopmath.engines import main_fit
 from loopmath.engines.main import MainEngine, told
-from loopmath.engines.main_fit import Gathered, everything, live_belief, unnamed
+from loopmath.engines.main_fit import Gathered, everything, live_belief, parsed_of, read_of
 
 TASKS = {"t1": -0.12, "t2": 0.05, "t3": 0.10, "t4": -0.03}
 PARTS = ({"prompt": "v1", "retrieval": "r1"}, {"prompt": "v2", "retrieval": "r1"},
@@ -181,15 +183,20 @@ def test_the_same_log_under_other_ids_gives_the_same_belief_of_everything_to_the
     assert len({s.meta["seed_key"] for s in states}) == 1
 
 
-def test_what_names_a_document_is_not_in_its_order():
-    _, built = log_of(0, [f"run_{i:04d}" for i in range(100)])
-    _, other = log_of(0, [f"run_{99 - i:04d}" for i in range(100)])
-    texts = [sorted(unnamed(d) for d in app_of(b).store.runs("exp-1")) for b in (built, other)]
-    assert texts[0] == texts[1] and not any("run_00" in t for t in texts[0])
+def test_what_names_a_document_is_not_in_what_the_fit_reads_of_it():
+    def texts(built):
+        app = app_of(built)
+        table = prices.load(app.prices)
+        return sorted(read_of(d, parsed_of(d, table)) for d in app.store.runs("exp-1"))
+
+    one = texts(log_of(0, [f"run_{i:04d}" for i in range(100)])[1])
+    assert one == texts(log_of(0, [f"run_{99 - i:04d}" for i in range(100)])[1])
+    assert None not in one and not any("run_00" in t for t in one)
 
 
-def test_a_store_run_with_a_shipped_copy_keeps_its_id_and_the_copy_is_left_out(monkeypatch):
-    """The fit knows a shipped copy by the id of the store's run, so that run is not named by its place."""
+def test_a_store_run_with_a_shipped_copy_is_named_as_the_copy_and_the_copy_is_left_out(monkeypatch):
+    """The fit knows a shipped copy by the id of the store's run less a stamp, so that run is named by that and not by
+    its place. Here its id has no stamp."""
     app = build()
     other = build()
     for one in (app, other):
@@ -212,7 +219,6 @@ def test_a_name_by_place_is_none_that_another_document_has():
 
 
 def _seen(app):
-    from loopmath.contracts import prices
     from loopmath.contracts.state import overview
 
     return overview(app.store), {}, prices.load(app.prices)
@@ -261,3 +267,106 @@ def test_the_task_of_a_key_is_what_most_runs_say_and_not_the_first_id(repos, ids
     assert len(set(first)) == 2
     one, two = (task(names) for names in ids)
     assert one == two and one.repo == want
+
+
+# Review 1 (lanes/main-order/REVIEW-1.md): each case as the reviewer made it.
+
+
+def app_with(*rows):
+    app = build()
+    add(app, *rows)
+    return app
+
+
+def attached(app, doc):
+    """The line of a run whose document is attached as it is, under the id it holds."""
+    run = doc["run"]
+    return {"schema": "loopmath.harness-runs/0.1", "id": run["id"], "task_id": run["task"]["id"],
+            "started_at": run["started_at"], "ended_at": doc["attempts"][-1]["ended_at"],
+            "document": {"sha256": app.log.attach(canonical(doc).encode())}}
+
+
+def fit_of(app):
+    """The live belief's seed and what it says of each configuration on each task, with its draws."""
+    engine = everything(app)
+    return live_belief(app).state.meta["seed_key"], live_reads(app, engine)
+
+
+def test_a_document_attached_again_under_its_id_is_read_once():
+    """Finding 1. A run's document attached again under the id it holds is one more document of one run: the fit reads
+    the run once and says the copy is dropped (D23), as it did before documents were named by their place."""
+    plain = app_with(a_run(0), a_run(1, accepted=False))
+    copied = app_with(a_run(0), a_run(1, accepted=False))
+    (doc,) = [d for d in copied.store.runs(None) if d["run"]["ext"][LOG_KEY]["run"] == "run_own0"]
+    add(copied, attached(copied, doc))
+    assert len(copied.store.runs(None)) == 3
+    meta = live_belief(copied).state.meta
+    assert meta["runs_by_source"]["user"] == 2 and meta["dropped"].get("duplicate run id") == 1
+    assert fit_of(copied) == fit_of(plain)
+
+
+def native(ids):
+    """Two runs at one time, one accepted, with no row ids: the tool's own run ids name them (`runner:<id>`), and an
+    extension holds a path with the id."""
+    rows = []
+    for accepted, ident in zip((True, False), ids):
+        row = a_run(0, accepted=accepted, tool={"name": "runner", "run_id": ident},
+                    ext={"org.example.trace": f"/runs/{ident}/trace.json"})
+        del row["id"]
+        rows.append(row)
+    return app_with(*rows)
+
+
+def test_the_ids_of_a_tool_and_paths_with_them_do_not_order_the_fit():
+    """Finding 2. Swapping the tool's run ids of two runs that differ in their outcome gives the same fit."""
+    one, two = native(("a", "z")), native(("z", "a"))
+    assert sorted(d["run"]["ext"][LOG_KEY]["run"] for d in one.store.runs(None)) == ["runner:a", "runner:z"]
+    assert fit_of(one) == fit_of(two)
+
+
+def shipped_and_copy(monkeypatch, stamp):
+    """A shipped run `run_prior`, the store's copy of it under a stamped id, and one rejected run."""
+    other = app_with(a_run(5))
+    (doc,) = other.store.runs(None)
+    shipped = {**doc, "run": {**doc["run"], "id": "run_prior"}}
+    monkeypatch.setattr(main_fit, "bundle_entries", lambda: iter([("sweep", shipped)]))
+    copy = {**doc, "run": {**doc["run"], "id": f"run_prior-{stamp}"}}
+    app = build()
+    add(app, attached(app, copy), a_run(1, accepted=False))
+    return app
+
+
+def test_a_store_copy_of_a_shipped_run_seeds_the_fit_by_its_canonical_name(monkeypatch):
+    """Finding 3. The store's copy of a shipped run is matched to it by the id less its start stamp, and the fit is
+    seeded by that name: two stamps give the same fit."""
+    fits = []
+    for stamp in ("20260101-010101", "20260202-020202"):
+        app = shipped_and_copy(monkeypatch, stamp)
+        meta = live_belief(app).state.meta
+        assert meta["shipped_overlap"] == {"sweep": 1} and meta["runs_by_source"] == {"user": 2}
+        fits.append(fit_of(app))
+    assert fits[0] == fits[1]
+
+
+def test_a_belief_kept_before_the_order_changed_is_made_again(tmp_path):
+    """Finding 4. A home keeps its belief under a key of the log's state and of what made it. A belief kept by this
+    version before the fit took its documents in their new order and names (`9cdb36d`, `29a1b89`) has a key without
+    the order's revision; it is not read, and the belief is made again."""
+    def home(name, *rows):
+        app = a_home(tmp_path, name)
+        add(app, *rows)
+        return app
+
+    app, other = home("one", a_run(0), a_run(1, accepted=False)), home("two", a_run(0))
+    live_belief(other)
+    kept = main_fit._load(main_fit._path(other, False), main_fit._key(other, False, dict(other.store.as_of),
+                                                                         main_fit.settings(other)))
+    assert kept is not None
+    made_with = {name: app.name_of(name) for name in ("scorer", "designer", "prior_source")}
+    before = main_fit.short("fit-", {"as_of": main_fit.answers.plain_as_of(dict(app.store.as_of)),
+                                     "design": main_fit.CANDIDATE_DESIGN_VERSION, "full": False,
+                                     "config": dict(main_fit.settings(app)), "software": main_fit.__version__,
+                                     **made_with}, 24)
+    main_fit._keep(main_fit._path(app, False), before, kept)  # some other belief, under the key it had before
+    fresh = home("three", a_run(0), a_run(1, accepted=False))
+    assert fit_of(app) == fit_of(fresh)
