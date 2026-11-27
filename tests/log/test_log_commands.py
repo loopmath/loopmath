@@ -356,10 +356,10 @@ def test_a_failed_run_and_the_run_that_replaces_it_are_no_problem(shell):
 
 @pytest.mark.parametrize("failing", ["machine-2", "machine-1"])
 def test_two_machines_that_took_the_same_key_and_one_failed_are_no_problem(shell, failing):
-    """Found in the full drill (two logs meet a failed run): two machines, each with a log of its own, took the same key.
-    One made a failed run of it and the other a good run. The contract keeps the first as failed and the second as the
-    run that fills the key, and `record check` exited 1 for good, naming them as two runs of one candidate on one pair.
-    A failed run gave no result. Either machine may be the one that failed: the earlier take holds the key."""
+    """Found in the full drill (two logs meet a failed run): two machines, each with a log of its own, took the same
+    key. One made a failed run of it and the other a good run. The contract keeps the first as failed and the second as
+    the run that fills the key, and `record check` exited 1 for good, naming them as two runs of one candidate on one
+    pair. A failed run gave no result. Either machine may be the one that failed: the earlier take holds the key."""
     shell.define()
     answer = pipeline.next_answer(shell.app, "exp-1")
     other = shell.root / "machine-2"
@@ -416,8 +416,10 @@ def test_a_failed_run_is_still_held_against_the_others_in_every_other_check(shel
                                       a_run("lost", task="t2", status="failed", harness="v2")))
     texts = [p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree")]
     assert len(texts) == 2 and not any("2 times on pair" in text for text in texts)
-    assert texts[0].startswith("arm 'new' of experiment 'exp-1': 2 harness identities, 'v1' (row good), 'v2' (row lost)")
-    assert texts[1] == "pair 't1#1' of experiment 'exp-1': on 2 tasks, 't1' (row good), 't2' (row lost); a pair is one task"
+    assert texts[0].startswith("arm 'new' of experiment 'exp-1': 2 harness identities, "
+                               "'v1' (row good), 'v2' (row lost)")
+    assert texts[1] == ("pair 't1#1' of experiment 'exp-1': on 2 tasks, 't1' (row good), 't2' (row lost); "
+                        "a pair is one task")
 
 
 def test_check_names_a_folder_that_is_not_there(shell):
