@@ -12,7 +12,7 @@ from engine_worlds import full
 from loopmath.contracts import builders
 from loopmath.contracts.testing import EngineFullContract, EngineThinContract, a_truth
 from loopmath.engines import parts
-from loopmath.engines.frontier import FrontierEngine
+from loopmath.engines.frontier import FrontierEngine, content
 from loopmath.frontier.belief import RUN_VARIANCE, AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
 from loopmath.frontier.model import N_EFFORT
@@ -183,7 +183,7 @@ def test_the_runs_of_a_pass_or_fail_log_are_weighed_by_the_plain_formula_to_the_
     monkeypatch.setattr(AdaptiveBelief, "add", watched)
     engine, _, rows = filled(change=lambda r, i: replace(r, quality=float(i % 2), quality_sd=sds[i % len(sds)]))
     engine.normal(engine.keys)
-    assert fed == [RUN_VARIANCE / (RUN_VARIANCE + r.quality_sd ** 2) for r in sorted(rows, key=lambda r: r.run)]
+    assert fed == [RUN_VARIANCE / (RUN_VARIANCE + r.quality_sd ** 2) for r in sorted(rows, key=content)]
 
 
 def test_a_huge_sd_is_a_weight_near_zero():
