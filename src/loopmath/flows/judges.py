@@ -416,13 +416,17 @@ def _key(values: Mapping[str, float]) -> str:
 # The fit
 
 
+def _alike(run: _Run) -> tuple:
+    """What a run holds that the fit reads: its readings with their judges, then its input and its arm. Runs alike in
+    all of it add the same numbers to every sum, and each is given the numbers of the first of them (`_posterior`)."""
+    return (tuple((value, judge) for judge, value in sorted(run.values.items())), run.input is None, run.input or "",
+            run.arm)
+
+
 def _held(run: _Run) -> tuple:
-    """The order the fit takes runs in: by what a run holds that the fit reads, its readings with their judges, then its
-    input and its arm, and its id only last. Runs alike in all of those add the same numbers to every sum, so the id
-    breaks a tie that changes no bit. The same evidence under other run ids is then the same arithmetic in the same
-    order, and gives the same numbers to the last digit."""
-    return ([(value, judge) for judge, value in sorted(run.values.items())], run.input is None, run.input or "",
-            run.arm, run.id)
+    """The order the fit takes runs in: by what they hold (`_alike`), and by id only last. So the same evidence under
+    other run ids is the same arithmetic in the same order, and gives the same numbers to the last digit."""
+    return (*_alike(run), run.id)
 
 
 def _fit(judges: Sequence[_Judge], runs: Sequence[_Run], target: tuple[float, str] | None, name: str | None, *,
@@ -659,9 +663,11 @@ def _posterior(scored: Sequence[_Judge], runs: Sequence[_Run], calibrated: bool,
             "noise": float(w @ pts[:, k + 1]), "noise_90": _grid_interval(axes[k + 1], marg[k + 1])}
     sd = np.sqrt(np.maximum(0.0, q2 - q1 ** 2))
     usd = np.sqrt(np.maximum(0.0, u2 - u1 ** 2))
+    first: dict[tuple, int] = {}
     for k, r in enumerate(runs):
-        out["runs"][r.id] = {"q": float(q1[k]), "sd": float(sd[k]), "unpooled": float(u1[k]),
-                             "unpooled_sd": float(usd[k]), "key": _key(r.values)}
+        f = first.setdefault(_alike(r), k)  # so that no math library's choice by place splits runs alike
+        out["runs"][r.id] = {"q": float(q1[f]), "sd": float(sd[f]), "unpooled": float(u1[f]),
+                             "unpooled_sd": float(usd[f]), "key": _key(r.values)}
     lsd = np.sqrt(np.maximum(0.0, l2 - l1 ** 2))
     for k, (a, i) in enumerate(pairs):
         out["levels"].append({"arm": data.arms[a], "input": None if i is None else data.inputs[i],

@@ -170,3 +170,26 @@ def test_the_flow_fit_gives_the_same_bits_under_other_run_ids(tmp_path):
     rule = SimpleNamespace(score=SimpleNamespace(name=folder.flow.objective.score))
     stored, restored = judges.quality_map((d, rule) for d in docs), judges.quality_map((d, rule) for d in moved)
     assert bits(x for i in order for x in restored[names[i]]) == bits(x for i in order for x in stored[i])
+
+
+def test_runs_alike_get_the_same_numbers_whatever_their_place(monkeypatch):
+    """Readings of pass or fail make many runs alike in all that the fit reads, and the run id puts them in order. A math
+    library may give a column other last bits by its place; here every place gets its own, and runs alike still get
+    the same numbers, so ids that swap their places change nothing."""
+    real = judges._u_moments
+
+    def by_place(data, points, theta, cov):
+        mean, var = real(data, points, theta, cov)
+        return mean + 1e-12 * np.arange(mean.shape[1]), var
+
+    monkeypatch.setattr(judges, "_u_moments", by_place)
+    runs = [{"id": f"r{k}", "arm": "ab"[k % 2], "task": f"t{k % 2}", "block": None} for k in range(8)]
+    readings = [{"run": f"r{k}", "judge": "j1", "by": "model", "value": float(k % 4 < 2)} for k in range(8)]
+    fit = judges.fit_readings(runs, readings, "quality")
+    for one, other in (("r0", "r4"), ("r1", "r5"), ("r2", "r6"), ("r3", "r7")):
+        assert fit["runs"][one] == fit["runs"][other]
+    assert len({row["unpooled"] for row in fit["runs"].values()}) == 4
+    names = {f"r{k}": f"r{7 - k}" for k in range(8)}
+    moved, said = renamed(runs, readings, names, np.random.default_rng(5), blocks=False)
+    again = judges.fit_readings(moved, said, "quality")
+    assert fit_bits(again, [names[i] for i in sorted(names)]) == fit_bits(fit, sorted(names))
