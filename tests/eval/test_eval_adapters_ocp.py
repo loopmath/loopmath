@@ -469,7 +469,7 @@ def test_a_document_that_is_not_a_run_or_breaks_ocp_is_refused_by_file_and_place
     with pytest.raises(C.ContractError) as caught:
         A.read_documents([("r1.json", doc)])
     assert caught.value.code == "bad_ocp" and caught.value.file == "r1.json"
-    assert "E195" in str(caught.value) and "loopmath ocp validate" in str(caught.value)
+    assert "E195" in str(caught.value) and "python3 -m loopmath.ocp.conformance FILE" in str(caught.value)
 
 
 # ---------------------------------------------------------------------------------------------------
