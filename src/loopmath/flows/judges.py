@@ -17,7 +17,9 @@ noises by marginal likelihood times prior, as `screen/model.py` does. The grid h
 one per judge with a reading. Each later grid, up to PASSES in all, covers on every axis the bins that carry that
 axis's weight, so the last one's steps are about a posterior sd or finer. Each run's scores have
 covariance `s_run^2 11' + diag(s_j^2)`, so the sums the posterior needs run over reading patterns (the sets of
-judges that scored a run), with counts per arm and input.
+judges that scored a run), with counts per arm and input. The runs are summed in the order of what they hold
+(`_held`), with the run id only as the last tie break, so the same evidence under other run ids gives the same
+numbers to the last digit.
 
 The smallest grid has 2 points per axis, so a fit takes at most `MAX_SCORED_JUDGES` judges with readings (the
 person included): the largest J whose 2^(J+1) points fit GRID, 13 at 20000. With more, the fit is refused before
@@ -101,6 +103,7 @@ REFUSED = "judge scores of a fit refused for too many judges"  # the belief fit'
 DROP_COUNTS = {"unranged": UNRANGED, "unattributed": UNATTRIBUTED, "outside-range": OUTSIDE_RANGE,
                "nonfinite": NONFINITE, "nonnumeric": NONNUMERIC}  # a reason's name (`Judged.reasons`) to its count
 CALIBRATED_AT = 6  # runs with a person's score before a person anchors the scale
+_KINDS = {"judge": "model", "user": "person"}  # a judge score's `source.kind`, and the kind of judge it is
 PERSON_PRIOR = 0.04  # the half-normal scale of a person's noise
 PERSON_RANGE = (0.002, 0.3)
 NOISE_RANGE = (0.005, 0.5)  # log-uniform: every other judge's noise, and s_run, on scores in [0, 1]
@@ -155,6 +158,7 @@ class _Judge:
     kind: str | None
     name: str | None  # the score name it writes
     range: tuple[float, float] | None = None  # a linear judge's range, from the flow
+    signals: tuple[str, str] | None = None  # (reference, source kind) of its scores, where the id is not the reference
 
     @property
     def person(self) -> bool:
@@ -252,25 +256,38 @@ def quality_map(items: Iterable[tuple[dict, Any]]) -> dict[str, tuple[float, flo
 
 def signal_judges(docs: Iterable[dict], name: str) -> list[_Judge]:
     """The judges that wrote score signals named `name` in `docs`, by id. A judge is a person when its
-    `source.kind` is `user`, else a model judge."""
-    kinds: dict[str, str] = {}
+    `source.kind` is `user`, else a model judge. A reference that wrote both ways (a model in one version of a flow,
+    a person in another) is two judges, `<ref> (judge)` and `<ref> (user)`, each with its own kind and its own
+    scores, so that no order of the runs picks one kind for both."""
+    seen: dict[str, set[str]] = {}
     for doc in docs:
         for s in _judge_scores(doc, name):
-            kinds.setdefault(s["source"]["ref"], "person" if s["source"]["kind"] == "user" else "model")
-    return [_Judge(ref, kind, name) for ref, kind in sorted(kinds.items())]
+            seen.setdefault(s["source"]["ref"], set()).add(s["source"]["kind"])
+    out = []
+    for ref, kinds in seen.items():
+        if len(kinds) == 1:
+            out.append(_Judge(ref, _KINDS[min(kinds)], name))
+            continue
+        for kind in sorted(kinds):
+            ident = f"{ref} ({kind})"
+            while ident in seen:  # a reference that is already spelled so
+                ident += "'"
+            out.append(_Judge(ident, _KINDS[kind], name, signals=(ref, kind)))
+    return sorted(out, key=lambda j: j.id)
 
 
 def judged(doc: dict, name: str) -> Judged:
     """The run's judge scores under `name`, as the reader takes them (`Judged`), with the ranges on the signals.
     Every field is empty when no judge scored the run under `name`."""
     tiers, unranged, outside = [], [], []
-    for judge in signal_judges([doc], name):
-        last = _newest([s for s in _judge_scores(doc, name) if s["source"]["ref"] == judge.id])
+    scores = _judge_scores(doc, name)
+    for ref in sorted({s["source"]["ref"] for s in scores}):
+        last = _newest([s for s in scores if s["source"]["ref"] == ref])
         why = _fraction(last, None)[1]
         if why == "unranged":
-            unranged.append(judge.id)
+            unranged.append(ref)
         elif why == "outside-range":
-            outside.append(judge.id)
+            outside.append(ref)
         else:
             tiers.append(last.get("tier"))
     return Judged(tiers, unranged, _unattributed(doc, name), outside, _nonfinite(doc, name),
@@ -362,13 +379,20 @@ def _readings(doc: dict, judges: Sequence[_Judge]) -> dict[str, float]:
     judge (`_newest`), read by `_fraction` with the judge's range from the flow."""
     values: dict[str, float] = {}
     for judge in judges:
-        last = _newest([s for s in _judge_scores(doc, judge.name) if s["source"]["ref"] == judge.id])
+        last = _newest([s for s in _judge_scores(doc, judge.name) if _wrote(s, judge)])
         if last is None:
             continue
         value = _fraction(last, judge.range)[0]
         if value is not None:
             values[judge.id] = value
     return values
+
+
+def _wrote(signal: dict, judge: _Judge) -> bool:
+    """Whether a judge score is `judge`'s: by its reference, and by its source kind too for a reference that wrote
+    both as a model and as a person (`signal_judges`)."""
+    source = signal["source"]
+    return (source["ref"], source["kind"]) == judge.signals if judge.signals else source["ref"] == judge.id
 
 
 def _fraction(last: dict, span: tuple[float, float] | None) -> tuple[float | None, str | None]:
@@ -414,9 +438,24 @@ def _key(values: Mapping[str, float]) -> str:
 # The fit
 
 
+def _alike(run: _Run) -> tuple:
+    """What a run holds that the fit reads: its readings with their judges, then its input and its arm. Runs alike in
+    all of it add the same numbers to every sum, and each is given the numbers of the first of them (`_posterior`)."""
+    return (tuple((value, judge) for judge, value in sorted(run.values.items())), run.input is None, run.input or "",
+            run.arm)
+
+
+def _held(run: _Run) -> tuple:
+    """The order the fit takes runs in: by what they hold (`_alike`), and by id only last. So the same evidence under
+    other run ids is the same arithmetic in the same order, and gives the same numbers to the last digit."""
+    return (*_alike(run), run.id)
+
+
 def _fit(judges: Sequence[_Judge], runs: Sequence[_Run], target: tuple[float, str] | None, name: str | None, *,
          inputs: bool = True) -> dict:
-    """The fit of `runs` under `judges`. `inputs` False leaves the input levels out (for comparison only)."""
+    """The fit of `runs` under `judges`, whatever their order. `inputs` False leaves the input levels out (for
+    comparison only). `runs` in the result is by run id."""
+    runs = sorted(runs, key=_held)
     n_person = sum(1 for r in runs if any(j.person and j.id in r.values for j in judges))
     calibrated = n_person >= CALIBRATED_AT
     scored = sorted((j for j in judges if any(j.id in r.values for r in runs)), key=lambda j: j.id)
@@ -438,7 +477,8 @@ def _fit(judges: Sequence[_Judge], runs: Sequence[_Run], target: tuple[float, st
     return {"calibrated": calibrated, "n_person": n_person, "judges": rows,
             "s_run": None if empty else post["s_run"], "s_run_90": None if empty else post["s_run_90"],
             "score": name, "anchor": "person" if calibrated else "judges' mean", "n_runs": len(runs),
-            "runs": {} if empty else post["runs"], "levels": [] if empty else post["levels"], "refused": refused}
+            "runs": {} if empty else dict(sorted(post["runs"].items())), "levels": [] if empty else post["levels"],
+            "refused": refused}
 
 
 def _fails(value: float, target: tuple[float, str]) -> bool:
@@ -645,9 +685,15 @@ def _posterior(scored: Sequence[_Judge], runs: Sequence[_Run], calibrated: bool,
             "noise": float(w @ pts[:, k + 1]), "noise_90": _grid_interval(axes[k + 1], marg[k + 1])}
     sd = np.sqrt(np.maximum(0.0, q2 - q1 ** 2))
     usd = np.sqrt(np.maximum(0.0, u2 - u1 ** 2))
+    # One judge has no bias: each grid point's estimate is the run's own reading, and so is their mean, exactly, where
+    # a weighted sum of it may round off by a step (a quality on an end). Its own: alike runs may read 0.0 and -0.0.
+    own = data.Y[:, 0] if len(scored) == 1 else None
+    first: dict[tuple, int] = {}
     for k, r in enumerate(runs):
-        out["runs"][r.id] = {"q": float(q1[k]), "sd": float(sd[k]), "unpooled": float(u1[k]),
-                             "unpooled_sd": float(usd[k]), "key": _key(r.values)}
+        f = first.setdefault(_alike(r), k)  # so that no math library's choice by place splits runs alike
+        out["runs"][r.id] = {"q": float(q1[f]), "sd": float(sd[f]),
+                             "unpooled": float(u1[f] if own is None else own[k]),
+                             "unpooled_sd": float(usd[f]), "key": _key(r.values)}
     lsd = np.sqrt(np.maximum(0.0, l2 - l1 ** 2))
     for k, (a, i) in enumerate(pairs):
         out["levels"].append({"arm": data.arms[a], "input": None if i is None else data.inputs[i],
