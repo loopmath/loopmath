@@ -4,7 +4,9 @@ same data. It is the proof that the tuning was kept.
 `Q` to `DRAW_COST` are what the code of e8fdd45, before the rewrite, says of the runs of `data()`: its
 `frontier.commands._new_belief` on the six settings with the packaged prices (`RATES`), at equal task weights, the runs
 added in this order, then a full refit. They are compared to `ACROSS`, for another machine. In this tree the same calls
-are made beside the engine and compared to the last bit, as the base's own tests of a rebuild are.
+are made beside the engine, with the runs in the order the engine fits them (`content`, made from what they hold and not
+from their ids), and compared to the last bit, as the base's own tests of a rebuild are. In the order of `data()` the
+two differ by roundoff only, at most 1e-15 of a number.
 """
 
 import numpy as np
@@ -13,7 +15,7 @@ from engine_worlds import RATES, planted, price_table, with_columns
 
 from loopmath.contracts import builders
 from loopmath.contracts.state import RunRow
-from loopmath.engines.frontier import FrontierEngine
+from loopmath.engines.frontier import FrontierEngine, content
 
 MODELS = tuple(RATES)
 EFFORTS = ("low", "high")
@@ -78,13 +80,13 @@ def engine_of(experiment, design, rows, prices):
 
 
 def today_of(settings, rows, prices):
-    """The belief of `frontier.commands`, in this tree, on the same runs."""
+    """The belief of `frontier.commands`, in this tree, on the same runs in the engine's order."""
     commands = pytest.importorskip("loopmath.frontier.commands")
     rec = {"settings": [{"name": f"{m} {e}", "model": m, "effort": e} for m, e in settings], "prices": prices.path,
            "config": {"policy": {"refit_every": 20}},
            "tasks": [{"id": f"t{t}", "weight": 1 / TASKS} for t in range(TASKS)]}
     belief = commands._new_belief(rec)
-    for row in sorted(rows, key=lambda r: r.run):
+    for row in sorted(rows, key=content):
         belief.add(int(row.key[1:]), int(row.task[1:]), int(row.quality), row.usd)
     belief.refit()
     return belief

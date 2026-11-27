@@ -11,8 +11,9 @@ is learned (`AdaptiveBelief.run_spreads`); a fixed 0.25 would read a steady scor
 of its own, and all its runs have the same: by the share of its evidence that is exactly 0 or 1, v is the 0.25 of a pass
 or fail run, and by the rest the one that is learned.
 
-The belief is made from all runs at once, in the order of their ids, with a full refit at the end. So it depends on
-which runs there are, and not on the order they came in.
+The belief is made from all runs at once, with a full refit at the end, in an order made from what the runs hold and
+never from their ids (`content`). So it depends on which runs there are, and not on the order they came in or on what
+they are called: the same evidence under other ids gives the same belief to the bit.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ import numpy as np
 from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design
-from ..contracts.state import ON_THE_END, RunRow
+from ..contracts.state import ON_THE_END, Run, RunRow
 from ..contracts.times import instant, order
 from ..contracts.values import is_number, same_json
 from ..frontier.belief import RUN_VARIANCE, SD_SQUARED, SPREAD_START, AdaptiveBelief, run_weight
@@ -39,6 +40,31 @@ FULL_ROUNDS, FULL_CLOSE, FULL_REFITS = 100, 1e-6, 20  # the same of a full fit, 
 STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
 RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
 ROUNDING = ON_THE_END  # a score this close to 0 or 1 is pass or fail: where the scorer puts a quality on the end
+
+
+def content(row: RunRow) -> tuple[Any, ...]:
+    """The place of a run in the fit: first by what the fit reads of it (key, task, quality, its sd, dollars), then by
+    the rest of what it holds, and by its id only last. The fit sums in that order, and a sum in floats depends on its
+    order a little; a near tie can turn on that. Runs that are the same in what the fit reads are fitted the same either
+    way round, so the belief does not depend on run ids, nor on anything else the fit does not read. What comes after
+    the fit's fields may hold an id (a block of no pair is named `task@id`, and `chosen` may hold more members), and
+    it only tells apart runs the fit reads the same."""
+    return (row.key, row.task, row.quality, row.quality_sd, row.usd is not None, row.usd or 0.0,
+            row.block is not None, row.block or "", order(row.at, ""), str(row.at or ""), row.asked,
+            _text(row.chosen), row.usd_source or "", row.usd_prices or "", row.run)
+
+
+def _watched_as(row: RunRow) -> tuple[Any, ...]:
+    """What the misfit test reads of a run drawn at random: its key, its task, its quality and what was predicted."""
+    return row.key, row.task, row.quality, float(row.chosen["predicted"])
+
+
+def _text(value: Any) -> str:
+    """A value as text to order by: its JSON, else what Python shows of it."""
+    try:
+        return canonical(dict(value) if isinstance(value, Mapping) else value)
+    except ValueError:
+        return repr(value)
 
 
 class FrontierEngine:
@@ -126,7 +152,7 @@ class FrontierEngine:
 
     def _belief(self) -> AdaptiveBelief:
         if self._fitted is None:
-            self._fitted = self._fit([self._rows[run] for run in sorted(self._rows)])
+            self._fitted = self._fit(sorted(self._rows.values(), key=content))
         return self._fitted
 
     def _fit(self, rows: list[RunRow]) -> AdaptiveBelief:
@@ -307,18 +333,29 @@ class FrontierEngine:
     def _monitor(self) -> Monitor:
         """The misfit test with every such run. The runs of one block were predicted together, so a block is an epoch.
         The blocks come in the order that they were recorded in: by the earliest time that a run of theirs has
-        (`RunRow.at`). Those with no time at all come first, as `order` has it, in the order of their repeats."""
+        (`RunRow.at`). Those with no time at all come first, as `order` has it; so do blocks of one time. A block is
+        a pair, of any name, on one task: the runs of all candidates under it (`spec/harness-runs.md`). Pairs go in the
+        order of their repeats (`#j` at the end of the name; others after those), then by task and name. A run of no
+        block, and one whose block the log made of its id because it has no pair (`task@id`, `contracts.state.Run`),
+        is a block of its own, after the pairs. Those go by what the test reads of them (`_watched_as`), and so do the
+        runs within a block. An id only tells apart runs that the test reads the same, and the order of those changes
+        nothing."""
         if self._watched is None:
             blocks: dict[tuple[Any, ...], list[RunRow]] = {}
-            for row in (row for _, row in sorted(self._rows.items()) if self._probe(row)):
-                task, _, repeat = (row.block or "").rpartition("#")
-                place = (int(repeat), task) if repeat.isdecimal() else (len(self._rows), row.run)
+            for row in self._rows.values():
+                if not self._probe(row):
+                    continue
+                if row.block is None or row.block == Run(row.run, "", row.task, None).key[2]:
+                    place: tuple[Any, ...] = (1, _watched_as(row), row.run)
+                else:
+                    repeat = row.block.rpartition("#")[2]
+                    place = (0, int(repeat) if repeat.isdecimal() else math.inf, row.task, row.block)
                 blocks.setdefault(place, []).append(row)
-            first = {place: min((order(r.at, r.run) for r in some if instant(getattr(r, "at", None)) is not None),
+            first = {place: min((order(r.at, "") for r in some if instant(getattr(r, "at", None)) is not None),
                                 default=()) for place, some in blocks.items()}
             self._watched = Monitor(self._terms.models, len(self.tasks))
             for _, some in sorted(blocks.items(), key=lambda b: (first[b[0]], b[0])):
-                for r in some:
+                for r in sorted(some, key=lambda r: (_watched_as(r), r.run)):
                     self._watched.probe(self._at[r.key], self._column[r.task], r.quality, r.chosen["predicted"])
                 self._watched.tick()
         return self._watched
