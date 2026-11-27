@@ -146,3 +146,23 @@ def test_groups_alike_but_for_their_experiment_take_the_draws_by_their_runs_not_
     assert [(e["part"], e["value"]) for e in found[0]] == [(e["part"], e["value"]) for e in found[1]]
     for a, b in zip(*found):
         assert all(a[k] == pytest.approx(b[k], abs=1e-7) for k in ("effect", "sd", "lo", "hi"))
+
+
+def crossed(two, seed):
+    """Prompts v1 and v2 crossed with regions one and two, on one task and with no noise: region one scores 0.1 and
+    0.8, region two `two` for both prompts."""
+    parts = [("v1", "one", 0.1), ("v2", "one", 0.8), ("v1", "two", two), ("v2", "two", two)]
+    arms = {name: Arm(q, 1.0, {"prompt": p, "region": r}, base=name == "a") for name, (p, r, q) in zip("abcd", parts)}
+    world = Truth(arms=arms, tasks={"t1": 0.0}, judges={"j1": builders.Reader()}, run_sd=0.0, cost_sd=0.0)
+    return builders.build_log(world, Plan(id=f"plan-quality-{seed}", score="quality", blocks=5), seed)
+
+
+def test_groups_alike_in_their_runs_take_the_draws_by_the_runs_of_their_experiment_not_by_its_name():
+    """Review 2, finding 4. The region one keys of two experiments are alike and so are their runs, but the fits of
+    their experiments read region two too, which differs. Those groups are in the order of their experiments' runs by
+    part values, not of the experiments' names: swapping the names gives the same effects."""
+    some = [crossed(0.05, 52), crossed(0.95, 53)]
+    found = [together(some, names, attach=False).effects() for names in (("exp-a", "exp-z"), ("exp-z", "exp-a"))]
+    assert [(e["part"], e["value"]) for e in found[0]] == [(e["part"], e["value"]) for e in found[1]]
+    for a, b in zip(*found):
+        assert all(a[k] == pytest.approx(b[k], abs=1e-7) for k in ("effect", "sd", "lo", "hi"))
