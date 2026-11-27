@@ -136,3 +136,13 @@ def test_keys_with_weights_of_their_own_are_read_with_them():
     engine = together(some, NAMES)
     each = [contrast(engine, n) for n in NAMES[:2]]
     assert effect(engine)["effect"] == pytest.approx(np.mean(each), abs=1e-9)
+
+
+def test_groups_alike_but_for_their_experiment_take_the_draws_by_their_runs_not_by_its_name():
+    """Review 1, finding 5. The keys of two experiments are alike in all but their flow, which is the experiment's
+    name, and their runs. Swapping the names gives the same effects, as above."""
+    some = [made("quality", .05, .95, blocks=5, seed=22), made("quality", .45, .48, blocks=11, seed=23)]
+    found = [together(some, names, attach=False).effects() for names in (("exp-a", "exp-z"), ("exp-z", "exp-a"))]
+    assert [(e["part"], e["value"]) for e in found[0]] == [(e["part"], e["value"]) for e in found[1]]
+    for a, b in zip(*found):
+        assert all(a[k] == pytest.approx(b[k], abs=1e-7) for k in ("effect", "sd", "lo", "hi"))

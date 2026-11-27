@@ -291,7 +291,8 @@ class MainEngine:
         other parts of every key that has some, each on its own score and its own tasks, as the differences of qualities
         that are drawn together. Keys that are alike in all of that are read once, and nothing depends on what a key is
         called, nor on the ids of its runs: the groups of alike keys, which take the draws in their order, are in the
-        order of what makes them alike and of their flow."""
+        order of what makes them alike, then of their runs (`evidence`), and only then of their flow, which for the keys
+        of an experiment is its name."""
         reads, held = self._reads(), self.design.parts
         rest = {k: tuple(sorted(part_node(p, v) for p, v in held[k].items() if p != part))
                 for k in nodes if held.get(k)}
@@ -302,7 +303,8 @@ class MainEngine:
             same = (some, subject.head, subject.config.id, subject.factors,
                     [(w, reads.state.task_terms(t), reads.state.effort_for(t)) for w, t in tasks])
             alike.setdefault((repr(same), subject.flow or ""), []).append(key)
-        like = [keys for _, keys in sorted(alike.items())]
+        groups = sorted(alike.items(), key=lambda item: (item[0][0], self._evidence(item[1]), item[0][1]))
+        like = [keys for _, keys in groups]
         asked = [(i, n) for i in range(len(like)) for n in sorted(set(nodes.values()))]
         as_if = Reads(reads.state, {(i, n): replace(reads.subjects[like[i][0]],
                                                     nodes=tuple(sorted({*rest[like[i][0]], n} - {""})))
@@ -320,6 +322,11 @@ class MainEngine:
             out.append({"part": part, "value": value if isinstance(value, str) else canonical(value),
                         "effect": effect, "sd": float(each.std()), "lo": min(lo, effect), "hi": max(hi, effect)})
         return out
+
+
+    def _evidence(self, keys: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The runs of some keys, by what the fit is told of each but its key and id, in that order."""
+        return sorted(told(row)[1:-1] for row in self._rows.values() if row.key in keys)
 
 
 class Everything(MainEngine):
