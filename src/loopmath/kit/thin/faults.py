@@ -294,8 +294,14 @@ def _broken_holds(c: Customer, did: Injected, final: Step) -> list[str]:
     check, out = did.steps[0], []
     if not check.unbuilt and "runner-own.jsonl" not in json.dumps(check.data):
         out.append("`record check` does not name the file with the broken line")
-    if not_asked(final.data) != 2:
-        out.append(f"the two good lines beside the broken one were not both used: {not_asked(final.data)} runs not asked for")
+    added = not_asked(did.after.data) - not_asked(did.before.data)
+    if added != 2:
+        out.append(f"the two good lines beside the broken one added {added} runs not asked for immediately, expected 2")
+    expected = 2 + c.second_runs()
+    actual = not_asked(final.data)
+    if actual != expected:
+        out.append(f"at the end `rests_on` counts {actual} runs not asked for, expected {expected} "
+                   "from the two good lines and any second-machine runs on filled keys")
     return out
 
 

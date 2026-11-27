@@ -350,6 +350,30 @@ def test_a_free_unasked_run_keeps_the_planned_price_at_zero(tmp_path):
     assert checks.price(c, positive, strays=2) == []
 
 
+def test_broken_line_adds_two_valid_neighbors_to_the_second_machines_runs(tmp_path, monkeypatch):
+    from loopmath.kit.thin.faults import FAULTS
+    from loopmath.kit.thin.seam import not_asked
+
+    c = customer(Scenario(machines="two_logs", fault="broken_middle_line"), tmp_path)
+    assert c.define().code == 0 and c.lap().data["action"] == "run"
+    second = c.second_runs()
+    assert second > 0
+    fault = FAULTS["broken_middle_line"]
+    did = fault.inject(c)
+    final = c.ask()
+    assert not_asked(did.before.data) == second
+    assert not_asked(did.after.data) == not_asked(final.data) == second + 2
+    assert fault.expect(c, did, final) == []
+
+    for step, message in ((did.after, "immediately"), (final, "at the end")):
+        held = step.data["rests_on"]["candidates"][c.frame.winner]
+        for difference in (-1, 1):
+            with monkeypatch.context() as changed:
+                changed.setitem(held, "not_asked_runs", held["not_asked_runs"] + difference)
+                problems = fault.expect(c, did, final)
+                assert len(problems) == 1 and message in problems[0]
+
+
 # The kit on the application
 
 def test_the_quick_tier_passes(tmp_path):
