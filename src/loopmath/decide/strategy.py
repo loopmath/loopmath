@@ -3,6 +3,7 @@ policy asks it, and does the rest: the decisions, the waits, the looks at the ve
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Iterable, Mapping, Protocol
@@ -102,7 +103,8 @@ class Seen:
     @cached_property
     def handed(self) -> list[tuple[st.Key, Mapping[str, Any]]]:
         """The keys that were handed out and how each was chosen, from the rows and from the takes in force, also when
-        their runs are here: a row may not say all that the take does."""
+        their runs are here: a row may not say all that the take does. Their order is no answer's: `begun`, which reads
+        them, takes them as a set."""
         out = [(run.key, run.chosen) for ident, run in sorted(self.state.runs.items())
                if run.chosen and st.NOT_ASKED not in self.state.counted[ident].counts]
         gone, held = overruled(self.state.decisions), self.state.takes.runs
@@ -188,13 +190,25 @@ def mark(block: Block, look: int, chosen: Mapping[str, Any] = PLAN) -> dict[str,
 
 
 def begun(seen: Seen, tasks: Iterable[str]) -> list[Begun]:
-    """The blocks on some tasks that were begun."""
+    """The blocks on some tasks that were begun. Runs of one block and look that say other things of how it was chosen
+    are read as the first of them in the order of what they say (`how_chosen`), whatever their order in the log or
+    their ids: the same evidence gives the same blocks (plan 02, section 6.3, check 9)."""
     tasks, out = set(tasks), {}
     for key, chosen in seen.handed:
         found = _read(seen, key, chosen, tasks)
         if found is not None:
-            out.setdefault((found.look, found.block.pairs, found.block.arms), found)
+            at = (found.look, found.block.pairs, found.block.arms)
+            out[at] = min(out.get(at, found), found, key=how_chosen)
     return [out[at] for at in sorted(out)]
+
+
+def how_chosen(found: Begun) -> tuple[str, bool, float, str]:
+    """The order of what runs of one block and look say of how it was chosen: by `by`, so a draw comes before a plan
+    and keeps its chance for the misfit check, and then by `p`, a number before none. Runs that agree on both give the
+    same `Begun`."""
+    p = found.p
+    number = isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p)
+    return found.by, not number, float(p) if number else 0.0, repr(p)
 
 
 def _read(seen: Seen, key: st.Key, chosen: Mapping[str, Any], tasks: set[str]) -> Begun | None:
