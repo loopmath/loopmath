@@ -17,7 +17,9 @@ noises by marginal likelihood times prior, as `screen/model.py` does. The grid h
 one per judge with a reading. Each later grid, up to PASSES in all, covers on every axis the bins that carry that
 axis's weight, so the last one's steps are about a posterior sd or finer. Each run's scores have
 covariance `s_run^2 11' + diag(s_j^2)`, so the sums the posterior needs run over reading patterns (the sets of
-judges that scored a run), with counts per arm and input.
+judges that scored a run), with counts per arm and input. The runs are summed in the order of what they hold
+(`_held`), with the run id only as the last tie break, so the same evidence under other run ids gives the same
+numbers to the last digit.
 
 The smallest grid has 2 points per axis, so a fit takes at most `MAX_SCORED_JUDGES` judges with readings (the
 person included): the largest J whose 2^(J+1) points fit GRID, 13 at 20000. With more, the fit is refused before
@@ -414,9 +416,20 @@ def _key(values: Mapping[str, float]) -> str:
 # The fit
 
 
+def _held(run: _Run) -> tuple:
+    """The order the fit takes runs in: by what a run holds that the fit reads, its readings with their judges, then its
+    input and its arm, and its id only last. Runs alike in all of those add the same numbers to every sum, so the id
+    breaks a tie that changes no bit. The same evidence under other run ids is then the same arithmetic in the same
+    order, and gives the same numbers to the last digit."""
+    return ([(value, judge) for judge, value in sorted(run.values.items())], run.input is None, run.input or "",
+            run.arm, run.id)
+
+
 def _fit(judges: Sequence[_Judge], runs: Sequence[_Run], target: tuple[float, str] | None, name: str | None, *,
          inputs: bool = True) -> dict:
-    """The fit of `runs` under `judges`. `inputs` False leaves the input levels out (for comparison only)."""
+    """The fit of `runs` under `judges`, whatever their order. `inputs` False leaves the input levels out (for
+    comparison only). `runs` in the result is by run id."""
+    runs = sorted(runs, key=_held)
     n_person = sum(1 for r in runs if any(j.person and j.id in r.values for j in judges))
     calibrated = n_person >= CALIBRATED_AT
     scored = sorted((j for j in judges if any(j.id in r.values for r in runs)), key=lambda j: j.id)
@@ -438,7 +451,8 @@ def _fit(judges: Sequence[_Judge], runs: Sequence[_Run], target: tuple[float, st
     return {"calibrated": calibrated, "n_person": n_person, "judges": rows,
             "s_run": None if empty else post["s_run"], "s_run_90": None if empty else post["s_run_90"],
             "score": name, "anchor": "person" if calibrated else "judges' mean", "n_runs": len(runs),
-            "runs": {} if empty else post["runs"], "levels": [] if empty else post["levels"], "refused": refused}
+            "runs": {} if empty else dict(sorted(post["runs"].items())), "levels": [] if empty else post["levels"],
+            "refused": refused}
 
 
 def _fails(value: float, target: tuple[float, str]) -> bool:
