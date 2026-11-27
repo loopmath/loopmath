@@ -32,18 +32,19 @@ def check(log: Any) -> dict[str, Any]:
 
 def _rows(rows: list[Line], linked: Linked, counted: Counted) -> list[dict[str, Any]]:
     """The five checks of `rows check`. A failed run that was replaced is no second run of its key. Nor is a good run
-    that the contract keeps as an extra run of its key, as when two machines took the same key: it is left out where the
-    runs of one candidate on one pair are counted, and held against the others in every other check, the one of a pair
-    on two tasks too."""
-    extra = {run.id for _, run, how in counted if state.EXTRA in how.counts}
+    that the contract keeps as an extra run of its key, as when two machines took the same key, nor a run that the
+    contract keeps as failed, as when one of those two machines failed: a failed run gave no result. Both are left out
+    where the runs of one candidate on one pair are counted, and held against the others in every other check, the one
+    of a pair on two tasks too."""
+    no_second = {run.id for _, run, how in counted if state.EXTRA in how.counts or state.FAILED in how.counts}
     kept = [row for row in rows if line_id(row) not in linked.replaced and ("run", line_id(row)) not in linked.refused]
     places = [line_id(row) for row in kept]  # it names a row by its id
     # The check of a pair on two tasks reads every row, and only it reads the task. The rest read the rows with no task,
-    # and with no pair for an extra run, as a pair holds one run of each candidate and an extra run is no second one.
+    # and with no pair for an extra or a failed run, as a pair holds one result of each candidate and neither is one.
     on_tasks = check_log([{"id": str(n), **{k: row.get(k) for k in ("experiment", "pair", "task_id")}}
                           for n, row in enumerate(kept)], places)
-    rest = check_log([{**row, "id": line_id(row), "task_id": None, **({"pair": None} if line_id(row) in extra else {})}
-                      for row in kept], places)
+    rest = check_log([{**row, "id": line_id(row), "task_id": None,
+                       **({"pair": None} if line_id(row) in no_second else {})} for row in kept], places)
     return [warnings.make("rows_disagree", text=text) for text in [*rest["problems"], *on_tasks["problems"]]]
 
 

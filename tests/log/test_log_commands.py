@@ -12,6 +12,7 @@ from loopmath.app import build
 from loopmath.contracts import answers, builders, fakes, lines, pipeline, prices, project, readings, state, testing
 from loopmath.contracts.testing import a_row, a_score
 from loopmath.log import FolderLog
+from loopmath.log.check import _counted
 
 PLAN = builders.Plan(blocks=1)
 CHOSEN = {"by": "plan", "p": None, "predicted": None}
@@ -351,6 +352,72 @@ def test_a_failed_run_and_the_run_that_replaces_it_are_no_problem(shell):
     shell("record", "add", shell.file(a_run("four", replaces="three")))
     found = shell.json("record", "check", code=1)
     assert {p["code"] for p in found["problems"]} == {"replaces_not_failed"}  # and four is an extra run of the key
+
+
+@pytest.mark.parametrize("failing", ["machine-2", "machine-1"])
+def test_two_machines_that_took_the_same_key_and_one_failed_are_no_problem(shell, failing):
+    """Found in the full drill (two logs meet a failed run): two machines, each with a log of its own, took the same key.
+    One made a failed run of it and the other a good run. The contract keeps the first as failed and the second as the
+    run that fills the key, and `record check` exited 1 for good, naming them as two runs of one candidate on one pair.
+    A failed run gave no result. Either machine may be the one that failed: the earlier take holds the key."""
+    shell.define()
+    answer = pipeline.next_answer(shell.app, "exp-1")
+    other = shell.root / "machine-2"
+    made = {}
+    for n, (folders, who) in enumerate((([other, shell.folder], "machine-2"), ([shell.folder], "machine-1"))):
+        take = answers.take_line(answer, by=who, at=f"2026-11-0{n + 1}T00:00:00+00:00", now=answer["as_of"], writer=who)
+        handed = take["runs"][0]
+        made[who] = handed["id"]
+        run = a_run(handed["id"], arm=handed["arm"], task=handed["task_id"], pair=handed["pair"],
+                    **({"status": "failed"} if who == failing else {}))
+        assert FolderLog(folders, writer=who).append([take, run]).ok
+    both = ("--log", shell.folder, "--log", other)
+    found = shell.json("record", "check", *both)
+    assert found["ok"] and found["problems"] == [] and found["lines"]["run"] == 2
+    log = FolderLog([shell.folder, other])
+    how = {run.id: counted.counts for _, run, counted in _counted(lines.resolve(log.snapshot().lines, log.attached))}
+    good = "machine-1" if failing == "machine-2" else "machine-2"
+    assert how == {made[failing]: (state.FAILED,), made[good]: (state.OWN,)}  # the state of the drill, and no other
+
+
+def test_two_good_runs_of_one_key_that_the_contract_keeps_both_are_still_two(shell):
+    """The control of the one above: the contract keeps the runs of a candidate the experiment does not list under a key
+    of their own, neither extra nor replaced, so two good runs of it on one pair are still two results of one key, and
+    a failed run of it beside them is still no third."""
+    shell.define()
+    shell("record", "add", shell.file(a_run("one", arm="other"), a_run("two", arm="other")))
+    texts = [p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree")]
+    assert texts == ["rows one and two: arm 'other' 2 times on pair 't1#1' of experiment 'exp-1'; "
+                     "a pair holds one run of each arm"]
+    shell("record", "add", shell.file(a_run("lost", arm="other", status="failed")))
+    assert [p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree")] == texts
+
+
+def test_a_failed_run_beside_two_good_runs_of_one_key_of_a_listed_candidate(shell):
+    """Of a candidate the experiment lists, the contract keeps the second good run of a key as an extra run, and an
+    extra run is no second result, as two machines that took the same key showed. A failed run beside them is none
+    either. On another task of the same pair a good run fills a key of its own, and that is a second result."""
+    shell.define()
+    shell("record", "add", shell.file(a_run("lost", status="failed"), a_run("one"), a_run("two")))
+    assert shell.json("record", "check")["ok"]
+    shell("record", "add", shell.file(a_run("moved", task="t2")))
+    texts = [p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree")]
+    twice = [text for text in texts if "2 times on pair" in text]
+    assert len(twice) == 1 and twice[0].startswith(("rows one and moved: ", "rows moved and one: "))
+    assert "lost" not in twice[0] and "two" not in twice[0]
+    assert any("on 2 tasks" in text and "moved" in text for text in texts)
+
+
+def test_a_failed_run_is_still_held_against_the_others_in_every_other_check(shell):
+    """The control of a failed run: it is left out only where the runs of one candidate on one pair are counted. A pair
+    is still one task, the failed run's too, and a candidate still keeps one harness on every run."""
+    shell.define()
+    shell("record", "add", shell.file(a_run("good", harness="v1"),
+                                      a_run("lost", task="t2", status="failed", harness="v2")))
+    texts = [p["text"] for p in named(shell.json("record", "check", code=1), "rows_disagree")]
+    assert len(texts) == 2 and not any("2 times on pair" in text for text in texts)
+    assert texts[0].startswith("arm 'new' of experiment 'exp-1': 2 harness identities, 'v1' (row good), 'v2' (row lost)")
+    assert texts[1] == "pair 't1#1' of experiment 'exp-1': on 2 tasks, 't1' (row good), 't2' (row lost); a pair is one task"
 
 
 def test_check_names_a_folder_that_is_not_there(shell):
