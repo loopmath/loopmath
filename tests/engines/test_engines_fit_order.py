@@ -12,7 +12,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from engine_worlds import planted
+
 from loopmath.contracts import builders, goals
+from loopmath.contracts.state import Run, RunRow
 from loopmath.contracts.testing import EngineThinContract
 from loopmath.engines.frontier import FrontierEngine, content
 
@@ -106,3 +109,46 @@ def test_the_order_puts_the_id_last():
     assert content(a)[-1] == a.run
     assert sorted([b, a], key=content)[0].quality == min(a.quality, b.quality)
     assert sorted([a, c], key=content) == [c, a]
+
+
+# The misfit test reads the runs drawn at random, block by block. Blocks of one time, and runs of no block, go in an
+# order made from what the test reads of them, so that the warning cannot turn on ids either.
+
+AT = "2026-11-01T00:00:00+00:00"
+
+
+def watched(rows):
+    arms = {"old": builders.Arm(0.5, 1.0, {"prompt": "v1"}, base=True), "new": builders.Arm(0.5, 1.0, {"prompt": "v2"})}
+    experiment, design, _ = planted(arms, {f"t{t}": 0.0 for t in range(8)}, blocks=1)
+    engine = FrontierEngine(experiment, design)
+    engine.add(rows)
+    return engine.misfit("new"), engine.normal(["old", "new"])
+
+
+@pytest.mark.parametrize("name", ["run_{:02d}", "x#{}"])
+def test_runs_of_no_pair_at_one_time_give_the_same_warning_under_other_ids(name):
+    """Runs recorded with no pair are each a block of their own, which the log names by the run's id (`task@id`). An
+    id may end as a repeat does (`#5`), and is still no repeat."""
+    def alone(ident, quality):
+        return RunRow(ident, "new", "t1", quality, 0.0, 1.0, Run(ident, "new", "t1", None).key[2], True,
+                      {"by": "draw", "p": 1.0, "predicted": 0.5}, AT)
+
+    ids = [name.format(i) for i in range(13)]
+    said = [watched([alone(i, 0.0 if i == failed else 1.0) for i in ids]) for failed in (ids[-1], ids[1])]
+    assert said[0][1][0].tobytes() == said[1][1][0].tobytes() and said[0][1][1].tobytes() == said[1][1][1].tobytes()
+    assert said[0][0] == said[1][0]
+
+
+def test_runs_of_no_block_give_the_same_warning_whatever_their_chosen_holds():
+    """Runs drawn on a pair that another run fills are extra and fill no block; `chosen` may hold more members, an id
+    of the run among them."""
+    planned = RunRow("run_p", "new", "t1", 0.8, 0.0, 1.0, "t1#1", True, {"by": "plan", "p": None, "predicted": None},
+                     AT)
+
+    def extra(ident, predicted):
+        return RunRow(ident, "new", "t1", 0.8, 0.0, 1.0, None, False,
+                      {"by": "draw", "p": 0.125, "predicted": predicted, "origin_id": ident}, AT)
+
+    ids = [f"run_{c}" for c in "abcdef"]
+    said = [watched([planned, *(extra(i, 0.95 if i == high else 0.05) for i in ids)]) for high in (ids[-1], ids[1])]
+    assert said[0][0] == said[1][0]

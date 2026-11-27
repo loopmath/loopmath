@@ -46,10 +46,17 @@ def content(row: RunRow) -> tuple[Any, ...]:
     """The place of a run in the fit: first by what the fit reads of it (key, task, quality, its sd, dollars), then by
     the rest of what it holds, and by its id only last. The fit sums in that order, and a sum in floats depends on its
     order a little; a near tie can turn on that. Runs that are the same in what the fit reads are fitted the same either
-    way round, so the belief does not depend on run ids, nor on anything else the fit does not read."""
+    way round, so the belief does not depend on run ids, nor on anything else the fit does not read. What comes after
+    the fit's fields may hold an id (a block of no pair is named `task@id`, and `chosen` may hold more members), and
+    it only tells apart runs the fit reads the same."""
     return (row.key, row.task, row.quality, row.quality_sd, row.usd is not None, row.usd or 0.0,
             row.block is not None, row.block or "", order(row.at, ""), str(row.at or ""), row.asked,
             _text(row.chosen), row.usd_source or "", row.usd_prices or "", row.run)
+
+
+def _watched_as(row: RunRow) -> tuple[Any, ...]:
+    """What the misfit test reads of a run drawn at random: its key, its task, its quality and what was predicted."""
+    return row.key, row.task, row.quality, float(row.chosen["predicted"])
 
 
 def _text(value: Any) -> str:
@@ -326,21 +333,25 @@ class FrontierEngine:
     def _monitor(self) -> Monitor:
         """The misfit test with every such run. The runs of one block were predicted together, so a block is an epoch.
         The blocks come in the order that they were recorded in: by the earliest time that a run of theirs has
-        (`RunRow.at`). Those with no time at all come first, as `order` has it, in the order of their repeats; so do
-        blocks of one time. A run that names no repeat is a block of its own, after those. Within a block, and among
-        such runs, the order is made from what the runs hold (`content`), never from their ids."""
+        (`RunRow.at`). Those with no time at all come first, as `order` has it, in the order of their repeats (`t#j`
+        of the run's own task); so do blocks of one time. A run that names no repeat is a block of its own, after
+        those; its block, if any, is named by its id (`task@id`), so such runs go by what the test reads of them
+        (`_watched_as`). So do the runs within a block. An id only tells apart runs that the test reads the same, and
+        the order of those changes nothing."""
         if self._watched is None:
             blocks: dict[tuple[Any, ...], list[RunRow]] = {}
-            for row in sorted((row for row in self._rows.values() if self._probe(row)), key=content):
+            for row in self._rows.values():
+                if not self._probe(row):
+                    continue
                 task, _, repeat = (row.block or "").rpartition("#")
-                place = (int(repeat), task, ()) if repeat.isdecimal() else \
-                    (len(self._rows), row.block or "", content(row))
+                place = (0, int(repeat), task) if repeat.isdecimal() and task == row.task else \
+                    (1, _watched_as(row), row.run)
                 blocks.setdefault(place, []).append(row)
             first = {place: min((order(r.at, "") for r in some if instant(getattr(r, "at", None)) is not None),
                                 default=()) for place, some in blocks.items()}
             self._watched = Monitor(self._terms.models, len(self.tasks))
             for _, some in sorted(blocks.items(), key=lambda b: (first[b[0]], b[0])):
-                for r in some:
+                for r in sorted(some, key=lambda r: (_watched_as(r), r.run)):
                     self._watched.probe(self._at[r.key], self._column[r.task], r.quality, r.chosen["predicted"])
                 self._watched.tick()
         return self._watched
