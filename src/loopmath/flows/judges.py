@@ -103,6 +103,7 @@ REFUSED = "judge scores of a fit refused for too many judges"  # the belief fit'
 DROP_COUNTS = {"unranged": UNRANGED, "unattributed": UNATTRIBUTED, "outside-range": OUTSIDE_RANGE,
                "nonfinite": NONFINITE, "nonnumeric": NONNUMERIC}  # a reason's name (`Judged.reasons`) to its count
 CALIBRATED_AT = 6  # runs with a person's score before a person anchors the scale
+_KINDS = {"judge": "model", "user": "person"}  # a judge score's `source.kind`, and the kind of judge it is
 PERSON_PRIOR = 0.04  # the half-normal scale of a person's noise
 PERSON_RANGE = (0.002, 0.3)
 NOISE_RANGE = (0.005, 0.5)  # log-uniform: every other judge's noise, and s_run, on scores in [0, 1]
@@ -157,6 +158,7 @@ class _Judge:
     kind: str | None
     name: str | None  # the score name it writes
     range: tuple[float, float] | None = None  # a linear judge's range, from the flow
+    signals: tuple[str, str] | None = None  # (reference, source kind) of its scores, where the id is not the reference
 
     @property
     def person(self) -> bool:
@@ -254,25 +256,38 @@ def quality_map(items: Iterable[tuple[dict, Any]]) -> dict[str, tuple[float, flo
 
 def signal_judges(docs: Iterable[dict], name: str) -> list[_Judge]:
     """The judges that wrote score signals named `name` in `docs`, by id. A judge is a person when its
-    `source.kind` is `user`, else a model judge."""
-    kinds: dict[str, str] = {}
+    `source.kind` is `user`, else a model judge. A reference that wrote both ways (a model in one version of a flow,
+    a person in another) is two judges, `<ref> (judge)` and `<ref> (user)`, each with its own kind and its own
+    scores, so that no order of the runs picks one kind for both."""
+    seen: dict[str, set[str]] = {}
     for doc in docs:
         for s in _judge_scores(doc, name):
-            kinds.setdefault(s["source"]["ref"], "person" if s["source"]["kind"] == "user" else "model")
-    return [_Judge(ref, kind, name) for ref, kind in sorted(kinds.items())]
+            seen.setdefault(s["source"]["ref"], set()).add(s["source"]["kind"])
+    out = []
+    for ref, kinds in seen.items():
+        if len(kinds) == 1:
+            out.append(_Judge(ref, _KINDS[min(kinds)], name))
+            continue
+        for kind in sorted(kinds):
+            ident = f"{ref} ({kind})"
+            while ident in seen:  # a reference that is already spelled so
+                ident += "'"
+            out.append(_Judge(ident, _KINDS[kind], name, signals=(ref, kind)))
+    return sorted(out, key=lambda j: j.id)
 
 
 def judged(doc: dict, name: str) -> Judged:
     """The run's judge scores under `name`, as the reader takes them (`Judged`), with the ranges on the signals.
     Every field is empty when no judge scored the run under `name`."""
     tiers, unranged, outside = [], [], []
-    for judge in signal_judges([doc], name):
-        last = _newest([s for s in _judge_scores(doc, name) if s["source"]["ref"] == judge.id])
+    scores = _judge_scores(doc, name)
+    for ref in sorted({s["source"]["ref"] for s in scores}):
+        last = _newest([s for s in scores if s["source"]["ref"] == ref])
         why = _fraction(last, None)[1]
         if why == "unranged":
-            unranged.append(judge.id)
+            unranged.append(ref)
         elif why == "outside-range":
-            outside.append(judge.id)
+            outside.append(ref)
         else:
             tiers.append(last.get("tier"))
     return Judged(tiers, unranged, _unattributed(doc, name), outside, _nonfinite(doc, name),
@@ -364,13 +379,20 @@ def _readings(doc: dict, judges: Sequence[_Judge]) -> dict[str, float]:
     judge (`_newest`), read by `_fraction` with the judge's range from the flow."""
     values: dict[str, float] = {}
     for judge in judges:
-        last = _newest([s for s in _judge_scores(doc, judge.name) if s["source"]["ref"] == judge.id])
+        last = _newest([s for s in _judge_scores(doc, judge.name) if _wrote(s, judge)])
         if last is None:
             continue
         value = _fraction(last, judge.range)[0]
         if value is not None:
             values[judge.id] = value
     return values
+
+
+def _wrote(signal: dict, judge: _Judge) -> bool:
+    """Whether a judge score is `judge`'s: by its reference, and by its source kind too for a reference that wrote
+    both as a model and as a person (`signal_judges`)."""
+    source = signal["source"]
+    return (source["ref"], source["kind"]) == judge.signals if judge.signals else source["ref"] == judge.id
 
 
 def _fraction(last: dict, span: tuple[float, float] | None) -> tuple[float | None, str | None]:
@@ -663,6 +685,8 @@ def _posterior(scored: Sequence[_Judge], runs: Sequence[_Run], calibrated: bool,
             "noise": float(w @ pts[:, k + 1]), "noise_90": _grid_interval(axes[k + 1], marg[k + 1])}
     sd = np.sqrt(np.maximum(0.0, q2 - q1 ** 2))
     usd = np.sqrt(np.maximum(0.0, u2 - u1 ** 2))
+    if len(scored) == 1:  # one judge has no bias: each grid point's estimate is the reading, and so is their mean,
+        u1 = data.Y[:, 0].copy()  # exactly, where a weighted sum of it may round off by a step (a quality on an end)
     first: dict[tuple, int] = {}
     for k, r in enumerate(runs):
         f = first.setdefault(_alike(r), k)  # so that no math library's choice by place splits runs alike

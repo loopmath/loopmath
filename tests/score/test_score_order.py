@@ -5,6 +5,7 @@ the scorer and the judge fit the same runs and readings under other ids, also id
 order, and compare every number as bits.
 """
 
+import copy
 import math
 from dataclasses import replace
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from loopmath.contracts.interfaces import ScoreInput
 from loopmath.contracts.state import loop_state
 from loopmath.flows import judges
 from loopmath.score import JudgeScorer
+from loopmath.score.scorer import ROUNDING
 from tests.flows.test_flow_judges import corpus, flow_folder
 
 EXPERIMENT = testing.an_experiment()
@@ -184,7 +186,8 @@ def test_runs_alike_get_the_same_numbers_whatever_their_place(monkeypatch):
 
     monkeypatch.setattr(judges, "_u_moments", by_place)
     runs = [{"id": f"r{k}", "arm": "ab"[k % 2], "task": f"t{k % 2}", "block": None} for k in range(8)]
-    readings = [{"run": f"r{k}", "judge": "j1", "by": "model", "value": float(k % 4 < 2)} for k in range(8)]
+    readings = [{"run": f"r{k}", "judge": j, "by": "model", "value": float(k % 4 in held)} for k in range(8)
+                for j, held in (("j1", (0, 1)), ("j2", (0, 3)))]  # two judges, as one has its reading as its estimate
     fit = judges.fit_readings(runs, readings, "quality")
     for one, other in (("r0", "r4"), ("r1", "r5"), ("r2", "r6"), ("r3", "r7")):
         assert fit["runs"][one] == fit["runs"][other]
@@ -193,3 +196,93 @@ def test_runs_alike_get_the_same_numbers_whatever_their_place(monkeypatch):
     moved, said = renamed(runs, readings, names, np.random.default_rng(5), blocks=False)
     again = judges.fit_readings(moved, said, "quality")
     assert fit_bits(again, [names[i] for i in sorted(names)]) == fit_bits(fit, sorted(names))
+
+
+# Review 1
+
+
+def test_with_one_judge_each_run_keeps_its_reading_to_the_bit():
+    """One judge has no bias, so a run's estimate is its reading at every grid point, and the fit gives the reading
+    itself, not a weighted sum of it that may be a step off. Whatever the order and the ids."""
+    rng = np.random.default_rng(11)
+    for case in range(6):
+        n = int(rng.integers(3, 30))
+        values = [round(float(v), 9) for v in rng.random(n)] + [0.999999999, 1e-9, 0.5]
+        runs = [run(f"r{k:02d}", "ab"[k % 2], f"t{k % 3}") for k in range(len(values))]
+        said = [reading(r["id"], "j1", v) for r, v in zip(runs, values)]
+        for order in (1, -1):
+            fit = judges.fit_readings(runs[::order], said[::order], "quality")
+            assert [fit["runs"][r["id"]]["unpooled"] for r in runs] == values, case
+
+
+def edge_world():
+    """Review 1's world: one model judge, five runs of one task, the first read 0.999999999, which is 1 - ROUNDING to
+    the bit, and the goal cost per accepted run at 1."""
+    app = build()
+    testing.define(app, testing.a_truth(tasks={"t1": 0.0}),
+                   builders.Plan(goal={"kind": "cost_per_accepted", "accept_at": 1}, blocks=1))
+    lines = []
+    for k, (arm, value) in enumerate(zip(["old", "new", "old", "new", "old"], [0.999999999, 0.5, 0.6, 0.9, 0.1])):
+        lines.append({"schema": "loopmath.harness-runs/0.1", "id": f"r{k}", "experiment": "exp-1", "task_id": "t1",
+                      "arm": arm, "started_at": f"2026-11-01T00:0{k}:00+00:00",
+                      "ended_at": f"2026-11-01T00:0{k}:30+00:00", "cost": {"usd": 1.0}})
+        lines.append(testing.a_score(f"s{k}", f"r{k}", value=value, by="model"))
+    assert app.log.append(lines).ok
+    return app
+
+
+def test_a_reading_on_the_edge_of_an_end_is_put_on_it_and_the_run_stays_accepted():
+    """On 7b6b457 the fit's sum gave 0.999999999 or more, put on 1 and accepted; on 9c7d4c9 it gave one step less, so
+    the run was not accepted and the engine saw no accepted run."""
+    assert 0.999999999 == 1.0 - ROUNDING
+    seen = pipeline.look(edge_world(), "exp-1")
+    assert seen.scores.quality["r0"][0] == 1.0 and not seen.scores.cut
+    assert [(r.run, r.quality) for r in seen.state.rows if r.quality] == [("r0", 1.0)]
+
+
+def kind_world():
+    """Review 1's world: the two runs of the OCP 0.4 example, the second of a version 2 of the flow in which the
+    reference of the first model judge is a person, with its score from a user. Both flows and runs are valid."""
+    from loopmath.ocp import conformance
+    from loopmath.ocp.canonical import flow_digest
+    from tests.ocp._common import EXAMPLES, load
+
+    flow = load(EXAMPLES / "v0.4" / "lit-brief.flow.ocp.json")
+    one, two = (load(EXAMPLES / "v0.4" / f"lit-brief.run-{k}.ocp.json") for k in (1, 2))
+    later = copy.deepcopy(flow)
+    ref = next(j["id"] for j in flow["flow"]["judges"] if j["kind"] == "model")
+    later["flow"]["version"] = 2
+    later["flow"]["judges"] = [j for j in flow["flow"]["judges"] if j["kind"] == "model" and j["id"] != ref] + \
+        [{"id": ref, "kind": "person", "rate": 0.2}]
+    later["flow"]["digest"] = flow_digest(later["flow"])
+    two["run"]["flow"].update(version=2, digest=later["flow"]["digest"])
+    for s in two["run"]["signals"]:
+        if s["source"]["ref"] == ref:
+            s["source"]["kind"] = "user"
+    assert conformance.validate_many([flow, later, one, two]) == [[], [], [], []]
+    return ref, one, two
+
+
+def test_a_judge_that_is_a_model_in_one_version_and_a_person_in_another_is_two_judges():
+    """On 9c7d4c9 the first run read set the judge's kind for both, so the order of the runs, or ids that put them in
+    another order, moved the first run's estimate."""
+    ref, one, two = kind_world()
+    rule = SimpleNamespace(score=SimpleNamespace(name="quality"))
+    first, second = one["run"]["id"], two["run"]["id"]
+
+    def named(doc, ident):
+        return {**doc, "run": {**doc["run"], "id": ident}}
+
+    got = [judges.quality_map([(one, rule), (two, rule)])[first],
+           judges.quality_map([(two, rule), (one, rule)])[first],
+           judges.quality_map([(named(one, second), rule), (named(two, first), rule)])[second],
+           judges.quality_map([(named(two, first), rule), (named(one, second), rule)])[second]]
+    assert len({tuple(bits(v)) for v in got}) == 1
+    found = {j.id: j.kind for j in judges.signal_judges([two, one], "quality")}
+    assert found == {**{j.id: j.kind for j in judges.signal_judges([one], "quality") if j.id != ref},
+                     f"{ref} (judge)": "model", f"{ref} (user)": "person"}
+    assert judges.signal_judges([one, two], "quality") == judges.signal_judges([two, one], "quality")
+    both = copy.deepcopy(one)  # the reader's guards keep one entry per reference, as before, even for one that
+    sig = next(s for s in both["run"]["signals"] if s["source"]["ref"] == ref)  # wrote both ways in one run
+    both["run"]["signals"].append({**sig, "id": "sig_as_user", "source": {"kind": "user", "ref": ref}})
+    assert len(judges.judged(both, "quality").usable) == len(judges.judged(one, "quality").usable) == 3
