@@ -27,7 +27,7 @@ import numpy as np
 from ..contracts.canon import canonical
 from ..contracts.experiment import Experiment
 from ..contracts.interfaces import Design
-from ..contracts.state import ON_THE_END, RunRow
+from ..contracts.state import ON_THE_END, Run, RunRow
 from ..contracts.times import instant, order
 from ..contracts.values import is_number, same_json
 from ..frontier.belief import RUN_VARIANCE, SD_SQUARED, SPREAD_START, AdaptiveBelief, run_weight
@@ -333,19 +333,23 @@ class FrontierEngine:
     def _monitor(self) -> Monitor:
         """The misfit test with every such run. The runs of one block were predicted together, so a block is an epoch.
         The blocks come in the order that they were recorded in: by the earliest time that a run of theirs has
-        (`RunRow.at`). Those with no time at all come first, as `order` has it, in the order of their repeats (`t#j`
-        of the run's own task); so do blocks of one time. A run that names no repeat is a block of its own, after
-        those; its block, if any, is named by its id (`task@id`), so such runs go by what the test reads of them
-        (`_watched_as`). So do the runs within a block. An id only tells apart runs that the test reads the same, and
-        the order of those changes nothing."""
+        (`RunRow.at`). Those with no time at all come first, as `order` has it; so do blocks of one time. A block is
+        a pair, of any name, on one task: the runs of all candidates under it (`spec/harness-runs.md`). Pairs go in the
+        order of their repeats (`#j` at the end of the name; others after those), then by task and name. A run of no
+        block, and one whose block the log made of its id because it has no pair (`task@id`, `contracts.state.Run`),
+        is a block of its own, after the pairs. Those go by what the test reads of them (`_watched_as`), and so do the
+        runs within a block. An id only tells apart runs that the test reads the same, and the order of those changes
+        nothing."""
         if self._watched is None:
             blocks: dict[tuple[Any, ...], list[RunRow]] = {}
             for row in self._rows.values():
                 if not self._probe(row):
                     continue
-                task, _, repeat = (row.block or "").rpartition("#")
-                place = (0, int(repeat), task) if repeat.isdecimal() and task == row.task else \
-                    (1, _watched_as(row), row.run)
+                if row.block is None or row.block == Run(row.run, "", row.task, None).key[2]:
+                    place: tuple[Any, ...] = (1, _watched_as(row), row.run)
+                else:
+                    repeat = row.block.rpartition("#")[2]
+                    place = (0, int(repeat) if repeat.isdecimal() else math.inf, row.task, row.block)
                 blocks.setdefault(place, []).append(row)
             first = {place: min((order(r.at, "") for r in some if instant(getattr(r, "at", None)) is not None),
                                 default=()) for place, some in blocks.items()}

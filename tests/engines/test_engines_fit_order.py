@@ -152,3 +152,26 @@ def test_runs_of_no_block_give_the_same_warning_whatever_their_chosen_holds():
     ids = [f"run_{c}" for c in "abcdef"]
     said = [watched([planned, *(extra(i, 0.95 if i == high else 0.05) for i in ids)]) for high in (ids[-1], ids[1])]
     assert said[0][0] == said[1][0]
+
+
+@pytest.mark.parametrize("pair", ["batch#{}", "p{}", "t1@{}"])
+def test_a_pair_is_one_block_whatever_its_name(pair):
+    """A pair is any stable name, and the runs of two candidates under one are one pair (`spec/harness-runs.md`), so one
+    epoch of the test, as when it is named `t1#j`. Only a block the log makes of a run of no pair (`task@id`) stands
+    alone."""
+    def rows(name):
+        return [RunRow(f"run_{m}{key}", key, "t1", 1.0, 0.0, 1.0, name.format(m + 1), True,
+                       {"by": "draw", "p": 1.0, "predicted": 0.5}, f"2026-11-01T00:0{m}:00+00:00")
+                for m in range(6) for key in ("old", "new")]
+
+    said = []
+    for name in ("t1#{}", pair):
+        experiment, design, _ = planted({"old": builders.Arm(0.5, 1.0, {"prompt": "v1"}, base=True),
+                                         "new": builders.Arm(0.5, 1.0, {"prompt": "v2"})},
+                                        {f"t{t}": 0.0 for t in range(8)}, blocks=1)
+        engine = FrontierEngine(experiment, design)
+        engine.add(rows(name))
+        test = engine._monitor().misfit()
+        said.append((test["epochs"], test["p"], engine.misfit("old"), engine.misfit("new")))
+    assert said[0][0] == 6
+    assert said[1] == said[0]
