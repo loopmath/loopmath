@@ -5,6 +5,10 @@ the one conversion of `contracts.project`, and fits them by today's fit. A run's
 is made here. A candidate is in the fit by its nodes: one per part, or one of its own name when it has no parts (D3).
 
 `Everything` is the same belief of everything in the log (`main_fit.everything`), for `describe` with no experiment.
+
+The fit takes its runs in an order made from what it is told of them (`told`), and each document is named by its place
+in that order. A run's id reaches neither the order nor the fit, whose seed is a hash of the names of its runs: the same
+evidence under other ids gives the same belief to the bit (plan 02, section 6.3, check 9).
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from .main_reads import Cost, Pair, Quality, Reads, Subject, empty_state
 USER = "user"  # the source of the store's documents
 LEVEL = 0.9  # of the interval of a part's effect
 DRAWS = 1000  # that it is read from
+PLACE = "fit-"  # the name of a run's document in the fit: this and its place in the fit's order
 
 
 class MainEngine:
@@ -70,7 +75,7 @@ class MainEngine:
 
     def _reads(self) -> Reads:
         if self._held is None:
-            self._held = self._fit([self._rows[run] for run in sorted(self._rows)])
+            self._held = self._fit(list(self._rows.values()))
         return self._held
 
     def _document(self, run: str, key: str, task: str, usd: float | None) -> dict[str, Any]:
@@ -82,6 +87,7 @@ class MainEngine:
         return project_run(line, self.experiment, (), self.prices)
 
     def _fit(self, rows: Sequence[RunRow]) -> Reads:
+        """The belief of some runs, taken in the order `told` gives, each under the name of its place."""
         nodes = {k: candidate_nodes(k, self.design.parts.get(k)) for k in self.keys}
         goal = self.experiment.goal
         passes = goal.kind == "cost_per_accepted"  # each quality is 0 or 1, and means accepted
@@ -90,8 +96,8 @@ class MainEngine:
         subjects = {k: Subject(pr.config, nodes[k], None if passes else goal.score, pr.factors, pr.flow)
                     for k in self.keys for pr in list(like.values())[:1]}
         documents, quality, candidates = [], {}, {}
-        for row in rows:
-            document = self._document(row.run, row.key, row.task, row.usd)
+        for place, row in enumerate(sorted(rows, key=told)):
+            document = self._document(f"{PLACE}{place}", row.key, row.task, row.usd)
             ident = document["run"]["id"]
             documents.append((USER, document))
             candidates[ident] = nodes[row.key]
@@ -284,7 +290,8 @@ class MainEngine:
         """The effects of a part's values, by the node that each listed key has of it, or none. They are read with the
         other parts of every key that has some, each on its own score and its own tasks, as the differences of qualities
         that are drawn together. Keys that are alike in all of that are read once, and nothing depends on what a key is
-        called."""
+        called, nor on the ids of its runs: the groups of alike keys, which take the draws in their order, are in the
+        order of what makes them alike and of their flow."""
         reads, held = self._reads(), self.design.parts
         rest = {k: tuple(sorted(part_node(p, v) for p, v in held[k].items() if p != part))
                 for k in nodes if held.get(k)}
@@ -295,11 +302,7 @@ class MainEngine:
             same = (some, subject.head, subject.config.id, subject.factors,
                     [(w, reads.state.task_terms(t), reads.state.effort_for(t)) for w, t in tasks])
             alike.setdefault((repr(same), subject.flow or ""), []).append(key)
-        first: dict[str, str] = {}
-        for row in self._rows.values():
-            first[row.key] = min(first.get(row.key, row.run), row.run)
-        like = [keys for _, keys in sorted(alike.items(), key=lambda one: (
-            one[0][0], min(first.get(k, "") for k in one[1]), one[0][1]))]
+        like = [keys for _, keys in sorted(alike.items())]
         asked = [(i, n) for i in range(len(like)) for n in sorted(set(nodes.values()))]
         as_if = Reads(reads.state, {(i, n): replace(reads.subjects[like[i][0]],
                                                     nodes=tuple(sorted({*rest[like[i][0]], n} - {""})))
@@ -345,6 +348,20 @@ class Everything(MainEngine):
     def notes(self) -> list[str]:
         """What the fit has to say."""
         return list(self._said)
+
+
+def told(row: RunRow) -> tuple[Any, ...]:
+    """The place of a run in the fit: by what the fit is told of it, its key, its task, its quality and its dollars,
+    and by its id only last. The fit sums in that order, and a sum in floats depends on its order a little. Runs that
+    are the same in what the fit is told make the same document, so their ids cannot move the fit. Nothing else of a
+    row is read here: a block name or a member of `chosen` may hold a run id."""
+    return row.key, row.task, number(row.quality), number(row.usd), row.run
+
+
+def number(value: Any) -> tuple[bool, float]:
+    """A number to order by. None and NaN, which compare with nothing, are after every number and alike."""
+    known = isinstance(value, (int, float)) and not math.isnan(value)
+    return not known, float(value) if known else 0.0
 
 
 def said_of(goal: Any, quality: float | None) -> RunQuality:
