@@ -218,6 +218,23 @@ def _seen(app):
     return overview(app.store), {}, prices.load(app.prices)
 
 
+def test_runs_of_no_experiment_at_one_time_come_in_the_order_of_what_they_hold():
+    """The store gives runs at one time in the order of their ids, and the belief of everything lists the keys and the
+    tasks of runs of no experiment in the order they come: two at one time, of other configurations and tasks, give
+    the same keys, tasks and reads under swapped ids."""
+    def engine(ids):
+        app = build()
+        runs = [{**a_run(0, task="x2", model="made-up-2"), "id": ids[0]}, {**a_run(0, task="x1"), "id": ids[1]},
+                a_run(3, task="x1"), a_run(4, task="x2", model="made-up-2")]
+        assert app.log.append(runs).ok
+        pipeline.refresh(app)
+        return everything(app)
+
+    one, two = engine(("run_a", "run_b")), engine(("run_b", "run_a"))
+    assert len(one.keys) == 2 and (one.keys, list(one.tasks)) == (two.keys, list(two.tasks))
+    assert differ(reads(one), reads(two)) == []
+
+
 def held_of(*runs):
     """What the belief of everything is made from, for some runs of no experiment."""
     app = build()

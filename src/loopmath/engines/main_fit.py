@@ -94,10 +94,18 @@ def gather(app: Any, seen: Overview, scores: Mapping[str, ScoreResult], prices: 
     out = Gathered(scores=dict(scores))
     for found in seen.experiments:
         _experiment(app, found, seen.states[found.id], prices, out)
-    for document in seen.others:
+    for document in sorted(seen.others, key=lambda d: (*_when(d), unnamed(d))):
         _other(document, prices, out)
     out.documents.sort(key=lambda pair: stated(pair[1], out))
     return out
+
+
+def _when(document: Mapping[str, Any]) -> tuple[bool, datetime]:
+    """The time of a run's line, as an instant: what orders the runs of no experiment, whose keys and tasks are listed
+    in the order they come. One with no time is first (plan 01). Of runs at one time, what they hold decides, not the
+    ids by which the store gives them."""
+    at = instant(_member(_member(_member(document, "run"), "ext"), LOG_KEY).get("at"))
+    return at is not None, at or instant(START)
 
 
 def stated(document: Mapping[str, Any], held: Gathered) -> tuple[str, str, str, str]:
@@ -111,13 +119,15 @@ def stated(document: Mapping[str, Any], held: Gathered) -> tuple[str, str, str, 
 
 def unnamed(document: Mapping[str, Any]) -> str:
     """A document as the text of what it holds, less what names its run: the ids of the run, its attempts, its readings
-    and its lines, which a value anywhere in it may be, and how it was chosen, whose members may name runs too. A
-    reading names its attempt by its place."""
+    and its lines, which a value anywhere in it may be, how it was chosen, whose members may name runs too, and what the
+    log says of its line, which names its experiment and arm. The fit reads neither of the last two. A reading names
+    its attempt by its place."""
     doc = copy.deepcopy(dict(document))
     run = _member(doc, "run")
     ext = _member(run, "ext")
     log, adapter = _member(ext, LOG_KEY), _member(ext, ADAPTER_KEY)
     ext.pop(CHOSEN_KEY, None)
+    ext.pop(LOG_KEY, None)
     attempts = {a["id"]: i for i, a in enumerate(_items(doc.get("attempts"))) if isinstance(a.get("id"), str)}
     names = {run.get("id"), log.get("run"), adapter.get("row_id"), *_items(log.get("lines"), str), *attempts}
     for signal in _items(run.get("signals")):
