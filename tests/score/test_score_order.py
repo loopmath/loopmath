@@ -286,3 +286,41 @@ def test_a_judge_that_is_a_model_in_one_version_and_a_person_in_another_is_two_j
     sig = next(s for s in both["run"]["signals"] if s["source"]["ref"] == ref)  # wrote both ways in one run
     both["run"]["signals"].append({**sig, "id": "sig_as_user", "source": {"kind": "user", "ref": ref}})
     assert len(judges.judged(both, "quality").usable) == len(judges.judged(one, "quality").usable) == 3
+
+
+# Review 2
+
+
+def test_alike_runs_that_read_0_and_minus_0_keep_their_own_sign_under_any_ids():
+    """Review 2's world: two copies of the first OCP 0.4 example run, one model judge, readings 0.0 and -0.0. Python
+    holds the two runs alike, and on ba19e51 both took the sign of the one with the smaller id. Each keeps its own
+    reading now, and every stored number of a run is the same, bit for bit, whichever id it has."""
+    from loopmath.ocp import conformance
+    from tests.ocp._common import EXAMPLES, load
+
+    flow = load(EXAMPLES / "v0.4" / "lit-brief.flow.ocp.json")
+    example = load(EXAMPLES / "v0.4" / "lit-brief.run-1.ocp.json")
+    rule = SimpleNamespace(score=SimpleNamespace(name="quality"))
+
+    def copy_of(ident, value):
+        doc = copy.deepcopy(example)
+        doc["run"]["id"] = ident
+        doc["run"]["signals"] = [dict(doc["run"]["signals"][0], value=value)]
+        return doc
+
+    stored, fitted, scored = [], [], []
+    for plus, minus in (("run_a", "run_z"), ("run_z", "run_a")):
+        docs = [copy_of(plus, 0.0), copy_of(minus, -0.0)]
+        assert conformance.validate_many([flow, *docs]) == [[], [], []]
+        got = judges.quality_map([(d, rule) for d in docs])
+        stored.append({sign: bits(got[ident]) for sign, ident in (("+", plus), ("-", minus))})
+        runs = [run(plus), run(minus)]
+        said = [reading(plus, "j1", 0.0), reading(minus, "j1", -0.0)]
+        fit = judges.fit_readings(runs, said, "quality")
+        fitted.append({sign: bits(fit["runs"][ident][k] for k in ("q", "sd", "unpooled", "unpooled_sd"))
+                       for sign, ident in (("+", plus), ("-", minus))})
+        result = JudgeScorer().score(ScoreInput(EXPERIMENT, tuple(runs), tuple(said)))
+        scored.append({sign: bits(result.quality[ident]) for sign, ident in (("+", plus), ("-", minus))})
+    assert stored[0] == stored[1] and fitted[0] == fitted[1] and scored[0] == scored[1]
+    assert [stored[0][s][0] for s in "+-"] == [(0.0).hex(), (-0.0).hex()] == [fitted[0][s][2] for s in "+-"]
+    assert stored[0]["+"][1] == stored[0]["-"][1]  # the same sd

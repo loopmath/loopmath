@@ -685,12 +685,14 @@ def _posterior(scored: Sequence[_Judge], runs: Sequence[_Run], calibrated: bool,
             "noise": float(w @ pts[:, k + 1]), "noise_90": _grid_interval(axes[k + 1], marg[k + 1])}
     sd = np.sqrt(np.maximum(0.0, q2 - q1 ** 2))
     usd = np.sqrt(np.maximum(0.0, u2 - u1 ** 2))
-    if len(scored) == 1:  # one judge has no bias: each grid point's estimate is the reading, and so is their mean,
-        u1 = data.Y[:, 0].copy()  # exactly, where a weighted sum of it may round off by a step (a quality on an end)
+    # One judge has no bias: each grid point's estimate is the run's own reading, and so is their mean, exactly, where
+    # a weighted sum of it may round off by a step (a quality on an end). Its own: alike runs may read 0.0 and -0.0.
+    own = data.Y[:, 0] if len(scored) == 1 else None
     first: dict[tuple, int] = {}
     for k, r in enumerate(runs):
         f = first.setdefault(_alike(r), k)  # so that no math library's choice by place splits runs alike
-        out["runs"][r.id] = {"q": float(q1[f]), "sd": float(sd[f]), "unpooled": float(u1[f]),
+        out["runs"][r.id] = {"q": float(q1[f]), "sd": float(sd[f]),
+                             "unpooled": float(u1[f] if own is None else own[k]),
                              "unpooled_sd": float(usd[f]), "key": _key(r.values)}
     lsd = np.sqrt(np.maximum(0.0, l2 - l1 ** 2))
     for k, (a, i) in enumerate(pairs):
