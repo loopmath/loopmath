@@ -372,3 +372,23 @@ def test_names_a_copy_the_order_and_a_restart_change_no_read(which, monkeypatch,
     found["made after it"] = seen(put(WORLDS[which](plain), monkeypatch, home=(tmp_path, "fresh")))
     assert {name: differ(want, got) for name, got in found.items()} == {name: [] for name in found}
     assert apart(want, named) == []
+
+
+def test_only_the_winning_reading_of_a_call_contributes_to_the_fit(monkeypatch):
+    def fitted(competitor_id, value):
+        world = experiment(plain)
+        competitor = next(line for line in world.lines if isinstance(line, dict) and line.get("id") == "first_e0")
+        competitor.update(id=competitor_id, value=value)
+        state, held = main_fit._read(put(world, monkeypatch), full=False)
+        return state.meta["seed_key"], held.scores["exp-1"].quality["e0"][0]
+
+    world = experiment(plain)
+    calls = {line["call"]: line["value"] for line in world.lines if isinstance(line, dict)
+             and line.get("run") == "e0" and line["id"].startswith("s_")}
+    assert set(calls) == {"1", "2", "3"}
+    seed, score = fitted("first_e0", 1.0)
+    assert score == pytest.approx(sum(calls.values()) / 3)
+    assert fitted("first_e0", 0.0) == (seed, score)
+    changed_seed, changed_score = fitted("zz_e0", 1.0)
+    assert changed_score == pytest.approx((1.0 + calls["2"] + calls["3"]) / 3)
+    assert changed_seed != seed

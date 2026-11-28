@@ -383,10 +383,9 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
         if said is None and _flow_run(doc):
             flow_runs.append((doc, pr, row, ttype))
             continue
-        ev = pr.evidence
         if said is not None:
-            ev = _as_said(doc, pr.rule, said, now=now, q_by_tier=q_by_tier)
-            pr.score_meta[said.score] = {"scale": "fraction", "better": "higher", "unit": None}
+            pr = with_quality(doc, pr, said, now=now, q_by_tier=q_by_tier)
+        ev = pr.evidence
         if own_success and shipped(pr.source):
             ev = None
         if ev is not None and ev.z is not None:
@@ -452,6 +451,14 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     heads["cost"].whole = whole if whole.rows else None
     return (heads, score_info, dict(dropped), dict(runs_by_source), {c: dict(n) for c, n in config_support.items()},
             dict(checks), dict(overlap), dict(labels), tally, harness_variants(variants))
+
+
+def with_quality(doc: dict, parsed: ParsedRun, said: RunQuality, *, now: datetime,
+                 q_by_tier: dict[str, float] | None = None) -> ParsedRun:
+    """The parsed run as fitted after the scorer supplies its quality and scale."""
+    evidence = _as_said(doc, parsed.rule, said, now=now, q_by_tier=q_by_tier)
+    score_meta = {**parsed.score_meta, said.score: {"scale": "fraction", "better": "higher", "unit": None}}
+    return replace(parsed, evidence=evidence, score_meta=score_meta)
 
 
 def _as_said(doc: dict, rule: AcceptanceRule, said: RunQuality, *, now: datetime,

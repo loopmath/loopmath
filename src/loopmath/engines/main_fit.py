@@ -54,7 +54,8 @@ HELD = "__belief__"  # the member of a kept fit with everything that is no array
 # How the fit orders and names the store's runs (plan 02, section 6.3, check 9). A belief kept under another
 # revision is made again, though the log has not moved (D1): before revision 1 the order was the ids'; before 2 it read
 # a verdict's source, a flow's plan and the clock, and a dropped copy could move the names.
-ORDER = 2
+# Revision 3 orders scored experiment runs by the evidence used for their fit.
+ORDER = 3
 
 
 @dataclass
@@ -79,7 +80,6 @@ class Gathered:
     notes: list[str] = field(default_factory=list)  # what the belief does not fit of a design
     scores: dict[str, ScoreResult] = field(default_factory=dict)
     unread: Counter = field(default_factory=Counter)  # the runs the belief cannot read, by why
-    read: list[str | None] = field(default_factory=list)  # what the fit reads of each of `documents` (`read_of`)
     given: list[tuple[str, ParsedRun] | None] = field(default_factory=list)  # each document's run, under its key
     row_of: list[int] = field(default_factory=list)  # the place in `documents` of the document of each of `rows`
 
@@ -89,7 +89,6 @@ class Gathered:
         read. `parsed` is what `parsed_of` gave of it, where that was asked before."""
         self.documents.append((USER, dict(document)))
         parsed = parsed_of(document, prices) if parsed is None else parsed
-        self.read.append(read_of(document, parsed))
         if isinstance(parsed, str):
             self.unread[parsed] += 1
             self.given.append(None)
@@ -127,8 +126,8 @@ class Gathered:
         for at, given in enumerate(self.given):
             if at in kept and given is not None:
                 self.parsed.setdefault(given[0], []).append(given[1])
-        self.documents, self.read, self.given = ([held[i] for i in order]
-                                                 for held in (self.documents, self.read, self.given))
+        self.documents = [self.documents[i] for i in order]
+        self.given = [self.given[i] for i in order]
 
 
 def parsed_of(document: Mapping[str, Any], prices: Any) -> ParsedRun | str:
@@ -169,7 +168,10 @@ def stated(held: Gathered, at: int) -> tuple[bool, str, str, str, str]:
     named by their place (`placed`)."""
     document = held.documents[at][1]
     ident = str(document["run"]["id"])
-    return told(document, held.read[at])[:2] + (repr(held.quality.get(ident)), repr(held.candidates.get(ident)), ident)
+    given = held.given[at]
+    quality = held.quality.get(ident)
+    read = None if given is None else read_of(document, given[1], quality)
+    return told(document, read)[:2] + (repr(quality), repr(held.candidates.get(ident)), ident)
 
 
 def told(document: Mapping[str, Any], read: str | None) -> tuple[bool, str, str]:
@@ -177,15 +179,14 @@ def told(document: Mapping[str, Any], read: str | None) -> tuple[bool, str, str]
     return read is None, read or "", str(_member(document, "run").get("id"))
 
 
-def read_of(document: Mapping[str, Any], parsed: ParsedRun | str) -> str | None:
-    """What the fit reads of a run, as text, and None for a run it cannot read: the run as the fit parses it, less its
-    id and the members that no part of the fit reads (`extra`, but for the task's label and the acceptance rule's, and
-    of the harness record all but its digest, source and factors); of the run's flow its id and arm, which the judges
-    of a flow group its runs by (`flows.judges`); and its signals as the fit reads them (`_signals`). No id of the run,
-    of its line, its attempts, its readings or its signals is in it, nor an id that a tool gave it, nor a reference in a
-    verdict, an event or a flow's plan, nor the text of an extension."""
+def read_of(document: dict[str, Any], parsed: ParsedRun | str, quality: RunQuality | None = None) -> str | None:
+    """The parsed inputs that determine a run's place in the fit. A scored experiment run contributes its effective
+    outcome and score metadata. Other runs also supply their signals and the flow arm used by the flow judge fit.
+    Omit run and signal IDs, references and incidental metadata. Return None for an unreadable document."""
     if isinstance(parsed, str):
         return None
+    if quality is not None:
+        parsed = beliefs.with_quality(document, parsed, quality, now=newest([document]))
     out = _plain(replace(parsed, run_id=""))
     out["task"]["label"] = parsed.task.extra.get("source_label")
     out["rule"]["extra"] = _plain(parsed.rule.extra)
@@ -193,9 +194,14 @@ def read_of(document: Mapping[str, Any], parsed: ParsedRun | str) -> str | None:
     out["harness"] = None if harness is None else {"digest": _plain(harness.get("digest")),
                                                    "source": _plain(harness.get("source")),
                                                    "factors": list(parsed.factors)}
-    flow = _member(document, "run").get("flow")
-    out["flow"] = {k: _plain(flow[k]) for k in ("id", "arm") if k in flow} if isinstance(flow, dict) else None
-    out["signals"] = _signals(document, isinstance(flow, dict))
+    if quality is None:
+        flow = _member(document, "run").get("flow")
+        out["flow"] = {k: _plain(flow[k]) for k in ("id", "arm") if k in flow} if isinstance(flow, dict) else None
+        out["signals"] = _signals(document, isinstance(flow, dict))
+    else:
+        # The fit already has the scorer's outcome. Only its values and the metadata of fitted scores reach the heads.
+        del out["evidence"]["reasons"]
+        out["score_meta"] = {name: out["score_meta"].get(name) for name in out["evidence"]["scores"]}
     return json.dumps(out, sort_keys=True, separators=(",", ":"), default=repr)
 
 
