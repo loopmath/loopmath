@@ -1,9 +1,8 @@
-"""`loopmath eval`: the slow recovery suite, through the commands and the files they write.
+"""Slow recovery checks through the study library and the files it writes.
 
 Every test here is marked `slow` and runs only with LOOPMATH_EVAL_SLOW=1. Each one simulates studies
-of the spec catalog with `eval simulate`, fits them with `eval fit`, reads the later stages
-(`eval judges`, `eval rubric check --fit`, `eval value`, `eval steps`, `eval labels next`) and
-compares what they print with the simulated truth in `truth.json`. The numbering is that of the
+from the catalog, fits them with PyMC, and compares the saved fit and the reports on judges,
+rubrics, value, steps and labels with the simulated truth in `truth.json`. The numbering is that of the
 acceptance checks of the release:
 
     3   recovery: 90% intervals cover the truth in 85% to 95% of cases, arm means unbiased
@@ -32,16 +31,18 @@ Environment:
 
 The bounds are those of the acceptance checks and are not widened for a small count: a run on few
 studies can miss them by chance, and its numbers say on how many studies it ran. A fit that did not
-converge is read with `--allow-unconverged` and counted in the numbers. A test skips with "not
-built" while `eval fit` is a stub. Every study here is simulated.
+converge is read with `--allow-unconverged` and counted in the numbers. These tests require the optional PyMC sampler. Every study here is simulated.
 """
 
 from __future__ import annotations
 
+import argparse
+import io
 import json
 import os
 import shutil
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import numpy as np
@@ -51,9 +52,12 @@ import test_eval_end_to_end as E
 from loopmath.eval import contracts as C
 from loopmath.eval import fitfile as F
 from loopmath.eval import quality as Q
-from loopmath.eval import simulate, specs
+from loopmath.eval import engine_pymc, labels, rubric, scores, simulate, specs, steps
+from loopmath.eval import fit as fit_stage
+from loopmath.eval import judges as judge_stage
+from loopmath.eval import value as value_stage
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.skipif(not engine_pymc.available(), reason="needs the [bayes] extra")]
 
 STUDIES = E.env_int("LOOPMATH_EVAL_RECOVERY_STUDIES") or 200
 DRAWS, INPUTS = E.DRAWS, E.INPUTS
@@ -85,7 +89,6 @@ class Fitted:
         self.folder, self.path, self.seconds = folder, fit_json, seconds
         self.meta = json.loads(fit_json.read_text(encoding="utf-8"))
         self.converged = bool(self.meta["diagnostics"]["converged"])
-        self.flags = [] if self.converged else ["--allow-unconverged"]
         self.truth = simulate.read_truth(folder / simulate.TRUTH_FILE)
         self._draws = None
 
@@ -99,23 +102,35 @@ class Fitted:
 _FITS: dict[tuple, Fitted] = {}
 
 
-def run_fit(folder: Path, seed: int, out: str = "fit.json", extra: tuple = ()) -> Fitted:
-    """`eval fit` of the study in `folder` on 2 chains, unless a kept fit of the same options is there."""
-    key = (str(folder), out)
+def read_report(handler, **options) -> dict:
+    """Read the JSON that a study handler writes for the given files."""
+    output = io.StringIO()
+    with redirect_stdout(output):
+        code = handler(argparse.Namespace(json=True, **options))
+    assert code == 0, output.getvalue()[-800:]
+    return json.loads(output.getvalue())
+
+
+def fit_study(folder: Path, target: Path, seed: int, draws: int | None, terms=None, components=None) -> None:
+    """Write a fit with the two PyMC chains and ordinary fit options used by the recovery checks."""
+    read_report(fit_stage.run, study=folder, rubric=folder / "rubric.json", judges=folder / "judges.json",
+                seed=seed, out=target, draws=draws, chains=2, engine="pymc", keep_draws=1000,
+                allow_simulated=True, check_only=False, structure=None, halo="factor", cuts="fixed",
+                terms=terms, components=components)
+
+
+def run_fit(folder: Path, seed: int, out: str = "fit.json", *, terms=None, components=None) -> Fitted:
+    """Read a saved fit with these options or fit this study on two chains."""
+    options = json.dumps({"seed": seed, "draws": DRAWS, "terms": terms, "components": components})
+    key = (str(folder), out, options)
     if key in _FITS:
         return _FITS[key]
     target, stamp = folder / out, folder / (out + ".options")
-    options = json.dumps({"seed": seed, "draws": DRAWS, "extra": [str(word) for word in extra]})
     seconds = 0.0
     if not (target.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == options):
-        argv = ["eval", "fit", folder, "--rubric", folder / "rubric.json", "--judges", folder / "judges.json",
-                "--seed", seed, "--out", target, "--allow-simulated", "--chains", 2, "--engine", "pymc", *extra]
-        if DRAWS is not None:
-            argv += ["--draws", DRAWS]
         start = time.monotonic()
-        code, _, err = E.lm(*argv)
+        fit_study(folder, target, seed, DRAWS, terms, components)
         seconds = time.monotonic() - start
-        assert code == 0, err.strip()[-800:]
         stamp.write_text(options, encoding="utf-8")
     _FITS[key] = Fitted(folder, target, seconds)
     return _FITS[key]
@@ -125,13 +140,18 @@ def study_folder(root: Path, name: str, seed: int) -> Path:
     """The simulated study of a catalog spec and seed, written once."""
     folder = root / f"{name}-s{seed}-i{INPUTS or 'all'}-d{DRAWS or 'std'}"
     if not (folder / simulate.TRUTH_FILE).exists():
-        E.simulate_study(name, folder, seed, INPUTS)
+        spec = name
+        if INPUTS is not None:
+            path = root / f"{folder.name}.spec.json"
+            path.write_text(json.dumps(specs.get(name, inputs=INPUTS)), encoding="utf-8")
+            spec = str(path)
+        got = read_report(simulate.run, spec=spec, out=folder, seed=seed)
+        assert got["simulated"] is True and got["counts"]["runs"] > 0
     return folder
 
 
 def fitted(root: Path, name: str, seed: int) -> Fitted:
     """The study of a catalog spec and seed with its fit of every component."""
-    E.need_fit()
     return run_fit(study_folder(root, name, seed), seed)
 
 
@@ -251,7 +271,7 @@ def arm_means_unbiased(rows: list[dict], got: dict) -> None:
 
 
 def judges_report(fit: Fitted) -> dict:
-    return E.js("eval", "judges", fit.path, *fit.flags)
+    return read_report(judge_stage.run, fit=fit.path, allow_unconverged=not fit.converged)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -309,7 +329,6 @@ def test_check_4_link_to_the_flow_fit_on_one_linear_component(root):
     the terms the flow fit does not have switched off, gives the arm difference and the judge biases of
     the flow fit within `LINK_TOLERANCE`. The two are not the same model (the flow fit gives every input
     its own level; this fit draws inputs from a common law), so they agree closely, not exactly."""
-    E.need_fit()
     from loopmath.flows import judges as flow_judges
 
     source = study_folder(root, "one-component", 4)
@@ -323,7 +342,7 @@ def test_check_4_link_to_the_flow_fit_on_one_linear_component(root):
                 seen.add((row["judge"], row["run"]))
                 kept.append(line)
         (folder / "scores.jsonl").write_text("\n".join(kept) + "\n", encoding="utf-8")
-    fit = run_fit(folder, 4, extra=("--terms", "family=off", "--terms", "judge_input=off"))
+    fit = run_fit(folder, 4, terms=["family=off", "judge_input=off"])
     study = C.read_study(folder)
     dim = C.dimensions(C.read_document(folder / "rubric.json", C.SCHEMA_RUBRIC))[0]
     values: dict[str, dict] = {}
@@ -432,7 +451,8 @@ def test_check_6_gates_p_pass_and_what_ignoring_correlation_would_print(root):
     fits = [fitted(root, "gated", seed) for seed in seeds()]
     rows = []
     for fit in fits:
-        report = E.js("eval", "value", fit.path, "--value", fit.folder / "value.json", *fit.flags)
+        report = read_report(value_stage.run, fit=fit.path, value=fit.folder / "value.json",
+                             allow_unconverged=not fit.converged)
         population = {row["arm"]: row for row in fit.truth["value"]["population"]}
         observed = {row["arm"]: row for row in fit.truth["value"]["study"]}
         for arm in report["arms"]:
@@ -485,13 +505,12 @@ def test_check_7_pairs_added_to_readings_narrow_the_arm_difference(root):
     rows = []
     for seed in range(min(STUDIES, 2)):
         folder = study_folder(root, "pairs", seed)
-        E.need_fit()
         bare = root / f"{folder.name}-readings-only"
         if not bare.exists():
             shutil.copytree(folder, bare, ignore=shutil.ignore_patterns("fit*", "labels*", "pairs.jsonl"))
         row = {"seed": seed}
         for label, where in (("with_pairs", folder), ("readings_only", bare)):
-            fit = run_fit(where, seed, out="fit-depth.json", extra=("--components", "depth"))
+            fit = run_fit(where, seed, out="fit-depth.json", components=["depth"])
             assert (fit.meta["counts"]["pairs_used"] > 0) == (label == "with_pairs"), fit.meta["counts"]
             difference = fit.draws["mu"][:, 1, 0] - fit.draws["mu"][:, 0, 0]
             row[label] = {"mean": float(difference.mean()), "sd": float(difference.std()),
@@ -511,8 +530,9 @@ def test_check_7_a_gate_on_a_relative_dimension_is_refused(root):
     value.write_text(json.dumps({"schema": C.SCHEMA_VALUE, "weights": weights,
                                  "gates": [{"component": component, "step": step, "at_least": 0.5}],
                                  "objective": {"kind": "best_value"}}), encoding="utf-8")
-    code, _, err = E.lm("eval", "value", fit.path, "--value", value, *fit.flags)
-    assert code == 1 and "relative" in err, (code, err)
+    with pytest.raises(C.ContractError, match="relative") as refused:
+        read_report(value_stage.run, fit=fit.path, value=value, allow_unconverged=not fit.converged)
+    assert refused.value.code == "relative_gate"
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -526,8 +546,8 @@ def test_check_8_overall_the_share_the_criteria_explain(root):
     fits = [fitted(root, "overall-vs-criteria", seed) for seed in seeds()]
     rows = []
     for fit in fits:
-        report = E.js("eval", "rubric", "check", fit.folder / "rubric.json", "--judges", fit.folder / "judges.json",
-                      "--value", fit.folder / "value.json", "--fit", fit.path, *fit.flags)
+        report = read_report(rubric.run, rubric=fit.folder / "rubric.json", judges=fit.folder / "judges.json",
+                             value=fit.folder / "value.json", fit=fit.path, allow_unconverged=not fit.converged)
         true = fit.truth["overall"][0]["explained_share"]["run"]
         for entry in report["health"]["overall"]:
             assert entry["run"]["measured"], entry
@@ -663,7 +683,8 @@ def test_check_11_steps_measured_swaps_and_the_hint_stay_apart(root):
     fits = [fitted(root, "steps-swap", seed) for seed in seeds()]
     rows, draft = [], []
     for fit in fits:
-        report = E.js("eval", "steps", fit.path, "--value", fit.folder / "value.json", *fit.flags)
+        report = read_report(steps.run, fit=fit.path, value=fit.folder / "value.json",
+                             allow_unconverged=not fit.converged)
         effect = {row["arm"]: row["value_minus_first"] for row in fit.truth["value"]["population"]}
         assert report["reference"] == fit.truth["value"]["population"][0]["arm"]
         assert report["measured"] and report["hint"]
@@ -719,13 +740,13 @@ def test_check_12_the_design_based_estimate_covers_the_true_human_mean(mode, roo
             value = E.value_file(folder)
             plan, form = folder / f"labels-{mode}.json", root / f"{folder.name}.csv"
             if not plan.exists():
-                E.js("eval", "labels", "next", folder / "fit.json", "--value", value, "--mode", mode,
-                     "--n", LABELS_N, "--seed", draw, "--out", plan, "--form", form, *fit.flags)
+                read_report(labels.run, fit=folder / "fit.json", value=value, mode=mode, n=LABELS_N,
+                            seed=draw, out=plan, form=form, allow_unconverged=not fit.converged)
                 E.fill_form(form, folder, draw, noise=REVIEWER_NOISE)
-                E.js("eval", "scores", "import", "--csv", form, "--labels", plan, "--rubric",
-                     folder / "rubric.json", "--out", folder)
-            report = E.js("eval", "value", folder / "fit.json", "--value", value, "--check", "design",
-                          "--labels", plan, *fit.flags)
+                read_report(scores.import_, csv=form, labels=plan, rubric=folder / "rubric.json", out=folder,
+                            pairs_csv=None, items=None, ocp=None, rows=None, pair_component=None, allow_simulated=False)
+            report = read_report(value_stage.run, fit=folder / "fit.json", value=value, check="design",
+                                 labels=[plan], allow_unconverged=not fit.converged)
             assert report["design_check"]["level"] == 0.9
             for cell in report["design_check"]["cells"]:
                 runs = [r for r, run in enumerate(truth["index"]["runs"]) if arm_of[run] == cell["arm"]]
@@ -774,19 +795,15 @@ def test_check_14_size_20000_readings_fit_in_10_minutes(root):
     """Acceptance check 14: a study of 500 runs, 5 components, 4 judges and 2 repeats, through
     `eval simulate` and `eval fit` at the command's own draws on 2 chains. A target to measure on the
     machine at hand."""
-    E.need_fit()
     folder = root / "size-20000"
     if not (folder / simulate.TRUTH_FILE).exists():
         spec = root / "size-20000.spec.json"
         spec.write_text(json.dumps(size_spec()), encoding="utf-8")
-        counts = E.js("eval", "simulate", spec, "--out", folder, "--seed", 14)["counts"]
+        counts = read_report(simulate.run, spec=str(spec), out=folder, seed=14)["counts"]
         assert counts["runs"] == 500, counts
     start = time.monotonic()
-    code, _, err = E.lm("eval", "fit", folder, "--rubric", folder / "rubric.json", "--judges", folder / "judges.json",
-                        "--seed", 0, "--allow-simulated", "--chains", 2, "--engine", "pymc",
-                        "--out", folder / "fit.json")
+    fit_study(folder, folder / "fit.json", seed=0, draws=None)
     seconds = time.monotonic() - start
-    assert code == 0, err.strip()[-800:]
     meta = json.loads((folder / "fit.json").read_text(encoding="utf-8"))
     got = {"seconds": seconds, "counts": meta["counts"], "diagnostics": meta["diagnostics"], "options": meta["options"]}
     E.write_report("check-14-size", got)
