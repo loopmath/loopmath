@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 from .. import __version__
-from ..belief.design import other_design
+from ..belief.design import fit_command, other_design
 from . import install as _install
 
 SCAN_DAYS = 30
@@ -157,15 +157,15 @@ def check_root(home: Path) -> dict:
 def check_fit(home: Path, now: float) -> dict:
     latest = home / "fits" / "latest"
     if not latest.exists():
-        return _check("fit", "warn", "no fit yet: run `loopmath adapters onboard`, or call "
-                      "`loopmath.belief.fit.fit(home)` in Python", present=False)
+        return _check("fit", "warn", f"no fit yet. Run `{fit_command(home)}` for stored runs "
+                      "or `loopmath adapters onboard` for agent history", present=False)
     at, stamp = _fit_time(latest)
     age_s = max(0.0, now - stamp)
     try:
         meta = json.loads((latest / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         meta = None
-    why = other_design(meta) if isinstance(meta, dict) else None
+    why = other_design(meta, home) if isinstance(meta, dict) else None
     if why is not None:  # the same check as `loopmath recommend`: this loopmath cannot use the fit
         return _check("fit", "warn", why, present=True, usable=False, fit=latest.resolve().name, at=at,
                       age_s=round(age_s))

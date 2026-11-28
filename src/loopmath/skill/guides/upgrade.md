@@ -53,7 +53,7 @@ loopmath self skill install
 | `recommend`, `run start`, `run finish`, `budget`, `workflows list`, `task-types` | `route pick`, `route start`, `route finish`, `route budget`, `route workflows`, `route task-types` |
 | `run record` | `record add`, with the finished run as a row: `route finish` only closes a run that `route start` opened |
 | `recommend --role` | none yet: 0.5 has no command that prices the models of one role |
-| `fit` | `self refit` |
+| `fit` | `self fit` saves a fit of the store's finished runs. `self refit` fits experiments from the log. |
 | `guide` | `guide`, with new topics |
 | `run import` | `record add`, which takes the runs as rows; for a run importer, `adapters adapt NAME PATH --rows FILE` writes them, with `--type` and `--repo` in each row; the rows have no field for `--accept-at`, so `--rows` refuses it: keep the OCP output (`--out DIR`) for that. `adapters adapt plugin-eval` takes both, since it applies the threshold to each grade, and writes the experiment of its rows beside them. The rows of `adapters adapt openevolve` and `adapters adapt shinkaevolve` name no arm, the candidate that ran, so `record add` refuses them: they are an export only |
 | `ocp validate` | `python3 -m loopmath.ocp.conformance FILE` |

@@ -208,6 +208,7 @@ def accounting(steps: Sequence[Step]) -> dict[str, Any] | None:
 
 # ---------------------------------------------------------------- the command
 def recommend_role(args: argparse.Namespace) -> int:
+    from .belief.design import fit_command
     from .belief.outcome import TIER_Q
     from .output import EXIT_NOT_FOUND, emit_json, fail, home as home_dir
     from .recommend import commands as rc
@@ -311,8 +312,8 @@ def recommend_role(args: argparse.Namespace) -> int:
         notes.append(f"the fit reads each improvement as a reported verdict of quality {label_q:g} "
                      f"(outcome.q.reported), as if {100 * (1 - label_q):.0f}% of the labels were flipped, so a chance "
                      f"near or below {100 * (1 - label_q):.0f}% reads low; the exporters compute the label from "
-                     f"recorded scores, and `loopmath self config set outcome.q.reported 1` then a new fit "
-                     f"(`loopmath.belief.fit.fit(home)` in Python) reads it as exact (for every reported verdict in "
+                     f"recorded scores. Running `loopmath self config set outcome.q.reported 1` and then "
+                     f"`{fit_command(home)}` treats the label as exact (for every reported verdict in "
                      f"this store)")
     if any(m["runs"] == 0 for m in scored):
         notes.append("a model with 0 runs is priced from the fit's shared terms only")

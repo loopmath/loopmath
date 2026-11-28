@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import datetime
 
 import pytest
@@ -21,6 +22,10 @@ def home(tmp_path):
     docs, _ = simdata.simulate(60, seed=2, source="live", n_tasks=20)
     F.fit(tmp_path, docs=docs, no_prior=True, now=datetime.fromisoformat("2026-09-24T12:00:00-07:00"))
     return tmp_path
+
+
+def _fit_hint(home):
+    return f"`loopmath self fit --home {shlex.quote(str(home))}`"
 
 
 def _set_version(home, version):
@@ -56,17 +61,17 @@ def test_a_fit_of_another_design_version_is_not_loaded(home, capsys, monkeypatch
     assert load_latest(home) is None
     err = capsys.readouterr().err
     assert err.count("\n") == 1  # once per process
-    assert f"fit {fit_id} is from design version 1" in err and "`loopmath.belief.fit.fit(home)` in Python" in err
+    assert f"fit {fit_id} is from design version 1" in err and _fit_hint(home) in err
     with pytest.raises(UnknownFit, match="design version 1"):
         load_fit(home, fit_id)
     _set_version(home, DESIGN_VERSION)
     assert load_latest(home).fit_id == load_fit(home, fit_id).fit_id == fit_id
 
 
-def _one_line(err: str, fit_id: str) -> None:
+def _one_line(err: str, fit_id: str, home) -> None:
     assert err.count("\n") == 1 and err.startswith("error: ") and "no fit yet" not in err
     assert f"fit {fit_id} is from design version 1 (made by an older loopmath)" in err
-    assert "`loopmath.belief.fit.fit(home)` in Python" in err
+    assert _fit_hint(home) in err
 
 
 def test_recommend_asks_for_a_fit_in_one_line(home, capsys, monkeypatch):
@@ -76,7 +81,7 @@ def test_recommend_asks_for_a_fit_in_one_line(home, capsys, monkeypatch):
     fit_id = _set_version(home, 1)
     belief, code = load_belief(home)
     assert belief is None and code == EXIT_NO_FIT
-    _one_line(capsys.readouterr().err, fit_id)
+    _one_line(capsys.readouterr().err, fit_id, home)
 
 
 def test_doctor_warns_that_the_fit_is_not_usable(home):
@@ -88,7 +93,7 @@ def test_doctor_warns_that_the_fit_is_not_usable(home):
     check = check_fit(home, time.time())
     assert check["status"] == "warn" and check["detail"]["usable"] is False and check["detail"]["fit"] == fit_id
     assert "is from design version 1" in check["summary"]
-    assert "`loopmath.belief.fit.fit(home)` in Python" in check["summary"]
+    assert _fit_hint(home) in check["summary"]
     _set_version(home, DESIGN_VERSION)
     check = check_fit(home, time.time())
     assert check["status"] == "ok" and check["detail"]["usable"] is True
@@ -125,9 +130,9 @@ def test_a_fit_with_a_model_option_this_loopmath_does_not_know_is_refused(home, 
     monkeypatch.setattr(S, "_NOTED", set())
     fit_id = _set_options(home, options)
     line = f"fit {fit_id} is from design version 5 (made by another loopmath) with the model option `prior.version`,"
-    why = other_design(json.loads((S.fit_dir(home) / "meta.json").read_text()))
+    why = other_design(json.loads((S.fit_dir(home) / "meta.json").read_text()), home)
     assert why is not None and why.startswith(line)
-    assert why.endswith("`loopmath.belief.fit.fit(home)` in Python makes a new fit")
+    assert why.endswith(f"{_fit_hint(home)} makes a new fit")
     assert SUCCESS_HEAD not in why  # only the option it does not know is named
     assert S.latest_problem(home) == why
     assert load_latest(home) is None
@@ -157,7 +162,7 @@ def test_a_value_this_loopmath_does_not_write_is_refused(value):
     why = other_design(_opt_in({SUCCESS_HEAD: value}))
     assert why == (f"fit fit_x is from design version 5 (made by another loopmath) with the model option "
                    f"`{SUCCESS_HEAD}` = {json.dumps(value)}, a value this loopmath does not know; "
-                   "`loopmath.belief.fit.fit(home)` in Python makes a new fit")
+                   "`loopmath self fit` makes a new fit")
 
 
 def test_a_fit_with_an_unknown_value_is_not_loaded(home, capsys, monkeypatch):
@@ -173,7 +178,7 @@ def test_an_empty_options_block_is_refused():
     """`fit` writes design version 5 only with an option set: an empty block is not a fit this loopmath wrote."""
     assert other_design(_opt_in({})) == (
         "fit fit_x is from design version 5 (made by another loopmath) with no model options, which this loopmath "
-        "does not write; `loopmath.belief.fit.fit(home)` in Python makes a new fit")
+        "does not write; `loopmath self fit` makes a new fit")
 
 
 def test_every_opt_in_value_config_takes_is_read():
@@ -188,7 +193,7 @@ def test_every_opt_in_value_config_takes_is_read():
 def test_version_5_without_an_options_block_keeps_its_refusal(meta):
     assert other_design({"fit": "fit_x", **meta}) == (
         "fit fit_x is from design version 5 (made by another loopmath) and this loopmath reads version 4; "
-        "`loopmath.belief.fit.fit(home)` in Python makes a new fit")
+        "`loopmath self fit` makes a new fit")
 
 
 def test_the_check_stays_light():

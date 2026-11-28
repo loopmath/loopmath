@@ -75,10 +75,8 @@ class UnknownFit(LookupError):
 
 
 def refit_command(home: Path | str) -> str:
-    """The shell line that fits the store's own runs into `home/fits/` (what `loopmath fit` did in 0.4; no 0.5
-    command writes there), run by the Python that runs this loopmath."""
-    code = f"from loopmath.belief.fit import fit; fit({str(home)!r})"
-    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    """Run the public command with this installation and the same store, even from another working directory."""
+    return f"{shlex.quote(sys.executable)} -m {design_rows.fit_command(home, explicit_home=True)}"
 
 
 FIXED_SOURCES = ("benchmark", "shared", "user")
@@ -1099,7 +1097,7 @@ def load_fit(home: Path, fit_id: str):
 
     folder = fit_folder(home, fit_id)
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    why = other_design(meta)
+    why = other_design(meta, home)
     if why is not None:
         raise UnknownFit(why)
     return FitState(folder, meta=meta)

@@ -1,4 +1,4 @@
-"""No message names a top-level command that loopmath 0.5 removed.
+"""Messages name the public command for a saved fit and the other commands available in 0.5.
 
 Every string in the library and its plugins that is not a docstring is a text someone may read: an error, a hint, a
 help line, an install note, a printed next step. Each names the 0.5 command (`score fit`, `record add`), the plugin
@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 # as `loopmath gate: refused` or the page title `loopmath graph: ...` stays.
 REMOVED = re.compile(r"\bloopmath (?:(?:fit|eval|onboard|analyze|adapt|prices|update|doctor|check-change|run import|"
                      r"skill (?:install|show|remove)|config (?:set|get)|ocp (?:validate|migrate))(?![\w-]|\.\w)"
-                     r"|(?:gate|graph)(?= +[\w-]))")
+                     r"|(?:gate|graph)(?= +[\w-]))"
+                     r"|\bloopmath\.belief\.fit\.fit\(home\)|from loopmath\.belief\.fit import fit; fit\(")
 # Wording that marks the matched command itself as 0.4 history, a patch version allowed: "In loopmath 0.4[.N], "
 # opening the sentence right before it, or right after it and its arguments " of loopmath 0.4[.N]", " in loopmath
 # 0.4[.N]" or " (loopmath 0.4[.N])". In backticks the arguments run to the closing backtick; bare, they are only
@@ -151,10 +152,11 @@ def test_a_current_instruction_that_only_mentions_0_4_is_caught():
 
 
 def test_the_pattern_spares_the_new_names():
-    for ok in ("loopmath score fit", "loopmath self skill install", "loopmath adapters onboard",
+    for ok in ("loopmath self fit", "loopmath score fit", "loopmath self skill install", "loopmath adapters onboard",
                "loopmath research analyze-e0", "loopmath ocp-old migrate", "the loopmath skill: run", "loopmath fits",
                "loopmath prices.toml", "loopmath adapters graph --workspace W", "loopmath run sessions"):
         assert not REMOVED.search(ok), ok
-    for old in ("run `loopmath fit`", "loopmath skill install", "loopmath eval fit", "'loopmath ocp migrate'",
+    for old in ("call `loopmath.belief.fit.fit(home)` in Python", "from loopmath.belief.fit import fit; fit(",
+                "run `loopmath fit`", "loopmath skill install", "loopmath eval fit", "'loopmath ocp migrate'",
                 "loopmath onboard.", "loopmath run import x", "loopmath gate x", "loopmath graph --workspace W"):
         assert REMOVED.search(old), old

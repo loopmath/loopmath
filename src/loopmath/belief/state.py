@@ -1123,7 +1123,7 @@ def latest_problem(home: Path) -> str | None:
         meta = json.loads((path / "meta.json").read_text(encoding="utf-8")) if path is not None else None
     except (OSError, ValueError):
         return None
-    return other_design(meta) if isinstance(meta, dict) else None
+    return other_design(meta, home) if isinstance(meta, dict) else None
 
 
 _NOTED: set[str] = set()
@@ -1136,7 +1136,7 @@ def load_latest(home: Path) -> BeliefState | None:
     if path is None or not (path / "meta.json").is_file():
         return None
     meta = json.loads((path / "meta.json").read_text(encoding="utf-8"))
-    why = other_design(meta)
+    why = other_design(meta, home)
     if why is not None:
         if why not in _NOTED:
             _NOTED.add(why)

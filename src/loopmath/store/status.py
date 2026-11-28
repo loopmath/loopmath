@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..belief.design import other_design
+from ..belief.design import fit_command, other_design
 from ..output import fmt_time, fmt_usd
 from . import run_names
 from . import runs as R
@@ -66,7 +66,7 @@ def fit_summary(home: Path, fit_id: str | None) -> dict[str, Any]:
             "runs": {"prior": sum(int(v) for v in by_source.values()) - user - shared, "user": user, "shared": shared},
             "shipped_overlap": dict(meta.get("shipped_overlap") or {}),
             "user_labels": dict(meta.get("user_labels") or {}),
-            "problem": other_design(meta)}
+            "problem": other_design(meta, home)}
 
 
 def exclusions_text(ex: dict[str, Any]) -> str:
@@ -177,7 +177,8 @@ def status_payload(store: Store, now: datetime | None = None) -> dict[str, Any]:
     if fit.get("partial"):
         warn("fit_partial", f"{len(fit['partial'])} unfinished fit folder(s) from an interrupted fit")
     if fit["latest"] is None:
-        warn("no_fit", "no fit yet; run `loopmath adapters onboard`, or call `loopmath.belief.fit.fit(home)` in Python")
+        warn("no_fit", f"no fit yet. Run `{fit_command(home)}` for stored runs "
+                       "or `loopmath adapters onboard` for agent history")
 
     counts = {"runs": len(files), "finished": sum(1 for r in rows.values() if r.get("state") == R.FINISHED),
               "open": len(open_runs), "index_rows": raw_rows, "receipts": _count(home / "receipts", "*.json"),
