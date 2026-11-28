@@ -350,7 +350,7 @@ def test_a_store_copy_of_a_shipped_run_seeds_the_fit_by_its_canonical_name(monke
     assert fits[0] == fits[1]
 
 
-@pytest.mark.parametrize("revision", [None, 1])
+@pytest.mark.parametrize("revision", [None, 1, 2])
 def test_a_belief_kept_before_the_order_changed_is_made_again(tmp_path, revision):
     """Finding 4. A home keeps its belief under a key of the log's state and of what made it. A belief kept by this
     version before the fit took its documents in their new order and names (`9cdb36d`, `29a1b89`) has a key without

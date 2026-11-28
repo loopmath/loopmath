@@ -15,7 +15,7 @@ tolerance of the base's test of experiment names (`test_engines_main_effects`), 
 what the effects are of are the same.
 
 The worlds: runs of no experiment, priced and free, with verdicts that name runs and runs named by a tool; an
-experiment beside them; two experiments whose alike candidates have alike runs (review 2, finding 4); a shipped run
+experiment with repeated calls of one judge beside them; two experiments whose alike candidates have alike runs (review 2, finding 4); a shipped run
 with a stored copy and a shared prior's run named by the place a copy would take if it were counted; and runs of a
 flow read by two judges. Each world also holds two runs alike but for the time of their verdict, the first reverted
 later (the recorded event), and two runs alike but for their task whose verdicts, or flow plans, name themselves."""
@@ -31,6 +31,7 @@ from loopmath.app import build
 from loopmath.belief import design
 from loopmath.contracts import builders
 from loopmath.contracts.canon import canonical
+from loopmath.contracts.lines import new_id
 from loopmath.contracts.project import LOG_KEY
 from loopmath.engines import main_fit
 from loopmath.engines.main_fit import everything, live_belief
@@ -146,7 +147,8 @@ def experiment(name):
     arms = {"c0": builders.Arm(0.5, 1.0, {"prompt": "v1", "retrieval": "r1"}, base=True),
             "c1": builders.Arm(0.6, 1.2, {"prompt": "v2", "retrieval": "r1"}),
             "c2": builders.Arm(0.55, 0.9, {"prompt": "v1", "retrieval": "r2"})}
-    truth = builders.Truth(arms, {"t1": -0.1, "t2": 0.0, "t3": 0.1})
+    truth = builders.Truth(arms, {"t1": -0.1, "t2": 0.0, "t3": 0.1},
+                           judges={"j1": builders.Reader(calls=3, noise=0.2)}, cost_sd=0.0)
     made = builders.build_log(truth, builders.Plan(id="exp-1", blocks=2), 3)
     runs = [line["id"] for line in made.lines if line.get("schema") == ROW]
     named = {ident: name(f"e{i}") for i, ident in enumerate(runs)}
@@ -158,7 +160,11 @@ def experiment(name):
             line["chosen"] = {**line["chosen"], "origin_id": line["id"]}
         elif line.get("run") in named:
             line["run"] = named[line["run"]]
-            line["id"] = f"s_{line['run']}_{line['judge']}_{line['call']}"
+            # All three calls share a timestamp. Use the IDs that score add would generate after the rename.
+            line["id"] = new_id("s_", line)
+            if line["call"] == "1":
+                # An earlier ID at the same instant loses only this call's tie.
+                lines.append({**line, "id": f"first_{line['run']}", "value": 1.0})
         lines.append(line)
     out = World(name)
     out.again = ("e0", "exp-1")  # a run of the experiment, attached again as a run of no experiment
