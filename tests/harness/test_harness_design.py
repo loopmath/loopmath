@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import shlex
 import sys
 from collections import defaultdict
 from datetime import datetime
@@ -326,7 +327,8 @@ def test_a_tree_with_no_learned_part_says_why_it_is_not_priced(fitted):
                                                        for v in state.design["harness_variants"]]}
     hv = RV.harness_block(old, task, None, _rec(codex), n=1, home=home)
     [v] = hv["variants"]
-    assert v["configs"] == {} and "loopmath.belief.fit.fit(home)" in v["not_priced"][0]["reason"]
+    hint = f"`loopmath self fit --home {shlex.quote(str(home))}`"
+    assert v["configs"] == {} and hint in v["not_priced"][0]["reason"]
     gone = copy.copy(state)  # the run a variant's configuration was read from is gone
     gone._design = {**state.design, "harness_variants": [
         {**v, "run_configs": [{**c, "run": "run_gone"} for c in v["run_configs"]]}
