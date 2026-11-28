@@ -76,7 +76,7 @@ class UnknownFit(LookupError):
 
 def refit_command(home: Path | str) -> str:
     """Run the public command with this installation and the same store, even from another working directory."""
-    return f"{shlex.quote(sys.executable)} -m {design_rows.fit_command(home)}"
+    return f"{shlex.quote(sys.executable)} -m {design_rows.fit_command(home, explicit_home=True)}"
 
 
 FIXED_SOURCES = ("benchmark", "shared", "user")

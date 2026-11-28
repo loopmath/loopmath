@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -103,3 +104,26 @@ def test_following_fit_hint_repairs_the_selected_store(tmp_path, monkeypatch, ca
     assert cmd.main(args) == 0
     assert library.load_fit(selected, "latest").meta["n_runs"]["user"] == 1
     assert not (default / "fits").exists()
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["home-directory", "environment"])
+def test_default_store_hint_is_bare_and_installation_retry_keeps_its_path(tmp_path, monkeypatch, capsys, configured):
+    from loopmath.output import home
+    from loopmath.recommend.commands import load_belief
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if configured:
+        monkeypatch.setenv("LOOPMATH_HOME", "~/my store")
+    else:
+        monkeypatch.delenv("LOOPMATH_HOME", raising=False)
+    default = home()
+    default.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(default, target_is_directory=True)
+
+    for selected in (default, alias):
+        belief, code = load_belief(selected)
+        assert belief is None and code == 5
+        assert "`loopmath self fit`" in capsys.readouterr().err
+    assert shlex.split(library.refit_command(default)) == [
+        sys.executable, "-m", "loopmath", "self", "fit", "--home", str(default)]

@@ -24,6 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple, Sequence
 
+from ..output import home as default_home
 from ..taskmodel import BUILTIN_FEATURES, HORIZON_KEY, FeatureSet, parse_horizon
 from ..types import (
     DEFAULT_RULE, AcceptanceRule, Configuration, Control, Evidence, Gate, Piece, ScoreTarget, Setting, Task,
@@ -81,11 +82,19 @@ TIMEBOX_EFFORT_COST = 0.3
 TIMEBOX_LEVELS = ("effort:", "family_effort:", "topology:", "position:")
 
 
-def fit_command(home: Path | str | None = None) -> str:
-    """The shell command to fit this store's runs, or the default store when only metadata is known."""
+def fit_command(home: Path | str | None = None, *, explicit_home: bool = False) -> str:
+    """Name the store when a bare command would fit a different one, or when a retry must keep its path."""
+    command = "loopmath self fit"
     if home is None:
-        return "loopmath self fit"
-    return f"loopmath self fit --home {shlex.quote(str(Path(home).absolute()))}"
+        return command
+    path = Path(home).absolute()
+    if not explicit_home:
+        try:
+            if path.resolve() == default_home().resolve():
+                return command
+        except (OSError, RuntimeError):
+            pass  # Keep the selected path when the default cannot be resolved.
+    return f"{command} --home {shlex.quote(str(path))}"
 
 
 def other_design(meta: dict, home: Path | None = None) -> str | None:
