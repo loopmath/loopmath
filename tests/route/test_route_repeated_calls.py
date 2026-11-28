@@ -1,17 +1,23 @@
 """Route picks on fresh copies of the kit's f21 repeat-call scenario."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from route_helpers import Shell
 
 from loopmath.app import build
+from loopmath.belief import fit
+from loopmath.contracts import pipeline, prices
 from loopmath.contracts.builders import define_line
 from loopmath.contracts.experiment import read
 from loopmath.contracts.lines import new_id
 from loopmath.contracts.project import project_run
+from loopmath.contracts.state import overview
+from loopmath.engines import main_fit
 from loopmath.harness_runs.ocp import to_ocp
+from loopmath.types import ScoreTarget
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "repeated_calls"
@@ -59,6 +65,11 @@ def application(home, lines, *, rename=False, score=None, judge="j2", attachment
 
 def pick(app, capsys, *args):
     return Shell(app, capsys).json("route", "pick", "--type", "feature", "--repo", "example/shop", *args)
+
+
+def gathered(app):
+    pipeline.refresh(app)
+    return main_fit.gather(app, overview(app.store), {}, prices.load(app.prices))
 
 
 @pytest.mark.parametrize("aux", ["none", "two", "all"])
@@ -117,6 +128,15 @@ def test_attached_auxiliary_acceptance_uses_the_pooled_calls(tmp_path, capsys):
     results = [pick(app, capsys)["default_pick"]["config"] for app in apps]
     assert results == ["cfg_fd659995a01c"] * 2
     assert apps[0].live_belief().state.meta["seed_key"] == apps[1].live_belief().state.meta["seed_key"]
+    for app in apps:
+        _, held = main_fit._read(app, full=False)  # recover the fit's rows from its cache
+        head = fit.collect_rows(held.documents, quality=held.quality)[0]["success"]
+        observed = dict(zip(head.runs, head.y))
+        for _, doc in held.documents:
+            run = doc["run"]
+            if run["acceptance_rule"]["name"] == "aux_minimum":
+                calls = [s["value"] for s in run["signals"] if s["name"] == "aux"]
+                assert observed[run["id"]] == (sum(calls) / len(calls) >= 0.15)
 
 
 @pytest.mark.parametrize("source", ["ci", "judge"])
@@ -149,3 +169,28 @@ def test_measured_runtime_keeps_its_native_fit_and_route(tmp_path, capsys, sourc
     assert state.meta["seed_key"] == "c11836dd1fd60abab9d77b552c983ad83e11dc3dffca12987ec98601a3011d93"
     assert answer["default_pick"]["config"] == "cfg_cd4f1202a323"
     assert answer["choices"][0]["chance"]["mean"] == 0.125028
+
+
+def test_pooled_seconds_keep_required_verdicts_events_and_other_measurements(tmp_path):
+    lines = single_calls()
+    primary = next(s for s in lines if s.get("name") == "quality")
+    lines += [{**primary, **RUNTIME, "judge": "clock", "call": call, "value": seconds}
+              for call, seconds in (("1", 200), ("2", 500))]
+    held = gathered(application(tmp_path / "home", lines, score=RUNTIME, judge="clock"))
+    _, doc = next(d for d in held.documents if d[1]["run"]["ext"]["dev.loopmath.log"]["run"] == primary["run"])
+    run = doc["run"]
+    quality = held.quality[run["id"]]._replace(accepted=True)
+    parsed = main_fit.parsed_of(doc, None)
+    rule = replace(parsed.rule, requires=("tests",), score=ScoreTarget("runtime_s", 400, "lower"))
+    parsed = replace(parsed, rule=rule)
+    signal = {"observed_at": primary["at"], "tier": "verified", "source": {"kind": "ci"}}
+    memory = {**signal, "kind": "score", "name": "memory", "value": 128, "unit": "MiB"}
+    passed = {**signal, "kind": "verdict", "name": "tests", "value": "pass"}
+    revert = {**signal, "kind": "event", "name": "revert"}
+    now = main_fit.newest([doc])
+    for checks, success in [([], None), ([passed], 1), ([{**passed, "value": "fail"}], 0), ([passed, revert], 0)]:
+        measured = {**doc, "run": {**run, "signals": [*run["signals"], memory, *checks]}}
+        read = fit.with_quality(measured, parsed, quality, now=now)
+        assert read.evidence.scores["runtime_s"] == pytest.approx(350)
+        assert read.evidence.scores["memory"] == 128 and read.score_meta["memory"]["unit"] == "MiB"
+        assert read.evidence.z == success

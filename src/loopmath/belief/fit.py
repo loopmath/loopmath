@@ -203,7 +203,8 @@ class RunQuality(NamedTuple):
     score: str  # the score's name: no reading of that name on the run is read
     value: float | None  # from 0 to 1, where more is better; None: the run has none
     accepted: bool | None = None  # whether that is accepted; None: nothing says from where it would be
-    additional: tuple[tuple[str, float], ...] | None = None  # other scored measures; None keeps document scores
+    # Other judge measures in their native units. None under a name means no reading of it was usable.
+    additional: Mapping[str, dict | None] | None = None
 
 
 def _excluded(source: str, without: tuple[str, ...]) -> bool:
@@ -332,8 +333,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     variants: dict[str, dict] = {}  # the harness records read, by digest (`spec/harness.md`)
     flow_runs: list[tuple] = []  # (document, ParsedRun, run row, task type): success and score rows come last
     quality, candidates = quality or {}, candidates or {}
-    unit = {q.score for q in quality.values()}  # scores supplied by a scorer are on 0 to 1
-    unit.update(name for q in quality.values() for name, _ in q.additional or ())
+    unit = {q.score for q in quality.values()}  # the primary quality is on 0 to 1
 
     def on_scale(name: str, meta: Mapping[str, Any]) -> bool:
         """Whether a reading can stand beside the other runs': where a scorer gives the score, only one from 0 to 1."""
@@ -394,7 +394,7 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
             heads["success"].add(row, float(ev.z), float(ev.q), pr.run_id, pr.source, ttype)
             if configured_q:  # z and the tier do not depend on q, so this read differs from `ev` in q only
                 plain = (design_rows.run_evidence(doc, pr.rule, now=now) if said is None
-                         else _as_said(doc, pr.rule, said, now=now))
+                         else with_quality(doc, pr, said, now=now).evidence)
                 heads["success"].seed_w.append(float(plain.q))
         for name, value in (ev.scores if ev else {}).items():
             meta = pr.score_meta.get(name) or {}
@@ -458,27 +458,35 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
 def with_quality(doc: dict, parsed: ParsedRun, said: RunQuality, *, now: datetime,
                  q_by_tier: dict[str, float] | None = None) -> ParsedRun:
     """The parsed run as fitted after the scorer supplies its quality and scale."""
+    score_meta = parsed.score_meta
+    if said.additional:
+        # Replace the judge inputs with one measurement per resolved score. The ordinary outcome reader can
+        # then apply the document's thresholds, required verdicts and event window to the same values the fit uses.
+        run = doc["run"]
+        signals = [s for s in run.get("signals") or () if not (
+            s.get("kind") == "score" and s.get("name") in said.additional
+            and (s.get("source") or {}).get("kind") in ("judge", "user"))]
+        signals.extend(s for s in said.additional.values() if s is not None)
+        doc = {**doc, "run": {**run, "signals": signals}}
     evidence = _as_said(doc, parsed.rule, said, now=now, q_by_tier=q_by_tier)
-    fraction = {"scale": "fraction", "better": "higher", "unit": None}
-    score_meta = {**parsed.score_meta, said.score: fraction}
-    score_meta.update((name, fraction) for name, _ in said.additional or ())
+    if said.additional:
+        score_meta = design_rows.run_score_meta(doc, evidence, parsed.rule)
+    score_meta = {**score_meta, said.score: {"scale": "fraction", "better": "higher", "unit": None}}
     return replace(parsed, evidence=evidence, score_meta=score_meta)
 
 
 def _as_said(doc: dict, rule: AcceptanceRule, said: RunQuality, *, now: datetime,
              q_by_tier: dict[str, float] | None = None) -> Evidence:
-    """A run's outcome with a scorer's quality in place of its own readings of that score. Where the scorer says whether
-    the run is accepted, that is the outcome, whatever the run's own rule asks for, and as sure as a verified one: the
-    scorer took what its judges get wrong out already. Where it does not, the run's other signals count as they always
-    do."""
+    """Use the scorer's primary quality and acceptance. A rule on an additional judge measure instead reads its
+    native measurement together with the document's verdicts and events."""
     asks = rule.score is not None and rule.score.name == said.score
     ev = design_rows.run_evidence(doc, replace(rule, score=None) if asks else rule, now=now, q_by_tier=q_by_tier,
                                   quality=(None, None))
-    scores = ({k: v for k, v in ev.scores.items() if k != said.score}
-              if said.additional is None else dict(said.additional))
+    scores = {k: v for k, v in ev.scores.items() if k != said.score}
     if said.value is not None:
         scores[said.score] = float(said.value)
-    if said.accepted is not None:
+    auxiliary_rule = rule.score is not None and rule.score.name in (said.additional or {})
+    if said.accepted is not None and not auxiliary_rule:
         return replace(ev, z=float(said.accepted), q=float({**TIER_Q, **(q_by_tier or {})}["verified"]),
                        tier="verified", scores=scores)
     if not asks or ev.z == 0.0 or any(r.startswith("unusable:") for r in ev.reasons):
