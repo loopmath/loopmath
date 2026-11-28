@@ -74,7 +74,7 @@ def test_a_plugins_page_is_held_to_the_parser_with_that_plugin():
 MOVED = {"analyze": "adapters analyze", "graph": "adapters graph", "adapt": "adapters adapt",
          "onboard": "adapters onboard", "ocp migrate": "ocp-old migrate",
          "ocp validate": "python3 -m loopmath.ocp.conformance", "run import": "record add", "eval fit": "score fit",
-         "fit": "self refit", "runs": "ui runs", "run record": "record add", "run finish": "route finish",
+         "fit": "self fit", "runs": "ui runs", "run record": "record add", "run finish": "route finish",
          "analyze-e0": "research analyze-e0", "prior build": "research prior-build",
          "verify-receipts": "research verify-receipts", "harness": "harness <verb>"}
 

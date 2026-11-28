@@ -12,6 +12,16 @@ The log is a folder of JSON lines files. loopmath writes one file per machine, n
 - **An id names one line in the whole log.** The same line written twice is kept once. Another line under an id that is there is refused.
 - Times are ISO 8601 with an offset, such as `2026-11-25T10:02:00-08:00`.
 
+## Saved fits
+
+Run `loopmath self fit` to save a fit of the finished run documents in the root folder's `runs/` directory. The fit also uses prior data. When there are no usable stored runs, the fit can use prior runs alone.
+
+```sh
+loopmath self fit --json
+```
+
+The result gives the fit id, its folder and the counts of stored and prior runs in `n_runs.user` and `n_runs.prior`. The files are in `fits/<fit>/` under the root folder. `fits/latest` points to the completed fit. To fit experiments from their log, use `loopmath self refit`.
+
 ## The input file of an experiment
 
 For `loopmath experiment define --file FILE`. A member that is not known is refused, with the nearest one that is.
