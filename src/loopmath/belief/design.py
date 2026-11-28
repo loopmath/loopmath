@@ -15,11 +15,13 @@ from __future__ import annotations
 import json
 import math
 import re
+import shlex
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, NamedTuple, Sequence
 
 from ..taskmodel import BUILTIN_FEATURES, HORIZON_KEY, FeatureSet, parse_horizon
@@ -43,7 +45,6 @@ OPT_IN_DESIGN_VERSION = 5
 # refuse it, rather than predict without them. A fit with none has the nodes of 4 or 5, and is written as such.
 CANDIDATE_DESIGN_VERSION = 6
 CANDIDATE_LEVELS = ("candidate", "cpart")
-NEW_FIT = "`loopmath self fit` makes a new fit"
 # The model options this loopmath's `fit` writes, each with the values it writes there (unset or `eb` writes
 # version 4, with no options). A version 5 fit with any other key or value was made by a loopmath with an option
 # this one has no nodes for: it is refused, as 0.3.1 refuses version 5, rather than read without them.
@@ -80,21 +81,30 @@ TIMEBOX_EFFORT_COST = 0.3
 TIMEBOX_LEVELS = ("effort:", "family_effort:", "topology:", "position:")
 
 
-def other_design(meta: dict) -> str | None:
+def fit_command(home: Path | str | None = None) -> str:
+    """The shell command to fit this store's runs, or the default store when only metadata is known."""
+    if home is None:
+        return "loopmath self fit"
+    return f"loopmath self fit --home {shlex.quote(str(Path(home).absolute()))}"
+
+
+def other_design(meta: dict, home: Path | None = None) -> str | None:
     """Why a fit cannot be read: it was written by another design version (fits before 0.2 have none,
     version 1), or with a model option this loopmath does not know. None when it can. Light on purpose: `status`
     and `doctor` call it without the engine."""
     version = meta.get("design_version", 1)
     options = meta.get("model_options")
-    if version == CANDIDATE_DESIGN_VERSION and options is None:
+    if version == DESIGN_VERSION or (version == CANDIDATE_DESIGN_VERSION and options is None):
         return None
     if version in (OPT_IN_DESIGN_VERSION, CANDIDATE_DESIGN_VERSION) and isinstance(options, dict):
-        return _unknown_options(meta.get("fit"), options, version)
-    if version == DESIGN_VERSION:
-        return None
-    by = "an older" if isinstance(version, int) and version < DESIGN_VERSION else "another"
-    return (f"fit {meta.get('fit') or '?'} is from design version {version} (made by {by} loopmath) and this "
-            f"loopmath reads version {DESIGN_VERSION}; {NEW_FIT}")
+        reason = _unknown_options(meta.get("fit"), options, version)
+        if reason is None:
+            return None
+    else:
+        by = "an older" if isinstance(version, int) and version < DESIGN_VERSION else "another"
+        reason = (f"fit {meta.get('fit') or '?'} is from design version {version} (made by {by} loopmath) and this "
+                  f"loopmath reads version {DESIGN_VERSION}")
+    return f"{reason}; `{fit_command(home)}` makes a new fit"
 
 
 def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VERSION) -> str | None:
@@ -103,15 +113,15 @@ def _unknown_options(fit_id: Any, options: dict, version: int = OPT_IN_DESIGN_VE
     listed there. None when it has options and every one is known."""
     head = f"fit {fit_id or '?'} is from design version {version} (made by another loopmath)"
     if not options:
-        return f"{head} with no model options, which this loopmath does not write; {NEW_FIT}"
+        return f"{head} with no model options, which this loopmath does not write"
     keys = sorted(str(k) for k in options if k not in MODEL_OPTIONS)
     if keys:
         return (f"{head} with the model option{'s' if len(keys) > 1 else ''} {', '.join(f'`{k}`' for k in keys)}, "
-                f"which this loopmath does not know; {NEW_FIT}")
+                "which this loopmath does not know")
     for key, value in options.items():
         if value not in MODEL_OPTIONS[key]:
             return (f"{head} with the model option `{key}` = {json.dumps(value, default=str)}, a value this "
-                    f"loopmath does not know; {NEW_FIT}")
+                    "loopmath does not know")
     return None
 
 

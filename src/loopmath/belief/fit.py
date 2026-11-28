@@ -76,7 +76,7 @@ class UnknownFit(LookupError):
 
 def refit_command(home: Path | str) -> str:
     """Run the public command with this installation and the same store, even from another working directory."""
-    return shlex.join([sys.executable, "-m", "loopmath", "self", "fit", "--home", str(Path(home).absolute())])
+    return f"{shlex.quote(sys.executable)} -m {design_rows.fit_command(home)}"
 
 
 FIXED_SOURCES = ("benchmark", "shared", "user")
@@ -1077,7 +1077,7 @@ def load_fit(home: Path, fit_id: str):
 
     folder = fit_folder(home, fit_id)
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    why = other_design(meta)
+    why = other_design(meta, home)
     if why is not None:
         raise UnknownFit(why)
     return FitState(folder, meta=meta)

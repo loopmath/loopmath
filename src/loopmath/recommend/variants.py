@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 
 from ..belief.compose import ranges
-from ..belief.design import factor_node
+from ..belief.design import factor_node, fit_command
 
 RUN_CONFIGS = 2  # the configurations of a variant's runs it is priced on, most runs first
 NOTE = ("Each variant is priced on the configurations its runs used (at most two, most runs first) and on the "
@@ -33,8 +33,6 @@ TEXT_NOTE = ("harness variants: {n} priced in --json; their chances, costs per a
              "success effects that are not calibrated: spec/harness.md section 9")
 TEXT_NONE = "harness variants: none could be priced; not_priced in --json says why"
 ROLE_WORDS = {"default_pick": "default pick", "goal": "goal"}
-REFIT = ("this fit does not list the configurations the variant's runs used. "
-         "Run `loopmath self fit` to price the variant on those configurations")
 
 
 def _r6(d: dict) -> dict:
@@ -72,7 +70,9 @@ def _targets(belief: Any, v: dict, picks: list[tuple[str, Any]], home: Path | No
     own: list[tuple[Any, list[str], int | None]] = []
     skipped: list[dict] = []
     if "run_configs" not in v and not v.get("asked"):
-        skipped.append({"id": None, "role": "runs", "label": None, "reason": REFIT})
+        reason = ("this fit does not list the configurations the variant's runs used. "
+                  f"Run `{fit_command(home)}` to price the variant on those configurations")
+        skipped.append({"id": None, "role": "runs", "label": None, "reason": reason})
     for c in (v.get("run_configs") or [])[:RUN_CONFIGS]:
         cfg = config_of_run(home, str(c["run"]), str(c["id"])) if home is not None else None
         if cfg is None:

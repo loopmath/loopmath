@@ -1,6 +1,8 @@
 """The saved store fit through the public command line."""
 
 import json
+import re
+import shlex
 import shutil
 from pathlib import Path
 from zipfile import ZipFile
@@ -72,3 +74,32 @@ def test_busy_fit_reports_the_lock_and_writes_nothing(tmp_path, capsys):
         result = json.loads(capsys.readouterr().out)
         assert result["ok"] is False and result["error"] == "another fit is running"
         assert {p.name: p.read_bytes() for p in fits.iterdir()} == before
+
+
+@pytest.mark.parametrize("old_fit", [True, False], ids=["incompatible", "missing"])
+def test_following_fit_hint_repairs_the_selected_store(tmp_path, monkeypatch, capsys, prior, old_fit):
+    from loopmath.recommend.commands import load_belief
+
+    default = tmp_path / "default"
+    selected = tmp_path / "Zoë's store"
+    monkeypatch.setenv("LOOPMATH_HOME", str(default))
+    (selected / "runs").mkdir(parents=True)
+    shutil.copy(RUNS / "run_a.ocp.json", selected / "runs")
+    if old_fit:
+        folder = library.fit(selected)
+        meta = folder / "meta.json"
+        meta.write_text(json.dumps({**json.loads(meta.read_text()), "design_version": 1}))
+        with pytest.raises(library.UnknownFit) as refused:
+            library.load_fit(selected, "latest")
+        message = str(refused.value)
+    else:
+        belief, code = load_belief(selected)
+        assert belief is None and code == 5
+        message = capsys.readouterr().err
+
+    command = re.search(r"`(loopmath self fit[^`]*)`", message)
+    assert command, message
+    _, *args = shlex.split(command[1])
+    assert cmd.main(args) == 0
+    assert library.load_fit(selected, "latest").meta["n_runs"]["user"] == 1
+    assert not (default / "fits").exists()
