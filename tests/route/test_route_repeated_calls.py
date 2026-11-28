@@ -66,6 +66,12 @@ def test_route_pick_is_the_same_after_renaming_runs_with_simultaneous_calls(tmp_
         assert first.meta["dropped"]["score aux below 3 runs"] == 2
         plain = application(tmp_path / "plain", evidence())
         assert first.meta["seed_key"] == plain.live_belief().state.meta["seed_key"]
+    if aux == "all":
+        scores = first.meta["heads"]
+        assert scores["score:aux"]["n_runs"] == 32
+        for field in ("center", "scale"):
+            assert scores["score:aux"][field] == scores["score:quality"][field]
+        assert (first.heads["score:aux"].mean == first.heads["score:quality"].mean).all()
 
 
 def test_p70_route_keeps_arm_order_on_unambiguous_scores(tmp_path, capsys):

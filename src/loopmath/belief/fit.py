@@ -203,6 +203,7 @@ class RunQuality(NamedTuple):
     score: str  # the score's name: no reading of that name on the run is read
     value: float | None  # from 0 to 1, where more is better; None: the run has none
     accepted: bool | None = None  # whether that is accepted; None: nothing says from where it would be
+    additional: tuple[tuple[str, float], ...] | None = None  # other scored measures; None keeps document scores
 
 
 def _excluded(source: str, without: tuple[str, ...]) -> bool:
@@ -331,7 +332,8 @@ def collect_rows(docs: Iterable[dict | tuple[str | None, dict]], *, without: tup
     variants: dict[str, dict] = {}  # the harness records read, by digest (`spec/harness.md`)
     flow_runs: list[tuple] = []  # (document, ParsedRun, run row, task type): success and score rows come last
     quality, candidates = quality or {}, candidates or {}
-    unit = {q.score for q in quality.values()}  # the scores that are a scorer's, from 0 to 1
+    unit = {q.score for q in quality.values()}  # scores supplied by a scorer are on 0 to 1
+    unit.update(name for q in quality.values() for name, _ in q.additional or ())
 
     def on_scale(name: str, meta: Mapping[str, Any]) -> bool:
         """Whether a reading can stand beside the other runs': where a scorer gives the score, only one from 0 to 1."""
@@ -457,7 +459,9 @@ def with_quality(doc: dict, parsed: ParsedRun, said: RunQuality, *, now: datetim
                  q_by_tier: dict[str, float] | None = None) -> ParsedRun:
     """The parsed run as fitted after the scorer supplies its quality and scale."""
     evidence = _as_said(doc, parsed.rule, said, now=now, q_by_tier=q_by_tier)
-    score_meta = {**parsed.score_meta, said.score: {"scale": "fraction", "better": "higher", "unit": None}}
+    fraction = {"scale": "fraction", "better": "higher", "unit": None}
+    score_meta = {**parsed.score_meta, said.score: fraction}
+    score_meta.update((name, fraction) for name, _ in said.additional or ())
     return replace(parsed, evidence=evidence, score_meta=score_meta)
 
 
@@ -470,7 +474,8 @@ def _as_said(doc: dict, rule: AcceptanceRule, said: RunQuality, *, now: datetime
     asks = rule.score is not None and rule.score.name == said.score
     ev = design_rows.run_evidence(doc, replace(rule, score=None) if asks else rule, now=now, q_by_tier=q_by_tier,
                                   quality=(None, None))
-    scores = {k: v for k, v in ev.scores.items() if k != said.score}
+    scores = ({k: v for k, v in ev.scores.items() if k != said.score}
+              if said.additional is None else dict(said.additional))
     if said.value is not None:
         scores[said.score] = float(said.value)
     if said.accepted is not None:

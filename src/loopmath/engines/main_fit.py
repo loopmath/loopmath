@@ -41,8 +41,8 @@ from ..contracts.cost import COST_KEY, WORKED_OUT, of_document, run_usd
 from ..contracts.experiment import Experiment, Goal
 from ..contracts.interfaces import Design, ScoreInput, ScoreResult
 from ..contracts.project import LOG_KEY
-from ..contracts.readings import JUDGE_KEY
-from ..contracts.state import LoopState, Overview, RunRow, overview, run_rows
+from ..contracts.readings import JUDGE_KEY, select
+from ..contracts.state import LoopState, Overview, RunRow, overview, readings_of, run_rows
 from ..contracts.times import START, instant
 from ..harness_runs.ocp import to_ocp
 from ..harness_runs.rows import SCHEMA as ROW_SCHEMA
@@ -55,7 +55,8 @@ HELD = "__belief__"  # the member of a kept fit with everything that is no array
 # revision is made again, though the log has not moved (D1): before revision 1 the order was the ids'; before 2 it read
 # a verdict's source, a flow's plan and the clock, and a dropped copy could move the names.
 # Revision 3 orders scored experiment runs by the evidence used for their fit.
-ORDER = 3
+# Revision 4 restores arm order and uses the scored values of additional measures.
+ORDER = 4
 
 
 @dataclass
@@ -161,7 +162,7 @@ def _when(document: Mapping[str, Any]) -> tuple[bool, datetime]:
     return at is not None, at or instant(START)
 
 
-def stated(held: Gathered, at: int) -> tuple[bool, str, str, str, str]:
+def stated(held: Gathered, at: int, score_heads: frozenset[str] = frozenset()) -> tuple[bool, str, str, str, str]:
     """The place of a store document in the fit: by what the fit reads of its run (`read_of`), the quality the scorer
     gave it and the nodes of its candidate, and by its id only last. The fit sums in that order, and a sum in floats
     depends on its order a little. Documents alike in all of that differ only in what the fit does not read, and are
@@ -170,8 +171,9 @@ def stated(held: Gathered, at: int) -> tuple[bool, str, str, str, str]:
     ident = str(document["run"]["id"])
     given = held.given[at]
     quality = held.quality.get(ident)
-    read = None if given is None else read_of(document, given[1], quality)
-    return told(document, read)[:2] + (repr(quality), repr(held.candidates.get(ident)), ident)
+    read = None if given is None else read_of(document, given[1], quality, score_heads)
+    primary = quality[:3] if quality is not None else None
+    return told(document, read)[:2] + (repr(primary), repr(held.candidates.get(ident)), ident)
 
 
 def told(document: Mapping[str, Any], read: str | None) -> tuple[bool, str, str]:
@@ -179,9 +181,10 @@ def told(document: Mapping[str, Any], read: str | None) -> tuple[bool, str, str]
     return read is None, read or "", str(_member(document, "run").get("id"))
 
 
-def read_of(document: dict[str, Any], parsed: ParsedRun | str, quality: RunQuality | None = None) -> str | None:
+def read_of(document: dict[str, Any], parsed: ParsedRun | str, quality: RunQuality | None = None,
+            score_heads: frozenset[str] = frozenset()) -> str | None:
     """The parsed inputs that determine a run's place in the fit. A scored experiment run contributes its effective
-    outcome and score metadata. Other runs also supply their signals and the flow arm used by the flow judge fit.
+    outcome and fitted score metadata. All flow runs supply their arm. Runs without a scorer also supply their signals.
     Omit run and signal IDs, references and incidental metadata. Return None for an unreadable document."""
     if isinstance(parsed, str):
         return None
@@ -194,13 +197,15 @@ def read_of(document: dict[str, Any], parsed: ParsedRun | str, quality: RunQuali
     out["harness"] = None if harness is None else {"digest": _plain(harness.get("digest")),
                                                    "source": _plain(harness.get("source")),
                                                    "factors": list(parsed.factors)}
+    flow = _member(document, "run").get("flow")
+    out["flow"] = {k: _plain(flow[k]) for k in ("id", "arm") if k in flow} if isinstance(flow, dict) else None
     if quality is None:
-        flow = _member(document, "run").get("flow")
-        out["flow"] = {k: _plain(flow[k]) for k in ("id", "arm") if k in flow} if isinstance(flow, dict) else None
         out["signals"] = _signals(document, isinstance(flow, dict))
     else:
         # The fit already has the scorer's outcome. Only its values and the metadata of fitted scores reach the heads.
         del out["evidence"]["reasons"]
+        out["evidence"]["scores"] = {name: value for name, value in out["evidence"]["scores"].items()
+                                     if name == quality.score or name in score_heads}
         out["score_meta"] = {name: out["score_meta"].get(name) for name in out["evidence"]["scores"]}
     return json.dumps(out, sort_keys=True, separators=(",", ":"), default=repr)
 
@@ -260,10 +265,12 @@ def _experiment(app: Any, found: Experiment, state: LoopState, prices: Any, out:
     """Take an experiment, scored and designed as `contracts.pipeline.look_at` does it."""
     used = [(ident, state.runs[ident], c) for ident, c in sorted(state.counted.items()) if c.used]
     keep = {ident for ident, _, _ in used}
+    auxiliary = {}
     if found.id not in out.scores:
-        out.scores[found.id] = app.scorer.score(ScoreInput(
-            found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": c.block} for i, r, c in used),
-            tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped)))
+        given = ScoreInput(found, tuple({"id": i, "arm": r.arm, "task": r.task, "block": c.block} for i, r, c in used),
+                           tuple(u for u in state.used if u["run"] in keep), tuple(state.skipped))
+        out.scores[found.id] = app.scorer.score(given)
+        auxiliary = _additional_scores(app, given, state, out.scores[found.id])
     scores = out.scores[found.id]
     design = app.designer.design(found, sorted({r.arm for _, r, _ in used}))
     at = {key: f"{found.id}/{key}" for key in dict.fromkeys(design.keys.values())}
@@ -288,8 +295,28 @@ def _experiment(app: Any, found: Experiment, state: LoopState, prices: Any, out:
         mine, document = at[row.key], state.documents[row.run]
         parsed = out.take(document, prices, mine)
         out.candidates[document["run"]["id"]] = candidate_nodes(mine, out.parts.get(mine))
-        out.quality[document["run"]["id"]] = said_of(found.goal, row.quality)
+        out.quality[document["run"]["id"]] = said_of(found.goal, row.quality)._replace(
+            additional=tuple(auxiliary.get(row.run, ())))
         out.row(replace(row, key=mine, usd=_taken(row.usd, parsed)))
+
+
+def _additional_scores(app: Any, given: ScoreInput, state: LoopState, primary: ScoreResult
+                       ) -> dict[str, list[tuple[str, float]]]:
+    """Resolve each additional measure as the score of its own experiment view, on the runs admitted by the goal."""
+    found = given.experiment
+    names = [s.name for s in found.scoring if s.name != found.goal.score]
+    if not names:
+        return {}
+    readings = [r for run in primary.quality for r in readings_of(state.documents[run], found)]
+    values: dict[str, list[tuple[str, float]]] = {}
+    for name in names:
+        experiment = replace(found, goal=replace(found.goal, score=name))
+        used, skipped = select(readings, experiment)
+        if used:
+            scored = app.scorer.score(replace(given, experiment=experiment, readings=tuple(used), skipped=tuple(skipped)))
+            for run, (value, _) in scored.quality.items():
+                values.setdefault(run, []).append((name, value))
+    return values
 
 
 def _other(document: Mapping[str, Any], parsed: ParsedRun | str, prices: Any, out: Gathered) -> None:
@@ -385,7 +412,7 @@ def _read(app: Any, full: bool, rows: bool = True) -> tuple[FitState, Gathered |
         if not (same and seen.as_of == as_of == app.store.as_of):
             continue
         if kept is None:
-            kept = Kept(_assembled(*placed(held, others), key, config, full, table), held.scores)
+            kept = Kept(_assembled(held, others, key, config, full, table), held.scores)
             if path is not None:
                 _keep(path, key, kept)
         return kept.state(config), held
@@ -424,10 +451,20 @@ def placed(held: Gathered, others: Sequence[tuple[str, dict[str, Any]]]) -> tupl
     return told, [*documents, *others]
 
 
-def _assembled(held: Gathered, documents: Sequence[tuple[str, dict[str, Any]]], key: str, config: Mapping[str, Any],
+def _assembled(held: Gathered, others: Sequence[tuple[str, dict[str, Any]]], key: str, config: Mapping[str, Any],
                full: bool, prices: Any) -> beliefs.Assembled | None:
     """Today's fit of some documents. The quick fit is the quick one whatever the settings say (D14). The first document
     of an id is the one that is read."""
+    if any(q.additional for q in held.quality.values()):
+        # Admission is over all sources. A prior or a run outside the experiment can supply the third observation.
+        # Ask the row collector which heads exist before letting any auxiliary value choose a run's place.
+        initial, inputs = placed(held, others)
+        score_heads = beliefs.collect_rows(inputs, now=newest(d for _, d in inputs), quality=initial.quality,
+                                          own_success=beliefs.level_settings(config).own_success)[1]
+        fitted = frozenset(score_heads)
+        order = sorted(range(len(held.documents)), key=lambda i: stated(held, i, fitted))
+        held = replace(held, documents=[held.documents[i] for i in order])
+    held, documents = placed(held, others)
     paid: dict[str, Paid] = {}
     for _, document in documents:
         paid.setdefault(str(document["run"]["id"]), paid_for(document, prices))
