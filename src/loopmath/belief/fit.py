@@ -75,10 +75,8 @@ class UnknownFit(LookupError):
 
 
 def refit_command(home: Path | str) -> str:
-    """The shell line that fits the store's own runs into `home/fits/` (what `loopmath fit` did in 0.4; no 0.5
-    command writes there), run by the Python that runs this loopmath."""
-    code = f"from loopmath.belief.fit import fit; fit({str(home)!r})"
-    return f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
+    """Run the public command with this installation and the same store, even from another working directory."""
+    return shlex.join([sys.executable, "-m", "loopmath", "self", "fit", "--home", str(Path(home).absolute())])
 
 
 FIXED_SOURCES = ("benchmark", "shared", "user")

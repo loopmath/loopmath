@@ -199,7 +199,7 @@ def load_belief(home: Path, fit_id: str | None = None) -> tuple[Any, int]:
     belief = load_latest(home)
     if belief is None:
         return None, fail("no fit yet: `loopmath adapters onboard` makes a first fit from your Claude Code and Codex "
-                          "history, and `loopmath.belief.fit.fit(home)` in Python one of the runs already stored",
+                          "history. Run `loopmath self fit` to fit the runs already stored",
                           EXIT_NO_FIT)
     return belief, EXIT_OK
 

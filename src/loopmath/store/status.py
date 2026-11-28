@@ -177,7 +177,7 @@ def status_payload(store: Store, now: datetime | None = None) -> dict[str, Any]:
     if fit.get("partial"):
         warn("fit_partial", f"{len(fit['partial'])} unfinished fit folder(s) from an interrupted fit")
     if fit["latest"] is None:
-        warn("no_fit", "no fit yet; run `loopmath adapters onboard`, or call `loopmath.belief.fit.fit(home)` in Python")
+        warn("no_fit", "no fit yet. Run `loopmath self fit` for stored runs or `loopmath adapters onboard` for agent history")
 
     counts = {"runs": len(files), "finished": sum(1 for r in rows.values() if r.get("state") == R.FINISHED),
               "open": len(open_runs), "index_rows": raw_rows, "receipts": _count(home / "receipts", "*.json"),

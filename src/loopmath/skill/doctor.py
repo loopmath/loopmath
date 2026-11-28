@@ -157,8 +157,8 @@ def check_root(home: Path) -> dict:
 def check_fit(home: Path, now: float) -> dict:
     latest = home / "fits" / "latest"
     if not latest.exists():
-        return _check("fit", "warn", "no fit yet: run `loopmath adapters onboard`, or call "
-                      "`loopmath.belief.fit.fit(home)` in Python", present=False)
+        return _check("fit", "warn", "no fit yet. Run `loopmath self fit` for stored runs "
+                      "or `loopmath adapters onboard` for agent history", present=False)
     at, stamp = _fit_time(latest)
     age_s = max(0.0, now - stamp)
     try:

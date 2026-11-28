@@ -43,9 +43,7 @@ OPT_IN_DESIGN_VERSION = 5
 # refuse it, rather than predict without them. A fit with none has the nodes of 4 or 5, and is written as such.
 CANDIDATE_DESIGN_VERSION = 6
 CANDIDATE_LEVELS = ("candidate", "cpart")
-# What makes a fit of the store's own runs in `fits/`, as `loopmath fit` did in 0.4: no 0.5 command writes there
-# (`self refit` makes each experiment's belief from the log).
-NEW_FIT = "`loopmath.belief.fit.fit(home)` in Python makes a new fit"
+NEW_FIT = "`loopmath self fit` makes a new fit"
 # The model options this loopmath's `fit` writes, each with the values it writes there (unset or `eb` writes
 # version 4, with no options). A version 5 fit with any other key or value was made by a loopmath with an option
 # this one has no nodes for: it is refused, as 0.3.1 refuses version 5, rather than read without them.
