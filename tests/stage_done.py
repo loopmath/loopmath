@@ -14,7 +14,7 @@ import os
 
 import pytest
 
-DONE = 2  # the last stage that is done
+DONE = 3  # the last stage that is done
 
 
 def register(config) -> None:
