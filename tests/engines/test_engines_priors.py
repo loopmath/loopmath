@@ -34,13 +34,41 @@ def contrast(engine, one="new", two="old"):
 # Quality.
 
 
+class StatedFit(FrontierEngine):
+    """Keep the likelihood of the fitted runs so the reference can vary only the statement."""
+
+    def _fed(self, rows, weights):
+        self.observations = rows, weights
+        return super()._fed(rows, weights)
+
+    def contrast_with(self, statements):
+        self._belief()
+        other = FrontierEngine(self.experiment, self.design, statements)
+        other._fitted = other._fed(*self.observations)
+        return contrast(other)
+
+
+def one_look(fit, value, sd):
+    """The independent normal update from the same run likelihood, before adding the statement."""
+    mean, spread = fit.contrast_with([])
+    weights = np.array([1 / spread ** 2, 1 / sd ** 2])
+    return (pytest.approx(weights @ [mean, value] / weights.sum(), abs=0.01),
+            pytest.approx(weights.sum() ** -0.5, rel=0.05))
+
+
 @pytest.mark.parametrize("value, sd", [(0.2, 0.05), (0.05, 0.02), (-0.1, 0.03), (0.3, 0.2), (0.0, 0.01)])
 def test_a_stated_difference_is_one_look_at_it(value, sd):
-    """The rule for two normals gives the answer, up to the bend of the model."""
-    before, after = contrast(filled()), contrast(filled([{**QUALITY, "value": value, "sd": sd}]))
-    weight = np.array([1 / before[1] ** 2, 1 / sd ** 2])
-    assert after[0] == pytest.approx(weight @ [before[0], value] / weight.sum(), abs=0.01)
-    assert after[1] == pytest.approx(weight.sum() ** -0.5, rel=0.05)
+    fit = filled([{**QUALITY, "value": value, "sd": sd}], make=StatedFit)
+    assert contrast(fit) == one_look(fit, value, sd)
+
+
+@pytest.mark.parametrize("copies", [0, 2], ids=["omitted", "counted twice"])
+def test_the_once_only_reference_rejects_a_missing_or_repeated_statement(copies):
+    value, sd = -0.1, 0.03
+    statement = {**QUALITY, "value": value, "sd": sd}
+    fit = filled([statement], make=StatedFit)
+    expected = one_look(fit, value, sd)
+    assert fit.contrast_with([statement] * copies) != expected
 
 
 def seen(engine):
