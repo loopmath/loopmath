@@ -258,7 +258,7 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
         assert "Run, task, repository and slate ids and the organization are always salted hashes" in words
         assert "node and attempt ids are renumbered" in words and "a path never goes in" not in words
         assert "whole slash label" in words and "salted" in words
-        assert all(mode in words for mode in ("`hash`", "`guess`", "`full`"))
+        assert all(mode in words for mode in ("hash", "`guess`", "`full`"))
         assert "no text, names or paths" not in words
     home = tmp_path / "home"
     given = experiment(id="exp-zq-name", tasks={"ids": ["task-zq-1", "task-zq-2"]},

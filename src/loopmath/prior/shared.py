@@ -75,7 +75,7 @@ def remove_line(target: Line, at: str) -> Line:
 
 
 def share_out(documents: Iterable[dict[str, Any]], home: Path, since: dt.datetime | None,
-              now: dt.datetime) -> tuple[dict[str, Any], dict[str, int]]:
+              now: dt.datetime, *, subtypes: str = "hash") -> tuple[dict[str, Any], dict[str, int]]:
     """Our own runs as a share, and the runs left out, counted by why. An outcome is read with the configured
     confidence of its tier, as everywhere."""
     from ..belief import outcome, rules
@@ -85,4 +85,4 @@ def share_out(documents: Iterable[dict[str, Any]], home: Path, since: dt.datetim
     q_by_tier = {tier: config.q_for_tier(tier) for tier in outcome.TIER_Q}
     evidence = functools.partial(rules.evidence, q_by_tier=q_by_tier)
     return export.build_share(documents, salt=export.load_salt(home), org=export.store_org(home), evidence_fn=evidence,
-                              since=since, now=now)
+                              since=since, now=now, subtypes=subtypes)

@@ -19,15 +19,12 @@ def add(group: Any) -> None:
 def run(args: Any, app: Any) -> int:
     """Reduce the runs of the log to what can be shared, and write or print that."""
     import datetime as dt
-    from functools import partial
     from pathlib import Path
 
-    from ...belief import outcome, rules
     from ...contracts import pipeline
     from ...output import EXIT_NOT_FOUND, EXIT_USER, counted
     from ...prior import shared
     from ...share import export
-    from ...store.config import Config
     from ...store.ids import parse_since
     from ..common import Stop, emit
 
@@ -41,11 +38,7 @@ def run(args: Any, app: Any) -> int:
         raise Stop(str(exc), getattr(exc, "exit_code", EXIT_USER)) from None
     pipeline.refresh(app)
     try:
-        config = Config.load(app.home / "config.toml")
-        evidence = partial(rules.evidence, q_by_tier={t: config.q_for_tier(t) for t in outcome.TIER_Q})
-        held, left = export.build_share(app.store.runs(None), salt=export.load_salt(app.home),
-                                        org=export.store_org(app.home), evidence_fn=evidence, since=since,
-                                        now=at, subtypes=args.subtypes)
+        held, left = shared.share_out(app.store.runs(None), app.home, since, at, subtypes=args.subtypes)
     except ValueError as exc:
         raise Stop(str(exc)) from None
     if args.preview:
