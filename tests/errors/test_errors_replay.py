@@ -49,13 +49,15 @@ def test_a_path_survives_its_file():
 
 
 def test_the_truths_say_what_meets_the_goal():
-    for cell in (Cell("best_under_cost", "equal", 4), Cell("cheapest_within_margin", "at_margin", 3),
+    for cell in (Cell("best_under_cost", "equal", 4),
                  Cell("cost_per_accepted", "equal", 2, "accepted"), Cell("best_under_cost", "parts", 6)):
         facts = truths.facts(cell, truths.truth_of(cell, 1))
         assert facts.meets == () and facts.best is None and facts.decidable
     facts = truths.facts(Cell("best_under_cost", "just_under", 4), truths.truth_of(Cell("best_under_cost",
                                                                                        "just_under", 4), 1))
     assert facts.meets == ("c1", "c2", "c3") and facts.best == "c3"
+    margin = Cell("cheapest_within_margin", "at_margin", 3)
+    assert not margin.null and truths.facts(margin, truths.truth_of(margin, 1)).meets == ("c1", "c2")
     cheaper = Cell("cheapest_within_margin", "one_best", 2)
     assert truths.facts(cheaper, truths.truth_of(cheaper, 0)).meets == ("c1",)
     missing = Cell("cost_per_accepted", "no_dollars", 2, "accepted")
@@ -83,3 +85,16 @@ def test_unknown_worth_is_written_as_null_and_read_back(tmp_path):
     assert json.loads(text, parse_constant=lambda name: 1 / 0)["facts"]["value"]["c1"] is None
     back = study.read(tmp_path, cell)[0]
     assert back.facts.value["c1"] == -math.inf and back.facts.value["c0"] == one.facts.value["c0"]
+
+
+def test_a_cheaper_candidate_at_the_allowed_loss_meets_the_goal_and_study_truth(monkeypatch):
+    from loopmath.contracts import builders
+    from loopmath.contracts.experiment import Goal
+
+    cell = Cell("cheapest_within_margin", "at_margin", 2)
+    monkeypatch.setitem(truths.GOALS[cell.goal], "margin", 0.05)
+    truth = builders.Truth({"c0": builders.Arm(0.8, 1.0, base=True),
+                            "c1": builders.Arm(0.75, 0.7)}, {"one": 0.0})
+    goal = Goal(score="quality", base="c0", **truths.goal_spec(cell))
+    assert goals.meets(goal, 0.75, 0.7, 0.8, 1.0)
+    assert truths.facts(cell, truth).meets == ("c1",)

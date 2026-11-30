@@ -16,6 +16,8 @@ does. How sure is enough is the line. This page says what the line aims at, what
 
 ## The target
 
+The published margin figures used a strict boundary. The study counted adopting a cheaper candidate exactly at the allowed loss as an error. The current goal and study truth allow that candidate. The study has yet to measure rates under this inclusive rule.
+
 When no candidate is better than the base under the goal, the table of lines aims at a verdict that adopts one in at
 most 5% of experiments. That is a target, not a bound: the study does not prove it, it held in some of the settings
 measured here and not in others, and each setting rests on 40 to 100 experiments. It is aimed at only for the
