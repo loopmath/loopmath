@@ -37,7 +37,7 @@ EVENTS = ("define", "candidate", "prior", "prior_import", "prior_remove", "study
 
 _COMMON = ("schema", "kind", "id", "at")
 SCORE_MEMBERS = (*_COMMON, "run", "judge", "by", "name", "criterion", "value", "sd", "scale", "range", "better",
-                 "rubric", "call", "step", "item", "assignment", "cost", "replaces", "study", "raw", "ext")
+                 "rubric", "call", "step", "item", "assignment", "cost", "replaces", "study", "setup", "raw", "ext")
 DECISION_MEMBERS = (*_COMMON, "experiment", "did", "candidate", "by", "answer", "as_of", "runs", "target", "why", "ext")
 EXPERIMENT_MEMBERS = (*_COMMON, "event", "experiment", "document", "candidate", "statement", "as_of", "study",
                       "target", "by", "ext")
@@ -217,6 +217,8 @@ def _check_score(line: Line) -> list[str]:
         out.append("sd: a number not below 0")
     if line.get("raw") is not None and not isinstance(line["raw"], dict):
         out.append("raw: an object")
+    if "setup" in line and not isinstance(line["setup"], dict):
+        out.append("setup: a JSON object")
     cost = line.get("cost")
     if cost is not None:
         if not isinstance(cost, dict):

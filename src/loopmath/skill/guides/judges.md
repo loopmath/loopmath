@@ -12,7 +12,9 @@ When the experiment names several judges (`loopmath guide late-scores`), every r
 loopmath score show --experiment tone-1
 ```
 
-It shows each run's readings and its quality, and each judge's bias and noise. A run's quality pools its judges, so a noisy judge counts for less.
+It shows each run's readings and its quality, and each judge's bias and noise. A noisy judge counts for less. A numeric score on a row or from a judge carries scoring uncertainty even when it is 0 or 1. When a selected row records `outcome.accepted`, that pass or fail supplies the run's quality once, with zero scoring error.
+
+To record how the judge ran, include a `setup` object on its score line or pass the object with the reading's options. For example, add `--setup '{"model":"reader","config":{"temperature":0}}'` to `loopmath score add`. The log keeps these settings for later inspection. They have no effect on the fit.
 
 ## 2. A judge study
 

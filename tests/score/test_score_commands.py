@@ -12,6 +12,7 @@ from loopmath.app import build
 from loopmath.cmd.score.show import MADE_BY, TRIES
 from loopmath.contracts import answers, builders, pipeline, readings, testing
 from loopmath.contracts.fakes import FakeStore
+from loopmath.contracts.state import readings_of
 from loopmath.score import JudgeScorer
 
 TRUTH = testing.a_truth(judges={"j1": builders.Reader(noise=0.05), "ana": builders.Reader(noise=0.1, by="person")})
@@ -92,6 +93,27 @@ def test_one_reading_from_the_options(shell):
         "schema", "kind", "id", "at", "run", "judge", "name", "value", "scale"}, "nothing else is filled in"
 
 
+def test_score_add_keeps_the_setup_from_flags_and_from_a_file(shell, tmp_path):
+    ident = rows(shell)[0].row["id"]
+    setup = {"model": "reader", "config": {"temperature": 0, "labels": [True, None, "pass"]}}
+    args = ("score", "add", "--run", ident, *ONE, "--id", "flag", "--at", testing.AT)
+    report = shell.json(*args, "--setup", json.dumps(setup))
+    assert (report["written"], report["unknown_members"]) == (1, 0)
+    [flag] = lines(shell)
+    assert flag["setup"] == setup
+    source = {**flag, "id": "file", "setup": {}}
+    path = tmp_path / "scores.jsonl"
+    path.write_text(json.dumps(source) + "\n")
+    assert shell.json("score", "add", path)["written"] == 1
+    assert source in lines(shell)
+    assert shell.json(*args, "--setup", "{}", code=1)["refused"] == 1
+    state = pipeline.look(shell.app, "exp-1").state
+    document = state.documents[ident]
+    assert {r["id"]: r["setup"] for r in readings_of(document)} == {"flag": setup, "file": {}}
+    assert all("setup" not in used for used in state.used)
+    assert document["privacy"]["profile"] == "full"
+
+
 def test_every_option_of_one_reading(shell):
     ident = rows(shell)[0].row["id"]
     ana = ("--run", ident, "--judge", "ana", "--name", "marks", "--range", "-5", "5")
@@ -126,6 +148,7 @@ def test_a_judge_that_gave_no_score(shell):
     (("--run", "r", "--judge", "j1", "--name", "quality", "--value", "true"), "--value: 'true' is not a number"),
     (("--run", "r", *ONE, "--range", "0", "top"), "--range: 'top' is not a number"),
     (("--run", "r", *ONE, "--sd", ""), "--sd: '' is not a number"),
+    (("--run", "r", *ONE, "--setup", "{"), "--setup needs a JSON object"),
     (("scores.jsonl", "--run", "r", *ONE), "a file or the options"),
 ])
 def test_what_one_reading_refuses(shell, argv, says):
