@@ -195,7 +195,7 @@ class FakeStore:
 SCORER_SD = 0.05  # the sd of a quality that rests on one reading with no sd of its own
 
 
-class FakeOutcomeScorer:
+class FakeObservedRunScorer:
     """Use the observed outcome where available. Estimate other qualities from the mean and spread of judge readings."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
@@ -224,7 +224,7 @@ class FakeOutcomeScorer:
         return ScoreResult(quality, tuple(cut), tuple(given.skipped), judges)
 
 
-FakeScorer = FakeOutcomeScorer
+FakeScorer = FakeOutcomeScorer = FakeObservedRunScorer
 
 
 class FakeDesigner:

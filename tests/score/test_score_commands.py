@@ -510,3 +510,37 @@ def test_legacy_score_setup_replays_and_reserves_its_id(tmp_path, capsys):
             elif status == "refused":
                 assert "different content" in item["reason"]
     assert raw() == before
+
+
+def test_replaying_a_legacy_embedded_score_preserves_its_cost_and_sd(tmp_path, capsys):
+    from loopmath.harness_runs import to_ocp
+
+    home = tmp_path / "home"
+    app = build(home=home)
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    doc = to_ocp(testing.a_row("r", outcome={"score": 0.8, "judge": "j1", "name": "quality", "scale": "fraction"}),
+                 observed_default=testing.AT, prices=testing.table())
+    doc["run"]["id"] = "r"
+    doc["run"]["signals"][0]["id"] = "s"
+    sha = app.log.attach(json.dumps(doc).encode())
+    assert app.log.append([testing.a_row("r", experiment="exp-1", arm="old", document={"sha256": sha})]).ok
+
+    grade = testing.a_score("s", "r", value=0.8, setup="reader-A", sd=0.01, cost={"usd": 0.20})
+    assert app.log.append([grade]).count("refused") == 1
+    assert app.log.append([{**grade, "setup": {"model": "B"}}]).count("refused") == 1
+    # The old writer accepted this score before setup became a validated member.
+    log = home / "log"
+    (log / "legacy.jsonl").write_text(json.dumps(grade) + "\n")
+    raw = {p: p.read_bytes() for p in log.rglob("*") if p.is_file()}
+
+    reopened = Shell(build(home=home), capsys)
+    shown = reopened.json("score", "show", "--experiment", "exp-1")
+    run, = shown["runs"]
+    state = pipeline.look(reopened.app, "exp-1").state
+    assert (run["quality"], run["sd"], state.spent.judging_usd) == pytest.approx((0.8, 0.01, 0.20))
+    reading, = readings_of(state.documents["r"])
+    assert (reading["id"], reading["setup"]) == ("s", "reader-A")
+    assert all(w["code"] != "line_refused" for w in shown["warnings"])
+    assert reopened.app.log.append([grade]).count("unchanged") == 1
+    assert reopened.app.log.append([{**grade, "setup": {}, "value": 0.25}]).count("refused") == 1
+    assert {p: p.read_bytes() for p in log.rglob("*") if p.is_file()} == raw

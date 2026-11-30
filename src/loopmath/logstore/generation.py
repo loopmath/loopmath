@@ -24,7 +24,7 @@ from ..contracts.lines import Attached, Snapshot, line_id, line_order, named_fil
 from ..ocp import finite
 from ..store.run_names import file_stem
 
-LAYOUT = 3  # refold legacy score setups and check the settings of attached readings
+LAYOUT = 4  # refold recorded scores that formerly lost their metadata on an embedded ID match
 RUNS, STATE = "runs", "state.json"
 MADE = "made.json"  # the list of the other files
 NAME = re.compile("(gen-[0-9a-f]{32})(-[0-9]+)?")  # of the folder of a generation

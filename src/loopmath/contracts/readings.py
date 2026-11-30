@@ -135,10 +135,13 @@ def attached_signals(signals: Any) -> list[Any]:
     return out
 
 
-def same(one: Reading, other: Reading) -> bool:
-    """Whether an embedded reading and a score line with one id agree, including their recorded setup."""
-    return (all(one.get(m) == other.get(m) for m in ("run", "judge", "name", "criterion", "value"))
-            and ("setup" in one) == ("setup" in other) and same_json(one.get("setup"), other.get("setup")))
+def same(one: Reading, other: Reading, *, check_setup: bool = True) -> bool:
+    """Whether a score agrees with its embedded reading. Only new submissions also have to agree on setup."""
+    if not all(one.get(m) == other.get(m) for m in ("run", "judge", "name", "criterion", "value")):
+        return False
+    if not check_setup:
+        return True
+    return ("setup" in one) == ("setup" in other) and same_json(one.get("setup"), other.get("setup"))
 
 
 def of_run(row: dict[str, Any], experiment: Any, scores: Iterable[dict[str, Any]]) -> list[Reading]:

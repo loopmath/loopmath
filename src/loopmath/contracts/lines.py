@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from typing import AbstractSet, Any, Callable, Iterable, Sequence
 
 from ..harness_runs import rows
 from ..ocp import finite
@@ -614,8 +614,9 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
 
     def linked_with(count: int) -> tuple[Linked, list[tuple[str, str]]]:
         """The log and the first new lines linked, and the lines of the log that those new lines would undo."""
-        found = resolve([*snapshot.lines, *(line for _, line in write[:count])], attached)
-        ours = {(item.kind, item.id) for item, _ in write[:count]}
+        batch = write[:count]
+        ours = {(item.kind, item.id) for item, _ in batch}
+        found = resolve([*snapshot.lines, *(line for _, line in batch)], attached, proposed=ours)
         return found, sorted(found.refused.keys() - unsettled - ours)
 
     while True:  # with one line refused, another may hold, or have nothing left to point at
@@ -725,9 +726,11 @@ def taken_keys(line: Line) -> list[tuple[str, str, str, str]]:
     return [(line["experiment"], run["arm"], run["task_id"], run["pair"]) for run in line.get("runs") or []]
 
 
-def resolve(lines: Iterable[Line], attached: Attached | None = None) -> Linked:
+def resolve(lines: Iterable[Line], attached: Attached | None = None, *,
+            proposed: AbstractSet[tuple[str, str]] = frozenset()) -> Linked:
     """Link lines: a score to its run, a run to its experiment, a `replaces` to its target, a decision to its
-    experiment. Pure, and no filter comes before it. With `attached`, the experiments are read too."""
+    experiment. With `attached`, the experiments are read too. Only proposed scores must match the embedded setup.
+    Existing scores were accepted under the rules of their writer."""
     out = Linked()
     ordered = sorted(lines, key=line_order)
     by_kind: dict[str, list[Line]] = {kind: [] for kind in KINDS}
@@ -747,7 +750,7 @@ def resolve(lines: Iterable[Line], attached: Attached | None = None) -> Linked:
         _read_experiments(out, attached, refuse)
     rows_by_id = {line_id(line): line for line in by_kind["run"]}
     _link_runs(rows_by_id, out, wait, refuse)
-    _link_scores(by_kind["score"], rows_by_id, out, attached, wait, refuse)
+    _link_scores(by_kind["score"], rows_by_id, out, attached, wait, refuse, proposed)
     _link_decisions(by_kind["decision"], out, wait, refuse)
     return out
 
@@ -848,7 +851,7 @@ def outcome_id(run: str, judge: str, name: str) -> str:
 
 
 def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, attached: Attached | None, wait: Any,
-                 refuse: Any) -> None:
+                 refuse: Any, proposed: AbstractSet[tuple[str, str]]) -> None:
     from . import readings
 
     known = {line["id"]: line for line in scores}
@@ -872,7 +875,8 @@ def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, attach
             if found is None:  # the readings that the run holds cannot be told yet
                 wait(line, "waiting_experiment", row["experiment"])
                 continue
-        if line["id"] in found and not readings.same(found[line["id"]], line):
+        check_setup = ("score", line["id"]) in proposed
+        if line["id"] in found and not readings.same(found[line["id"]], line, check_setup=check_setup):
             refuse(line, f"{line['id']!r} is the id of a reading in run {line['run']!r} with different content")
             continue
         if target is not None:
