@@ -95,6 +95,7 @@ One line is one reading: one judge, one run, one score, one call. It may come at
 | `criterion` | one criterion under that score. With none, the reading is the total |
 | `sd` | the reading's own uncertainty, on its own scale, when the judge states one |
 | `by` | `model`, `person` or `program` |
+| `setup` | optional JSON object recording how the judge ran. Its fields and values are kept as supplied. |
 | `cost` | `usd` the reading cost, or `minutes` a person took |
 | `call` | a second reading of the run by the same judge is a new line with another `call` |
 | `replaces` | a correction: the id of an earlier reading of the same run, judge and name, on a score line, in the run's row or in its attached document. Anything else is refused |
