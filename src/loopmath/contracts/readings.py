@@ -7,13 +7,13 @@ rule chooses the readings that feed an experiment and puts them on 0 to 1.
 from __future__ import annotations
 
 import math
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from . import warnings
 from .canon import sha256
 from .lines import SCORE_MEMBERS, outcome_id, line_id, line_time
 from .times import START, order
-from .values import MAX_ID, is_number
+from .values import MAX_ID, is_number, same_json
 
 Reading = dict[str, Any]
 
@@ -136,8 +136,9 @@ def attached_signals(signals: Any) -> list[Any]:
 
 
 def same(one: Reading, other: Reading) -> bool:
-    """Whether two readings with one id say the same: the same judge, name, criterion and value."""
-    return all(one.get(m) == other.get(m) for m in ("run", "judge", "name", "criterion", "value"))
+    """Whether an embedded reading and a score line with one id agree, including their recorded setup."""
+    return (all(one.get(m) == other.get(m) for m in ("run", "judge", "name", "criterion", "value"))
+            and ("setup" in one) == ("setup" in other) and same_json(one.get("setup"), other.get("setup")))
 
 
 def of_run(row: dict[str, Any], experiment: Any, scores: Iterable[dict[str, Any]]) -> list[Reading]:
@@ -200,6 +201,19 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
                 skip(reading, WEIGHT)
     skipped.sort(key=lambda s: (s["run"], s["id"]))
     return used, skipped
+
+
+def scoring_evidence(
+    selected: Iterable[Mapping[str, Any]],
+) -> tuple[dict[str, tuple[float, float]], list[Mapping[str, Any]]]:
+    """The observed run qualities and the separate readings used to estimate judge bias and noise."""
+    direct, judged = {}, []
+    for reading in selected:
+        if reading.get("origin") == DIRECT_OUTCOME:
+            direct[reading["run"]] = (reading["value"], 0.0)
+        else:
+            judged.append(reading)
+    return direct, judged
 
 
 def scale_differs(reading: Reading, scoring: Any) -> str | None:

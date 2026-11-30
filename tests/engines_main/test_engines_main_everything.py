@@ -352,7 +352,7 @@ def test_the_full_fit_samples_and_is_kept_apart(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("full", [False, True])
-@pytest.mark.parametrize("previous", ["JudgeScorer", "RunScorer"])
+@pytest.mark.parametrize("previous", ["JudgeScorer", "RunScorer", "OutcomeScorer"])
 def test_a_fit_saved_by_the_previous_scorer_is_rebuilt_on_the_same_log(tmp_path, monkeypatch, full, previous):
     from loopmath.score import JudgeScorer
 

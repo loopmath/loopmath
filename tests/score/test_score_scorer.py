@@ -351,3 +351,16 @@ def test_a_mixed_log_keeps_the_source_when_the_judge_name_and_value_are_the_same
     quality, sd = revised.quality["pass"]
     assert quality == 0.0 and sd > 0
     assert revised.quality["fail"] == (0.0, 0.0)
+
+
+def test_real_and_fake_feed_one_observed_pass_and_count_one_judge_grade():
+    for scorer in ("real", "fake"):
+        app = build(use={"scorer": scorer})
+        testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+        row = testing.a_row("both", experiment="exp-1", arm="old", outcome={
+            "accepted": True, "by": "j1", "observed_at": testing.AT})
+        assert app.log.append([row, testing.a_score("grade", "both", value=0)]).ok
+        look = pipeline.look(app, "exp-1")
+        assert look.scores.quality == {"both": (1.0, 0.0)}, scorer
+        assert look.scores.judges["j1"]["readings"] == 1
+        assert [(r.run, r.quality, r.quality_sd) for r in look.state.rows] == [("both", 1.0, 0.0)]

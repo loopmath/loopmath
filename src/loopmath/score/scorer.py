@@ -16,7 +16,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import warnings
 from ..contracts.interfaces import ScoreInput, ScoreResult
-from ..contracts.readings import DIRECT_OUTCOME
+from ..contracts.readings import DIRECT_OUTCOME, scoring_evidence
 from ..contracts.state import ON_THE_END
 
 warnings.register(
@@ -37,20 +37,14 @@ ROUNDING = ON_THE_END  # a quality this close past 0 or 1 is put on the range, n
 Reading = Mapping[str, Any]
 
 
-class OutcomeScorer:
+class DirectOutcomeScorer:
     """A direct pass or fail is observed exactly. Judge readings use the fitted bias and noise."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
         """Score runs."""
         from ..flows import judges
 
-        direct = {}
-        judged = []
-        for reading in given.readings:
-            if reading.get("origin") == DIRECT_OUTCOME:
-                direct[reading["run"]] = (reading["value"], 0.0)
-            else:
-                judged.append(reading)
+        direct, judged = scoring_evidence(given.readings)
 
         versions = _versions(judged)
         readings, said = _one_each(judged, versions)
@@ -81,7 +75,7 @@ class OutcomeScorer:
 
 # The application keys saved answers and fits by the scorer's qualified class name.
 # Existing imports construct the new scorer and cannot reuse results made with the old weighting.
-JudgeScorer = OutcomeScorer
+OutcomeScorer = JudgeScorer = DirectOutcomeScorer
 
 
 def told_apart(readings: Iterable[Reading]) -> bool:

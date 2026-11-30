@@ -486,3 +486,29 @@ def test_the_id_of_the_line_finds_the_run_though_the_document_has_another():
     doc = store.run("r-1")
     assert doc["run"]["id"] != "r-1" and doc["run"]["ext"]["dev.loopmath.log"]["lines"] == ["r-1", "s-1"]
     assert lines.line_id(a_row("r-1")) == "r-1"
+
+
+def test_an_attached_score_reserves_its_setup_with_its_id():
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    app = build()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    doc = with_a_score()
+    original = {"model": "A", "options": [True]}
+    doc["run"]["signals"][0]["ext"] = {rd.READING_KEY: {"run": "r-1", "setup": original}}
+    sha = app.log.attach(json.dumps(doc).encode())
+    assert app.log.append([a_row("r-1", experiment="exp-1", arm="old", document={"sha256": sha})]).ok
+    score = a_score("s-original", "r-1", value=0.8)
+    for changed in ({"setup": {**original, "model": "B"}}, {}, {"setup": {}},
+                    {"setup": {**original, "options": [1]}}):
+        item, = app.log.append([{**score, **changed}]).items
+        assert item.status == "refused" and "different content" in item.reason
+        assert not app.log.read(["score"])
+        pipeline.refresh(app)
+        signal, = app.store.run("r-1")["run"]["signals"]
+        assert signal["ext"][rd.READING_KEY]["setup"] == original
+    assert app.log.append([{**score, "setup": original}]).count("written") == 1
+    pipeline.refresh(app)
+    signal, = app.store.run("r-1")["run"]["signals"]
+    assert signal["ext"][rd.READING_KEY]["setup"] == original
