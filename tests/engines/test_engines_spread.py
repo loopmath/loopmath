@@ -235,3 +235,35 @@ def test_a_direct_pass_enters_a_mixed_frontier_fit_once_with_unit_weight(monkeyp
     assert fed[8][1] > 1.0
     assert fed[9][1] == pytest.approx(run_weight(0.35, spread))
     assert all(fed[i][1] == pytest.approx(run_weight(0.1, spread)) for i in range(2, 8))
+
+
+def test_mixed_frontier_uses_the_posterior_weights_for_residual_spread(monkeypatch):
+    from loopmath.app import build
+    from loopmath.contracts import pipeline, testing
+    from loopmath.experiment import PartsDesigner
+    from loopmath.frontier.belief import AdaptiveBelief
+    from loopmath.score import JudgeScorer
+
+    app = build(use={"designer": PartsDesigner, "engine": FrontierEngine, "scorer": JudgeScorer})
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    rows = [testing.a_row("pass", experiment="exp-1", arm="old", outcome={
+        "accepted": True, "by": "j1", "observed_at": testing.AT}), testing.a_score("grade", "pass", value=0)]
+    for i in range(6):
+        rows.extend([testing.a_row(str(i), experiment="exp-1", arm="old"),
+                     testing.a_score(f"grade{i}", str(i), value=0.6)])
+    assert app.log.append(rows).ok
+    observed = {}
+    add = AdaptiveBelief.add
+
+    def record(belief, s, t, quality, usd, weight):
+        observed.setdefault(belief, []).append((quality, weight))
+        return add(belief, s, t, quality, usd, weight=weight)
+
+    monkeypatch.setattr(AdaptiveBelief, "add", record)
+    look = pipeline.look(app, "exp-1")
+    mean, _ = look.engine.normal([look.design.key_of("old")])
+    final = next(reversed(observed.values()))
+    assert [w for quality, w in final if quality == 1] == [1.0]
+    # The independent reference gives the pass variance 0.25 in both the fit and its residual leverage.
+    assert [w for quality, w in final if quality == 0.6] == pytest.approx([1.981283971] * 6, rel=0, abs=1e-8)
+    assert mean[0] == pytest.approx(0.580088209, rel=0, abs=1e-8)

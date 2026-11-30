@@ -164,23 +164,26 @@ class FrontierEngine:
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
         rounds, close = (FULL_ROUNDS, FULL_CLOSE) if self.fit_kind == "full" else (ROUNDS, CLOSE)
+        direct = np.array([r.direct_outcome for r in rows], dtype=bool)
         for _ in range(rounds):
-            spread = toss * RUN_VARIANCE + (1 - toss) * learned
-            belief = self._fed(rows, spread)
+            candidate_spread = toss * RUN_VARIANCE + (1 - toss) * learned
+            spread = np.where(direct, RUN_VARIANCE, candidate_spread[s])
+            weights = np.array([1.0 if r.direct_outcome else run_weight(r.quality_sd, variance)
+                                for r, variance in zip(rows, spread)])
+            belief = self._fed(rows, weights)
             if np.all(toss == 1):
                 break
-            learned, before = belief.run_spreads(s, t, y, sd, spread), learned
+            learned, before = belief.run_spreads(s, t, y, sd, spread, weights), learned
             if np.all(np.abs(learned / before - 1) < close):
                 break
         return belief
 
-    def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
+    def _fed(self, rows: list[RunRow], weights: np.ndarray) -> AdaptiveBelief:
         belief = AdaptiveBelief(self._prior, self._weights(None), self._cost_head(rows), self._terms.models,
                                 stated=self._stated)
         worth = np.zeros((2, len(self.keys)))
-        for r in rows:
+        for r, weight in zip(rows, weights):
             s = self._at[r.key]
-            weight = 1.0 if r.direct_outcome else float(run_weight(r.quality_sd, spread[s]))
             belief.add(s, self._column[r.task], r.quality, r.usd or None, weight=weight)
             worth[:, s] += weight, 1.0
         belief.refit()
