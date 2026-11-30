@@ -257,8 +257,8 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
             "written" in words
         assert "Run, task, repository and slate ids and the organization are always salted hashes" in words
         assert "node and attempt ids are renumbered" in words and "a path never goes in" not in words
-        assert "a short subtype of identifier segments goes in as written, a relative file name such as " \
-            "`configs/release.toml` included; any other subtype goes in hashed, whole or segment by segment" in words
+        assert "whole slash label" in words and "salted" in words
+        assert all(mode in words for mode in ("`hash`", "`guess`", "`full`"))
         assert "no text, names or paths" not in words
     home = tmp_path / "home"
     given = experiment(id="exp-zq-name", tasks={"ids": ["task-zq-1", "task-zq-2"]},
@@ -275,8 +275,7 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
                  "task-zq-1", "task-zq-2", runs[0]["id"], runs[1]["id"], AT, END):
         assert gone not in out, gone
     assert (home / "share" / "salt").is_file()  # the secret of the salted hashes is made in the root folder
-    subtypes = {"configs/release.toml": "configs/release.toml", "/etc/release.toml": r"h_[0-9a-f]{16}",
-                "my configs/release.toml": r"h_[0-9a-f]{16}/release\.toml"}
+    subtypes = ("configs/release.toml", "/etc/release.toml", "my configs/release.toml")
     for n, subtype in enumerate(subtypes):  # runs with an OCP document whose task has a subtype
         ident = f"run_sub00000000{n}"
         doc = project.project_run(testing.a_row(ident), None, rd.of_run(testing.a_row(ident), None, ()),
@@ -287,7 +286,7 @@ def test_a_shared_file_holds_short_labels_as_written_and_leaves_out_names(tmp_pa
     code, out, err = lm(home, "prior", "export", "--preview", "--json")
     got = set(re.findall(r'"subtype": "([^"]*)"', json.dumps(json.loads(out))))
     assert code == 0 and len(got) == 3, err
-    assert all(any(re.fullmatch(shape, one) for one in got) for shape in subtypes.values()), got
+    assert all(re.fullmatch(r"h_[0-9a-f]{16}", label) for label in got), got
 
 
 def test_taking_work_shares_it_only_among_runners_that_read_one_log(tmp_path):
