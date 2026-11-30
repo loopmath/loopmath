@@ -140,7 +140,7 @@ def test_a_late_score_that_says_next_to_nothing_changes_nothing():
     """The rival passed eight blocks, and the runs of the base wait for scores. Then comes one reading of the base. And a
     setting counts as seen once its runs are worth one pass or fail run: two readings of half a run, not one."""
     experiment, design, rows, keys, _, _ = equal(2, 1, 8, [0.0] * 2, 0, shift=0.0)
-    passed = [replace(r, quality=1.0, quality_sd=0.0) for r in rows if r.key == keys[1]]
+    passed = [replace(r, quality=1.0, quality_sd=0.0, direct_outcome=True) for r in rows if r.key == keys[1]]
     waits = [r for r in rows if r.key == keys[0]]
     plain = learned(experiment, design, passed, None)
     mean, cov = plain.normal(keys)
@@ -161,8 +161,8 @@ def counted(*extra):
     seen, out = {}, []
     for row in rows:
         seen[row.key] = seen.get(row.key, 0) + 1
-        out.append(replace(row, quality=float(row.key == keys[1] and seen[row.key] > 3)))
-    out += [replace(out[0], run=f"more-{i}", key=keys[0], quality=q, quality_sd=sd) for i, (q, sd) in enumerate(extra)]
+        out.append(replace(row, quality=float(row.key == keys[1] and seen[row.key] > 3), direct_outcome=True))
+    out += [replace(out[0], run=f"more-{i}", key=keys[0], quality=q, quality_sd=sd, direct_outcome=False) for i, (q, sd) in enumerate(extra)]
     engine = learned(experiment, design, out, None)
     return engine, engine.normal(keys), goals.sure(engine, experiment, keys[1])
 
@@ -182,19 +182,17 @@ def test_one_uncertain_score_of_the_base_does_not_make_its_rival_win():
 def test_one_uncertain_score_among_passes_and_fails_changes_next_to_nothing(sd, most):
     experiment, design, rows = recovery.tosses()
     plain = learned(experiment, design, rows, None).normal(design.listed)
-    mixed = learned(experiment, design, [*rows, replace(rows[0], run="more", quality=0.5, quality_sd=sd)], None)
+    mixed = learned(experiment, design, [*rows, replace(rows[0], run="more", quality=0.5, quality_sd=sd, direct_outcome=False)], None)
     for mine, theirs in zip(mixed.normal(design.listed), plain):
         assert np.allclose(mine, theirs, rtol=0, atol=most)
 
 
-def test_a_score_one_float_step_off_an_end_counts_as_on_it():
-    """Found by the kit: the scorer gave the engine 1.0 in one play and a float step less in the other, from the same
-    readings, and the share of a candidate's runs that is pass or fail moved, and with it the belief and `sure`. Now
-    the engine reads both as 1.0, to the last digit."""
+def test_a_direct_pass_one_float_step_off_the_end_counts_as_on_it():
+    """A declared pass is fitted on its endpoint even after roundoff."""
     experiment, design, rows, keys, _, _ = equal(2, 8, 1, [0.1] * 2, 0)
     tops, seen = sorted(r.run for r in rows if r.key == keys[1])[:2], []
     for top in (1.0, float(np.nextafter(1.0, 0.0)), 1.0 - 2 ** -52):
-        engine = learned(experiment, design, [replace(r, quality=top) if r.run in tops else r for r in rows], None)
+        engine = learned(experiment, design, [replace(r, quality=top, direct_outcome=True) if r.run in tops else r for r in rows], None)
         seen.append((goals.sure(engine, experiment, keys[1]), engine._belief().post.z.copy()))
     for sure, z in seen[1:]:
         assert sure == seen[0][0] and np.array_equal(z, seen[0][1]), (sure, seen[0][0], z - seen[0][1])
@@ -267,3 +265,21 @@ def test_mixed_frontier_uses_the_posterior_weights_for_residual_spread(monkeypat
     # The independent reference gives the pass variance 0.25 in both the fit and its residual leverage.
     assert [w for quality, w in final if quality == 0.6] == pytest.approx([1.981283971] * 6, rel=0, abs=1e-8)
     assert mean[0] == pytest.approx(0.580088209, rel=0, abs=1e-8)
+
+
+def test_eight_equal_candidates_do_not_give_a_false_95_percent_signal():
+    experiment, design, rows, keys, _, sd = equal(8, 3, 1, [0.4] + [0.02] * 7, 0, shift=0.0, tossed=True)
+    engine = learned(experiment, design, rows, sd)
+    assert max(goals.sure(engine, experiment, key) for key in keys[1:]) < LINE
+
+
+def test_four_grades_including_two_perfect_scores_are_fitted_as_grades():
+    experiment, design, rows, keys, _, _ = equal(2, 4, 1, [0.0] * 2, 0)
+    own = [r for r in rows if r.key == keys[1]]
+    grades = [replace(r, quality=q) for r, q in zip(own, (0.9, 1.0, 1.0, 0.95))]
+    almost = [replace(r, quality=min(r.quality, 1 - 1e-7)) for r in grades]
+
+    def variance(observations):
+        return learned(experiment, design, observations, None).normal([keys[1]])[1][0, 0]
+
+    assert variance(grades) == pytest.approx(variance(almost), abs=1e-7)

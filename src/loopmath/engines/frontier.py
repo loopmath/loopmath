@@ -7,7 +7,7 @@ says nothing of that: the share of a key's runs that cost something is kept besi
 
 A selected direct pass or fail counts as one run. A judged score counts as 0.25 / (v + sd^2) runs, where v is the
 spread of a run around its candidate mean. Each candidate blends the binary variance of 0.25 with the spread learned
-by `AdaptiveBelief.run_spreads`, using the share of its evidence at 0 or 1.
+by `AdaptiveBelief.run_spreads`, using the share of its evidence declared as direct outcomes.
 
 The belief is made from all runs at once, with a full refit at the end, in an order made from what the runs hold and
 never from their ids (`content`). So it depends on which runs there are, and not on the order they came in or on what
@@ -37,7 +37,7 @@ CLOSE = 0.01  # ... and no more once it moves by less than that share
 FULL_ROUNDS, FULL_CLOSE, FULL_REFITS = 100, 1e-6, 20  # the same of a full fit, and how often it refits at the most
 STATED_SD = 1e-4  # the smallest sd of a stated quality: a smaller one says no more, and the fit cannot hold it
 RANGE = 1.645  # how many sds an effect's range reaches: it holds nine of ten
-ROUNDING = ON_THE_END  # a score this close to 0 or 1 is pass or fail: where the scorer puts a quality on the end
+ROUNDING = ON_THE_END  # tolerance for placing a declared direct outcome on its endpoint
 
 
 def content(row: RunRow) -> tuple[Any, ...]:
@@ -155,16 +155,16 @@ class FrontierEngine:
 
     def _fit(self, rows: list[RunRow]) -> AdaptiveBelief:
         """The belief of some runs. Scores are read with the spreads of a run that their own fit shows."""
-        rows = [replace(r, quality=float(r.quality > 0.5)) if min(r.quality, 1 - r.quality) <= ROUNDING else r
-                for r in rows]  # on the end, once: the share of pass or fail, the spread and the fit read one value
+        rows = [replace(r, quality=float(r.quality > 0.5))
+                if r.direct_outcome and min(r.quality, 1 - r.quality) <= ROUNDING else r for r in rows]
         s, t = np.array([(self._at[r.key], self._column[r.task]) for r in rows], int).reshape(-1, 2).T
         y, sd = np.array([(r.quality, min(r.quality_sd, SD_SQUARED)) for r in rows]).reshape(-1, 2).T
-        says, ends = run_weight(sd), (y == 0) | (y == 1)
-        of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, ends))
+        direct = np.array([r.direct_outcome for r in rows], dtype=bool)
+        says = run_weight(sd)
+        of, tossed = (np.bincount(s, says * part, len(self.keys)) for part in (1.0, direct))
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
         rounds, close = (FULL_ROUNDS, FULL_CLOSE) if self.fit_kind == "full" else (ROUNDS, CLOSE)
-        direct = np.array([r.direct_outcome for r in rows], dtype=bool)
         for _ in range(rounds):
             candidate_spread = toss * RUN_VARIANCE + (1 - toss) * learned
             spread = np.where(direct, RUN_VARIANCE, candidate_spread[s])
