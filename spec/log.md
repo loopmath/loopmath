@@ -95,7 +95,7 @@ One line is one reading: one judge, one run, one score, one call. It may come at
 | `criterion` | one criterion under that score. With none, the reading is the total |
 | `sd` | the reading's own uncertainty, on its own scale, when the judge states one |
 | `by` | `model`, `person` or `program` |
-| `setup` | optional JSON object recording how the judge ran. Its fields and values are kept as supplied. |
+| `setup` | optional JSON object recording how the judge ran. Older lines retain the value originally stored. Resubmitting an identical line is unchanged. |
 | `cost` | `usd` the reading cost, or `minutes` a person took |
 | `call` | a second reading of the run by the same judge is a new line with another `call` |
 | `replaces` | a correction: the id of an earlier reading of the same run, judge and name, on a score line, in the run's row or in its attached document. Anything else is refused |
@@ -108,9 +108,10 @@ One line is one reading: one judge, one run, one score, one call. It may come at
 `contracts.readings.select(readings, experiment)` gives the ones used and the ones skipped, each with its reason.
 
 1. Out: a reading with `study`; a judge, or a name, that the experiment does not list; a score the goal does not read; a scale or `better` that is not the experiment's; a reading that another one replaces; a null value. A reading of a study replaces none outside it.
-2. Of what is left, the newest for each (run, judge, name, criterion) is used; the others are skipped as `repeat`.
-3. Criteria become a total, per judge: their mean by the experiment's weights, equal weights when it states none. When a judge gave only some of them, their weights are scaled to 1 and a note says so. When the experiment weighs none of those it gave, they are skipped and the judge gave the run no quality. A total the judge gave itself is used in place of its criteria.
-4. The value is put on 0 to 1, higher is better: `(value - lo) / (hi - lo)`, and 1 less that when lower is better. The sd is divided by `hi - lo`.
+2. A selected direct Boolean outcome (`outcome.accepted`) supplies the run quality and counts as one observed run with zero scoring error. A separate grade from the same judge and time still enters the judge fit. A valid `replaces` withdraws only the reading it names. If it withdraws the direct outcome, the remaining grades determine the run quality.
+3. Keep the newest judged reading for each combination of `run`, `judge`, score `name`, `rubric`, `call` and `criterion`. Earlier judged readings of that combination are skipped as `repeat`.
+4. Within each judge, rubric and call, criteria become a total from their mean by the experiment's weights, equal weights when it states none. When a judge gave only some of them, their weights are scaled to 1 and a note says so. When the experiment weighs none of those it gave, they are skipped and the judge gave the run no quality. A total the judge gave itself is used in place of its criteria.
+5. The value is put on 0 to 1, higher is better: `(value - lo) / (hi - lo)`, and 1 less that when lower is better. The sd is divided by `hi - lo`.
 
 A run is **scored** when at least one of the experiment's judges has a reading on it that is used. `next` waits only for runs that are not scored. A run on which every listed judge gave null has no score and is not waited for.
 
