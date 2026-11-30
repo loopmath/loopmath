@@ -133,6 +133,30 @@ def test_the_same_reading_at_the_same_time_is_one_line(shell):
     assert len(lines(shell)) == 1
 
 
+def test_a_direct_pass_and_a_judge_score_at_the_same_instant_survive_renaming(tmp_path, capsys):
+    experiment = tmp_path / "experiment.json"
+    experiment.write_text(json.dumps(testing.an_input()))
+    row = testing.a_row("run1", experiment="exp-1", arm="old", outcome={
+        "accepted": True, "by": "j1", "observed_at": testing.AT})
+    row_file = tmp_path / "row.jsonl"
+    row_file.write_text(json.dumps(row) + "\n")
+    evidence = []
+    for ident in ("aa", "zz"):
+        shell = Shell(build(home=tmp_path / ident), capsys)
+        shell.json("experiment", "define", "--file", experiment)
+        shell.json("record", "add", row_file)
+        shell.json("score", "add", "--id", ident, "--run", "run1", "--judge", "j1",
+                   "--name", "quality", "--value", "1", "--at", testing.AT)
+        shown = shell.json("score", "show", "--experiment", "exp-1")
+        [run] = shown["runs"]
+        evidence.append((run["quality"], run["sd"], shown["judges"]))
+        assert {r["id"] for r in run["readings"] if r["used"]} == {ident, "run1#outcome/j1/quality"}
+        assert not shown["skipped"]
+    assert evidence[0] == evidence[1]
+    quality, sd, [judge] = evidence[0]
+    assert (quality, sd, judge["id"], judge["readings"]) == (1.0, 0.0, "j1", 1)
+
+
 def test_a_judge_that_gave_no_score(shell):
     ident = rows(shell)[0].row["id"]
     shell("score", "add", "--run", ident, "--judge", "j1", "--name", "quality", "--value", "null")

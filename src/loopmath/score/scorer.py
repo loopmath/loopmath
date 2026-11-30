@@ -37,7 +37,7 @@ ROUNDING = ON_THE_END  # a quality this close past 0 or 1 is put on the range, n
 Reading = Mapping[str, Any]
 
 
-class RunScorer:
+class OutcomeScorer:
     """A direct pass or fail is observed exactly. Judge readings use the fitted bias and noise."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
@@ -81,7 +81,7 @@ class RunScorer:
 
 # The application keys saved answers and fits by the scorer's qualified class name.
 # Existing imports construct the new scorer and cannot reuse results made with the old weighting.
-JudgeScorer = RunScorer
+JudgeScorer = OutcomeScorer
 
 
 def told_apart(readings: Iterable[Reading]) -> bool:

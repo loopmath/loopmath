@@ -103,6 +103,8 @@ For `loopmath record add FILE`, with `-` for standard input. Schema `loopmath.ha
 - `{"accepted": true}` or `{"accepted": false}` records a direct pass or fail. When selected, it counts as one observed run with zero scoring error. The experiment must list its source, which is `by` when given and `outcome` otherwise.
 - `{"judges": [{"id": "j1", "score": 0.7, "observed_at": "..."}]}`, one reading per judge the experiment lists.
 
+A judge reading can inform the judge fit even when a direct outcome supplies the run's quality. The two can name the same judge and time. An explicit correction withdraws the reading it names.
+
 ## The score line: one reading
 
 For `loopmath score add FILE`, with `-` for standard input. Schema `loopmath.log/0.1`, `kind` `score`.

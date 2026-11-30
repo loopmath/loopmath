@@ -352,7 +352,8 @@ def test_the_full_fit_samples_and_is_kept_apart(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("full", [False, True])
-def test_a_fit_saved_by_the_previous_scorer_is_rebuilt_on_the_same_log(tmp_path, monkeypatch, full):
+@pytest.mark.parametrize("previous", ["JudgeScorer", "RunScorer"])
+def test_a_fit_saved_by_the_previous_scorer_is_rebuilt_on_the_same_log(tmp_path, monkeypatch, full, previous):
     from loopmath.score import JudgeScorer
 
     app = a_home(tmp_path, scorer=JudgeScorer)
@@ -360,7 +361,8 @@ def test_a_fit_saved_by_the_previous_scorer_is_rebuilt_on_the_same_log(tmp_path,
     as_of = dict(app.store.as_of)
     name_of = app.name_of
     with monkeypatch.context() as old:
-        old.setattr(app, "name_of", lambda name: "loopmath.score.scorer.JudgeScorer" if name == "scorer" else name_of(name))
+        old_scorer = f"loopmath.score.scorer.{previous}"
+        old.setattr(app, "name_of", lambda name: old_scorer if name == "scorer" else name_of(name))
         old_key = main_fit._key(app, full, as_of, main_fit.settings(app))
     path = main_fit._path(app, full)
     main_fit._keep(path, old_key, main_fit.Kept(None, {}, {}))

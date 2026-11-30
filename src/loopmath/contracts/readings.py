@@ -158,7 +158,8 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
     Each used item holds `{run, judge, rubric, call, by, name, value, sd, at, ids, criteria, partial, origin}`.
     `value` and `sd` are on 0 to 1, higher is better. `criteria` holds the judge's criteria on 0 to 1.
     `partial` is true when it gave only some of them. `rubric` and `call` are as the readings gave them, or
-    None. Of two readings of one call the newer is used. Each skipped item is `{id, run, judge, name, why}`.
+    None. Of two judge readings of one call the newer is used. A direct outcome is selected separately.
+    Each skipped item is `{id, run, judge, name, why}`.
     """
     ordered = sorted(readings, key=reading_order)
     replaced = {(r["run"], r["replaces"]) for r in ordered if r.get("replaces") and not r.get("study")}
@@ -169,19 +170,24 @@ def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str,
         skipped.append({"id": reading["id"], "run": reading["run"], "judge": reading["judge"],
                         "name": reading["name"], "why": why})
 
-    groups: dict[tuple[str, str, str | None, str | None], dict[str | None, Reading]] = {}
+    groups: dict[tuple[str, str, str | None, str | None, str], dict[str | None, Reading]] = {}
     for reading in ordered:
         why = _why_not(reading, experiment, judges, replaced)
         if why is not None:
             skip(reading, why)
             continue
-        of = groups.setdefault((reading["run"], reading["judge"], reading.get("rubric"), reading.get("call")), {})
+        # A direct result and a judge's opinion of it can coexist, even in the same call.
+        source = DIRECT_OUTCOME if reading.get("origin") == DIRECT_OUTCOME else JUDGE_ORIGIN
+        group = (reading["run"], reading["judge"], reading.get("rubric"), reading.get("call"), source)
+        of = groups.setdefault(group, {})
         criterion = reading.get("criterion")
         if criterion in of:
             skip(of[criterion], REPEAT)
         of[criterion] = reading
     used = []
-    for (run, judge, rubric, call), of in sorted(groups.items(), key=lambda g: [(v is not None, v or "") for v in g[0]]):
+    for group in sorted(groups, key=lambda key: [(v is not None, v or "") for v in key]):
+        run, judge, rubric, call, _ = group
+        of = groups[group]
         total = of.pop(None, None)
         if total is not None:
             for reading in of.values():
