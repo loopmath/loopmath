@@ -80,13 +80,18 @@ engines).
 | Family | Truth | Used for |
 |---|---|---|
 | `equal` | every candidate is the base again | the lines, under the goal of quality and of dollars per accepted result |
-| `at_margin` | every other candidate is 30% cheaper and exactly the margin worse | the lines, under the margin goal; the worst case of that goal |
+| `at_margin` | every rival costs 30% less and loses exactly the allowed margin | historical strict calibration and a current positive adoption check |
+| `outside_margin` | every rival costs 30% less and loses the allowed margin plus 1e-9 | current margin calibration, engine comparison and fresh null checks |
 | `parts` | candidates are a grid of two parts, and no part changes anything | a check |
 | `no_dollars` | as `equal`, and one candidate never states its dollars | a check that a goal with cost in it gives that candidate no verdict |
 | `over_cap` | under the goal of quality with a cap of 0.8 dollars a run, the base costs 0.7 dollars and every other candidate is better by 0.1 and costs 1 dollar | a check of the cap |
 | `one_best` | one candidate is better by the gain (margin goal: as good and 30% cheaper) | finding a gain; the size table |
 | `just_under` | one is better by the gain, and every other one by 0.7 of it | picking the best of several good ones |
 | `drawn` | each candidate's gain drawn from a normal with sd 0.05 | is the stated `sure` honest |
+
+For same seed comparisons, match the current `outside_margin` cell to the historical `at_margin` cell with the same goal,
+candidate count, score form, budget, engine and seed. Exact equality stays a positive regression. The offset applies
+only to planted quality. The published table and the contract comparison use the same margin as before.
 
 Every experiment has 24 tasks with shifts of sd 0.15, runs that vary by sd 0.1 around their truth, one judge with
 noise 0.05, and dollars that vary by 30% around 1 dollar a run. The goals are the three of the contracts: the best

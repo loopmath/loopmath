@@ -39,6 +39,7 @@ GOALS: dict[str, dict[str, Any]] = {
 # The families. A null family is one where no candidate meets the goal; the lines are tuned on those.
 FAMILIES: dict[str, str] = {
     "equal": "every candidate is the base again: the same quality and the same dollars",
+    "outside_margin": "every other candidate is cheaper and its loss exceeds the margin by 1e-9",
     "at_margin": "every other candidate is cheaper (0.7 of the dollars) and exactly the margin worse",
     "parts": "the candidates are a grid of two parts and no part changes anything",
     "no_dollars": "every candidate is the base again, and one of them never states its dollars",
@@ -50,7 +51,7 @@ FAMILIES: dict[str, str] = {
     "over_cap": "the goal of quality with a cost cap of 0.8 dollars a run: the base costs 0.7 dollars, every other "
                 "candidate is better by the gain and costs 1 dollar, over the cap, so none meets the goal",
 }
-NULLS = ("equal", "parts", "no_dollars", "over_cap")
+NULLS = ("outside_margin", "equal", "parts", "no_dollars", "over_cap")
 
 
 @dataclass(frozen=True)
@@ -133,8 +134,9 @@ def truth_of(cell: Cell, seed: int) -> Truth:
     arms = {name: Arm(BASE_QUALITY, 1.0, parts[i], base=i == 0) for i, name in enumerate(every)}
     last = every[-1]
     family, gain = cell.family, cell.gain
-    if family == "at_margin":
-        arms = {n: a if a.base else replace(a, quality=BASE_QUALITY - MARGIN, usd=CHEAPER) for n, a in arms.items()}
+    if family in ("at_margin", "outside_margin"):
+        loss = MARGIN + (1e-9 if family == "outside_margin" else 0.0)
+        arms = {n: a if a.base else replace(a, quality=BASE_QUALITY - loss, usd=CHEAPER) for n, a in arms.items()}
     elif family == "no_dollars":
         arms[last] = replace(arms[last], usd=None)
     elif family == "over_cap":

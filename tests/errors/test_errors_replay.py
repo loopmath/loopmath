@@ -98,3 +98,27 @@ def test_a_cheaper_candidate_at_the_allowed_loss_meets_the_goal_and_study_truth(
     goal = Goal(score="quality", base="c0", **truths.goal_spec(cell))
     assert goals.meets(goal, 0.75, 0.7, 0.8, 1.0)
     assert truths.facts(cell, truth).meets == ("c1",)
+
+
+def test_real_margin_calibration_replays_a_false_adoption_outside_and_a_correct_one_at_equality(tmp_path):
+    from dataclasses import replace
+
+    import errors_study
+    from loopmath.errors import calibrate, study
+
+    cell = next(c for c, _ in errors_study.calibration_cells()
+                if c.goal == "cheapest_within_margin" and c.n == 2 and c.blocks == 8)
+    equality = replace(cell, family="at_margin")
+    outside = record.play(errors_study.factory(cell), cell, 1)
+    positive = record.play(errors_study.factory(equality), equality, 1)
+    for path in (outside, positive):
+        study._write(tmp_path, path)
+    counted = [replay.count([p], replay.flat(0.6)) for p in (outside, positive)]
+    assert [(c.adopts, c.false_adopt, c.found) for c in counted] == [(1, 1, 0), (1, 0, 1)]
+    assert cell.null and not equality.null
+    loss = outside.facts.quality["c0"] - outside.facts.quality["c1"]
+    assert loss == pytest.approx(truths.MARGIN + 1e-9, abs=1e-12)
+    assert positive.facts.quality["c0"] - positive.facts.quality["c1"] == pytest.approx(truths.MARGIN, abs=1e-12)
+    assert study.file_of(tmp_path, cell) != study.file_of(tmp_path, equality)
+    measured, = calibrate.measure(tmp_path, [(cell, [1])])
+    assert measured["cell"] == cell.to_dict() and measured["lines"] == calibrate.cell_lines([outside])

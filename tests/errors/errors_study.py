@@ -23,7 +23,7 @@ from typing import Any, Callable
 from loopmath.errors import study
 from loopmath.errors.truths import Cell
 
-GOALS = (("best_under_cost", "equal", "line"), ("cheapest_within_margin", "at_margin", "line"),
+GOALS = (("best_under_cost", "equal", "line"), ("cheapest_within_margin", "outside_margin", "line"),
          ("cost_per_accepted", "equal", "accepted"))
 CALIBRATE, CHECK = range(0, 400), range(10_000, 10_100)
 
