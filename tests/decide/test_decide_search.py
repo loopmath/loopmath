@@ -473,18 +473,17 @@ def test_the_more_a_point_is_worth_the_longer_the_search():
 
 
 @pytest.mark.parametrize("truth", [five(0.9, cost_sd=0.0), two(0.9)])
-def test_the_search_ends_by_its_value_before_a_candidate_has_its_least_number_of_runs(truth):
-    """A clear winner after one run of each of five, or four of each of two, is not worth more runs at 40 dollars a
-    point. The verdict needs six of each and says so."""
+def test_the_search_finishes_the_affordable_pair_before_it_ends_by_value(truth):
+    """The switch pays for the runs that the leader and the base still need, at 40 dollars a point."""
     one = loop(truth, dollars(40.0, sure=0.95), 3)
     got = one.play()
     stop, seen = got[-1]["stop"], one.look()
     name = "c3" if len(truth.arms) == 5 else "new"
-    own = goals.own_runs(seen.engine, name)
-    assert seen.state.made() == (5 if name == "c3" else 8) and own < seen.experiment.min_runs
-    assert (stop["verdict"], stop["candidate"]) == ("undecided", name)
-    assert "no block of runs is worth more than its price" in stop["grounds"]
-    assert f"it has {own} run" in stop["grounds"] and "6 are needed" in stop["grounds"]
+    pair = {seen.experiment.base, name}
+    assert all({r["arm"] for r in a["runs"]} == pair for a in got[1:-1])
+    assert all(goals.own_runs(seen.engine, n) == seen.experiment.min_runs for n in pair)
+    assert seen.state.made() == (15 if name == "c3" else 12)
+    assert (stop["verdict"], stop["candidate"]) == ("adopt", name)
 
 
 def test_a_batch_of_two_that_is_not_worth_its_price_gives_way_to_a_block_that_is():
@@ -754,3 +753,28 @@ def test_an_answer_does_not_depend_on_what_was_asked_before():
     for answer in one.play()[:-1]:
         other.make(answer["runs"])  # never asked
     assert canonical(other.ask()) == canonical(one.ask())
+
+
+@pytest.mark.parametrize("sure, price, runs_left, buys", [
+    (0.96, 1.0, 2, True), (0.94, 1.0, 2, False), (0.96, 40.0, 2, False),
+    (0.96, 41.0, 2, False), (0.96, None, 2, False), (0.96, 1.0, 1, False)])
+def test_finishing_a_winning_pair_must_pay_for_the_missing_runs(monkeypatch, sure, price, runs_left, buys):
+    from loopmath.decide.search import Search, Worth
+
+    one = loop(two(), dollars(200.0, sure=0.95))
+    look = one.look()
+    seen = Seen(look.experiment, look.engine, look.state)
+    seen.purse.left["runs_left"] = runs_left
+    monkeypatch.setattr(goals, "own_runs", lambda engine, name: 5)
+    monkeypatch.setattr(goals, "leader", lambda engine, experiment: ("new", sure))
+    monkeypatch.setattr(Worth, "gain", lambda *args: 0.0)
+    def beliefs(keys, tasks=None):
+        return np.array([0.1 if k == "old" else 0.5 for k in keys]), np.eye(len(keys))
+
+    monkeypatch.setattr(seen.engine, "normal", beliefs)
+    monkeypatch.setattr(seen.purse, "price", lambda names: None if price is None else price * len(names))
+    offer = Search().offer(seen)
+    if buys:
+        assert {r["arm"] for r in offer.runs} == {"old", "new"} and len(offer.runs) == 2
+    else:
+        assert not offer.runs

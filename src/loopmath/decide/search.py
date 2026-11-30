@@ -122,14 +122,16 @@ class Search:
         if not floor and not wide:
             return Offer(first=[prices.cheapest()])
         block, ended = self._best(seen, worth, prices, wide, floor, usd, failed)
+        value = None
+        if block is None and usd is not None:
+            block, value = self._finish(seen, worth, prices, usd)
         if block is None:
             return Offer(first=[prices.cheapest()], ended=ended)
         owed = block in late and self._holds_least(seen, block.arms[0])
         block, p = self._draw(seen, worth, prices, block, usd)
         look = self._after(seen)
         chosen = {key: mark(block, look, PLAN if p is None else _drawn(seen, key, p)) for key in block.keys}
-        value = None
-        if usd is not None:
+        if value is None and usd is not None:
             value = stated(seen, usd * worth.gain(seen.pairs(block.keys), LAST))
         return Offer(seen.hand_out(block.keys, chosen), block.names, value=value or said_why(seen), owed=owed)
 
@@ -142,13 +144,17 @@ class Search:
               usd: float | None, failed: Sequence[tuple[float, float]]) -> tuple[Block | None, str | None]:
         """The block to hand out, or why there is none. With dollars, a block must be worth more than its price. Those for
         candidates that have too few runs (`floor`) come first, in their order, when they are worth it."""
-        if usd is None or prices.other is None:
+        if usd is None:
             if floor:
                 return floor[0], None
             at = choose([worth.gain(seen.pairs(b.keys)) for b in wide], [prices.of(b.names) for b in wide])
             return wide[at or 0], None
         tried = [*floor, *wide]
         gains = [worth.gain(seen.pairs(b.keys)) for b in tried]
+        if prices.other is None:
+            if max(gains) > 0:
+                return (floor[0] if floor else tried[int(np.argmax(gains))]), None
+            return None, "no block would improve the choice and the remaining runs have no known price"
         costs = [prices.of(b.names) or 0.0 for b in tried]
         good = [i for i in range(len(tried)) if usd * gains[i] > costs[i]]
         while good:  # the best one is valued again, with more draws
@@ -158,6 +164,24 @@ class Search:
             if usd * gains[at] > costs[at]:
                 return tried[at], None
         return None, not_worth([*failed, *((usd * g, c) for g, c in zip(gains, costs))])
+
+    def _finish(self, seen: Seen, worth: Worth, prices: Prices, usd: float) -> tuple[Block | None, dict | None]:
+        """When learning is no longer worth buying, can the gain pay for all the runs a verdict still needs?"""
+        if not seen.lack or prices.other is None:
+            return None, None
+        name, sure = goals.leader(seen.engine, seen.experiment)
+        if name is None or sure is None or sure < goals.line_for(seen.experiment, self.end(seen)):
+            return None, None
+        arms = tuple(n for n in seen.lack if n in (name, seen.base))
+        missing = [n for n in arms for _ in range(seen.lack[n])]
+        price = prices.of(missing)
+        reference = worth.mean[worth.base] if worth.base is not None else worth.mean.mean()
+        benefit = float(usd * (worth.mean[worth.keys.index(seen.key_of(name))] - reference))
+        if not missing or price is None or benefit <= price or not seen.purse.fits(missing, price):
+            return None, None
+        block = Block(arms, (seen.pair(seen.least(arms)[0], arms),))
+        return block, {"usd": benefit, "why": f"finishing all {len(missing)} missing runs costs {price:.3g} USD "
+                                               "at the planned prices and allows a verdict"}
 
     def _floor(self, seen: Seen, prices: Prices) -> list[Block]:
         """The blocks for candidates that have fewer runs than a verdict needs. One that joined runs alone, on the tasks
@@ -262,6 +286,8 @@ def of_batch(seen: Seen, keys: list[st.Key]) -> tuple[dict[str, Any] | None, Off
     if usd is None or not full(seen):
         return said_why(seen), None
     value, price = usd * Worth(seen).gain(seen.pairs(keys), LAST), Prices(seen).of(key[0] for key in keys)
+    if price is None and value == 0:
+        return None, Search().offer(seen)
     if price is not None and value <= price:
         return None, Search().offer(seen, [(value, price)])
     return stated(seen, value), None
