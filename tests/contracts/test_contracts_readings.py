@@ -19,7 +19,7 @@ def linear(**more):
 
 
 def reading(ident="s-1", run="r-1", **more):
-    held = {k: v for k, v in a_score(ident, run).items() if k not in ("schema", "kind")}
+    held = rd.from_line(a_score(ident, run))
     return {**held, "scale": "linear", "range": [1, 5], "value": 3, **more}
 
 
@@ -107,7 +107,7 @@ def test_a_reading_that_is_used():
     used, skipped = rd.select([reading(sd=0.4)], linear())
     assert not skipped and used == [{"run": "r-1", "judge": "j1", "by": "model", "name": "quality", "value": 0.5,
                                      "sd": 0.1, "at": testing.AT, "ids": ["s-1"], "criteria": {}, "partial": False,
-                                     "rubric": None, "call": None}]
+                                     "rubric": None, "call": None, "origin": "judge"}]
 
 
 @pytest.mark.parametrize("more, says", [
@@ -278,7 +278,7 @@ def signal(**more):
 def test_a_judges_score_on_a_document_is_a_reading():
     found = rd.from_signal(signal(), "r-7", linear())
     assert found == {"id": "g-1", "run": "r-7", "judge": "j1", "name": "quality", "value": 4, "at": testing.AT,
-                     "better": "higher", "scale": "linear", "range": [1, 5]}
+                     "better": "higher", "scale": "linear", "range": [1, 5], "origin": "judge"}
     assert rd.select([found], linear())[0][0]["value"] == 0.75
     bare = {k: v for k, v in signal().items() if k not in ("scale", "better", "ext")}
     assert rd.from_signal(bare, "r-7", linear()) == found, "what it does not say is the experiment's"

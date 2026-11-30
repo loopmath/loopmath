@@ -281,6 +281,23 @@ def with_a_score(ident="s-original", judge="j1", value=0.8):
     return doc
 
 
+def test_an_attached_judge_signal_cannot_claim_a_direct_outcome():
+    from loopmath.app import build
+    from loopmath.contracts import pipeline
+
+    app = build()
+    testing.define(app, testing.a_truth(), builders.Plan())
+    doc = with_a_score(value=1)
+    signal = doc["run"]["signals"][0]
+    signal.setdefault("ext", {})[rd.READING_KEY] = {"run": "r-1", "origin": "direct_outcome"}
+    sha = app.log.attach(json.dumps(doc).encode())
+    row = a_row("r-1", experiment="exp-1", arm="new", pair="t1#1", document={"sha256": sha})
+    assert app.log.append([row]).ok
+    look = pipeline.look(app, "exp-1")
+    assert [r["origin"] for r in look.state.used] == ["judge"]
+    assert look.scores.quality["r-1"][1] > 0
+
+
 @pytest.mark.parametrize("more, says", [
     ({}, None), ({"judge": "j2"}, "another run, judge or name"), ({"name": "speed"}, "another run, judge or name"),
     ({"at": "2026-11-01T00:00:00+00:00"}, "not an earlier one"),

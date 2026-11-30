@@ -1,7 +1,7 @@
 """One reading: one judge, one run, one score name, one call.
 
-A reading is a score line without `schema` and `kind`, as a dict. A row's outcome gives readings of the same shape, so
-both take one path from there: `select` decides which of them feed an experiment and puts them on 0 to 1.
+A reading keeps the fields of its score line or row outcome and records which input supplied it. The same selection
+rule chooses the readings that feed an experiment and puts them on 0 to 1.
 """
 
 from __future__ import annotations
@@ -20,9 +20,13 @@ Reading = dict[str, Any]
 JUDGE_KEY = "dev.loopmath.judge"  # as `flows.judges.JUDGE_EXT`, the range of a linear score
 READING_KEY = "dev.loopmath.reading"
 OUTCOME = "outcome"  # the judge of a row's outcome that names none
+DIRECT_OUTCOME = "direct_outcome"
+ROW_SCORE = "row_score"
+JUDGE_ORIGIN = "judge"
 _ON_SIGNAL = ("name", "value", "better", "scale", "at")  # what a signal has a place for
+# Members that hold no free text of the judge's own.
 _LABELS = ("id", "run", "judge", "by", "criterion", "sd", "rubric", "call", "step", "item", "assignment", "cost",
-           "replaces", "study", "better", "scale", "range", "at")  # members that hold no text of the judge's own
+           "replaces", "study", "better", "scale", "range", "at", "origin")
 
 # Why a reading is not used.
 STUDY = "it belongs to a judge study"
@@ -41,14 +45,16 @@ WEIGHT = "the experiment gives its criterion no weight"
 
 def from_line(line: dict[str, Any]) -> Reading:
     """The reading of a score line."""
-    return {k: v for k, v in line.items() if k not in ("schema", "kind")}
+    reading = {k: v for k, v in line.items() if k not in ("schema", "kind")}
+    reading["origin"] = JUDGE_ORIGIN
+    return reading
 
 
 def to_line(reading: Reading) -> dict[str, Any]:
     """The score line of a reading that has every member a line needs."""
     from . import LOG_SCHEMA
 
-    return {"schema": LOG_SCHEMA, "kind": "score", **reading}
+    return {"schema": LOG_SCHEMA, "kind": "score", **{k: v for k, v in reading.items() if k != "origin"}}
 
 
 def from_outcome(row: dict[str, Any], experiment: Any) -> list[Reading]:
@@ -59,12 +65,12 @@ def from_outcome(row: dict[str, Any], experiment: Any) -> list[Reading]:
     run, at = line_id(row), out.get("observed_at") or line_time(row)
     goal = experiment.goal.score
 
-    def one(judge: str, name: str, value: Any, *, scale: str | None = None, better: str | None = None,
+    def one(origin: str, judge: str, name: str, value: Any, *, scale: str | None = None, better: str | None = None,
             when: str | None = None) -> Reading:
         known = experiment.scoring_of(name)
         reading: Reading = {"id": outcome_id(run, judge, name), "run": run, "judge": judge, "name": name,
                             "value": value, "better": better or (known.better if known else "higher"),
-                            "at": when or at}
+                            "at": when or at, "origin": origin}
         on = scale or (known.scale if known else None)
         if on is not None:
             reading["scale"] = on
@@ -74,19 +80,20 @@ def from_outcome(row: dict[str, Any], experiment: Any) -> list[Reading]:
 
     found: list[Reading] = []
     if "accepted" in out and isinstance(out["accepted"], bool):
-        found.append(one(out.get("by") or OUTCOME, goal, int(out["accepted"]), scale="fraction", better="higher"))
+        found.append(one(DIRECT_OUTCOME, out.get("by") or OUTCOME, goal, int(out["accepted"]),
+                         scale="fraction", better="higher"))
     if "score" in out:
         judge, name = out.get("judge") or OUTCOME, out.get("name") or goal
-        found.append(one(judge, name, out["score"], scale=out.get("scale"), better=out.get("better")))
+        found.append(one(ROW_SCORE, judge, name, out["score"], scale=out.get("scale"), better=out.get("better")))
         for other, value in (out.get("scores") or {}).items():
             if other != name:
-                found.append(one(judge, other, value))
+                found.append(one(ROW_SCORE, judge, other, value))
     judges = out.get("judges")
     for item in judges if isinstance(judges, list) else []:
         if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
             score = item.get("score")
             if score is None or is_number(score):
-                found.append(one(item["id"], goal, score, when=item.get("observed_at")))
+                found.append(one(JUDGE_ORIGIN, item["id"], goal, score, when=item.get("observed_at")))
     _number(found)
     return found
 
@@ -111,14 +118,19 @@ def _number(found: list[dict[str, Any]], most: int | None = None) -> None:
 def from_document(row: dict[str, Any], document: Any, experiment: Any) -> list[Reading]:
     """The judges' scores in the document that a run line names."""
     run = document.get("run") if isinstance(document, dict) else None
-    signals = distinct(run.get("signals") if isinstance(run, dict) else None)
+    signals = attached_signals(run.get("signals") if isinstance(run, dict) else None)
     found = [from_signal(s, line_id(row), experiment) for s in signals]
     return [r for r in found if r is not None]
 
 
-def distinct(signals: Any) -> list[Any]:
-    """The signals of a document that another program wrote, each with an id of its own."""
+def attached_signals(signals: Any) -> list[Any]:
+    """Copy incoming signals with distinct ids. An attached reading always comes from a judge."""
     out = [dict(s) if isinstance(s, dict) else s for s in signals] if isinstance(signals, list) else []
+    for signal in out:
+        ext = signal.get("ext") if isinstance(signal, dict) else None
+        reading = ext.get(READING_KEY) if isinstance(ext, dict) else None
+        if isinstance(reading, dict) and "origin" in reading:
+            signal["ext"] = {**ext, READING_KEY: {**reading, "origin": JUDGE_ORIGIN}}
     _number([s for s in out if isinstance(s, dict) and isinstance(s.get("id"), str)], MAX_ID)
     return out
 
@@ -143,9 +155,9 @@ def reading_order(reading: Reading) -> tuple[Any, ...]:
 def select(readings: Iterable[Reading], experiment: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The readings that feed an experiment, and the rest with the reason.
 
-    Each used item is what one judge said of one run in one call: `{run, judge, rubric, call, by, name, value, sd, at,
-    ids, criteria, partial}`. `value` and `sd` are on 0 to 1, higher is better. `criteria` holds the judge's criteria on
-    0 to 1; `partial` is true when it gave only some of them. `rubric` and `call` are as the readings gave them, or
+    Each used item holds `{run, judge, rubric, call, by, name, value, sd, at, ids, criteria, partial, origin}`.
+    `value` and `sd` are on 0 to 1, higher is better. `criteria` holds the judge's criteria on 0 to 1.
+    `partial` is true when it gave only some of them. `rubric` and `call` are as the readings gave them, or
     None. Of two readings of one call the newer is used. Each skipped item is `{id, run, judge, name, why}`.
     """
     ordered = sorted(readings, key=reading_order)
@@ -228,7 +240,8 @@ def _total(run: str, judge: str, by: str, total: Reading | None, of: dict[Any, R
     lo, hi = scoring.bounds
     sds = {c: None if r.get("sd") is None else r["sd"] / (hi - lo) for c, r in of.items()}
     criteria = {c: unit(r["value"], scoring) for c, r in sorted(of.items())}
-    out = {"run": run, "judge": judge, "by": by, "name": experiment.goal.score, "criteria": criteria, "partial": False}
+    out = {"run": run, "judge": judge, "by": by, "name": experiment.goal.score, "criteria": criteria, "partial": False,
+           "origin": total.get("origin", JUDGE_ORIGIN) if total is not None else JUDGE_ORIGIN}
     if total is not None:
         out.update(value=unit(total["value"], scoring), sd=None if total.get("sd") is None else total["sd"] / (hi - lo),
                    at=total.get("at"), ids=[total["id"]])
@@ -308,7 +321,7 @@ def from_signal(signal: dict[str, Any], run: str | None = None, experiment: Any 
     if not all(isinstance(signal.get(m), str) and signal[m] for m in ("id", "name", "observed_at")):
         return None
     out: Reading = {"id": signal["id"], "judge": source["ref"], "name": signal["name"], "value": value,
-                    "at": signal["observed_at"]}
+                    "at": signal["observed_at"], "origin": JUDGE_ORIGIN}
     for member in ("better", "scale"):
         if member in signal:
             out[member] = signal[member]
@@ -336,7 +349,7 @@ def from_signal(signal: dict[str, Any], run: str | None = None, experiment: Any 
 def holds_text(reading: Reading) -> bool:
     """Whether a reading keeps text that its writer chose: a study record, or a member the format does not list."""
     more = {k: v for k, v in reading.items() if k not in _LABELS and k not in ("name", "value")}
-    return any(_text(v) for k, v in more.items() if k == "raw" or k not in SCORE_MEMBERS or k == "ext")
+    return any(_text(v) for k, v in more.items() if k in ("raw", "ext", "setup") or k not in SCORE_MEMBERS)
 
 
 def _text(value: Any) -> bool:

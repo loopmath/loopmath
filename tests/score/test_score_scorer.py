@@ -10,6 +10,7 @@ from loopmath.app import build
 from loopmath.contracts import builders, pipeline, testing
 from loopmath.contracts import state as st
 from loopmath.contracts.interfaces import ScoreInput
+from loopmath.contracts.lines import outcome_id
 from loopmath.flows import judges
 from loopmath.score import JudgeScorer
 from loopmath.score.scorer import ROUNDING
@@ -301,3 +302,52 @@ def test_fourteen_judges_give_an_answer_with_the_warning():
 def test_the_order_of_what_is_given_changes_nothing():
     runs, readings = many(3)
     assert score(runs, readings) == score(runs[::-1], readings[::-1])
+
+
+@pytest.mark.parametrize("value", [0.0, 1.0])
+def test_a_direct_result_and_a_binary_judge_reading_have_different_weights(value):
+    said = reading("r", "check", value)
+    judged = score([run("r")], [said])
+    assert judged.quality["r"] == carried([run("r")], [said])["r"]
+    assert judged.quality["r"][1] > 0
+    direct = score([run("r")], [dict(said, origin="direct_outcome")])
+    assert direct.quality["r"] == (value, 0.0)
+    assert not direct.judges
+
+
+def test_direct_results_do_not_calibrate_the_judges_and_count_once():
+    runs = [run("both"), run("judged"), run("direct")]
+    judged = [reading("both", "j", 0.1), reading("judged", "j", 1.0)]
+    alone = score(runs, judged)
+    direct = [dict(reading("both", "check", 1.0), origin="direct_outcome"),
+              dict(reading("direct", "check", 0.0), origin="direct_outcome")]
+    together = score(runs, [*judged, *direct])
+    assert together.quality == {"both": (1.0, 0.0), "direct": (0.0, 0.0), "judged": alone.quality["judged"]}
+    assert together.judges == alone.judges
+    assert together.warnings == alone.warnings
+
+
+def test_a_mixed_log_keeps_the_source_when_the_judge_name_and_value_are_the_same():
+    app = build(use={"scorer": JudgeScorer})
+    testing.define(app, testing.a_truth(judges={"check": builders.Reader()}), builders.Plan())
+    outcomes = {"pass": {"accepted": True, "by": "check"}, "fail": {"accepted": False, "by": "check"},
+                "grade": {"score": 1, "judge": "check"}, "panel": {"judges": [{"id": "check", "score": 0}]}}
+    rows = [testing.a_row(ident, experiment="exp-1", arm="old", outcome=outcome) for ident, outcome in outcomes.items()]
+    assert app.log.append(rows).ok
+    look = pipeline.look(app, "exp-1")
+    assert {r["run"]: r["origin"] for r in look.state.used} == {
+        "pass": "direct_outcome", "fail": "direct_outcome", "grade": "row_score", "panel": "judge"}
+    assert look.scores.quality["pass"] == (1.0, 0.0)
+    assert look.scores.quality["fail"] == (0.0, 0.0)
+    for ident, value in [("grade", 1.0), ("panel", 0.0)]:
+        quality, sd = look.scores.quality[ident]
+        assert quality == value and sd > 0
+    assert look.scores.judges["check"]["readings"] == 2
+
+    correction = testing.a_score("second", "pass", judge="check", value=0, origin="direct_outcome",
+                                 replaces=outcome_id("pass", "check", "quality"))
+    assert app.log.append([correction]).ok
+    revised = pipeline.look(app, "exp-1").scores
+    quality, sd = revised.quality["pass"]
+    assert quality == 0.0 and sd > 0
+    assert revised.quality["fail"] == (0.0, 0.0)
