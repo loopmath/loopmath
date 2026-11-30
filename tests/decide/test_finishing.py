@@ -1,9 +1,11 @@
 """Finishing a supported switch through the real application and its on-disk answer store."""
 
+import shutil
+
 import pytest
 
 from loopmath.app import build
-from loopmath.contracts import builders, pipeline, testing
+from loopmath.contracts import answers, builders, pipeline, testing
 
 
 def five_scores(home, *, base=True, new_bills=True, hint=None, failures=0, good_base=5, pending_base=0):
@@ -61,3 +63,23 @@ def test_an_unscored_last_try_is_pending_support_for_the_base(tmp_path):
     offer = Search().offer(Seen(look.experiment, look.engine, look.state))
     assert [r["arm"] for r in offer.runs] == ["new"]
     assert "allows a verdict" in offer.value["why"]
+
+
+def test_reopen_recomputes_both_answers_from_before_the_calculation_revision(tmp_path):
+    home, fresh = tmp_path / "warm", tmp_path / "cold"
+    app = five_scores(home)
+    shutil.copytree(home / "log", fresh / "log")
+    clean = build(home=fresh)
+    readers = {"next": pipeline.next_answer, "describe": pipeline.describe_answer}
+    wanted = {what: ask(clean, "exp-1") for what, ask in readers.items()}
+    pipeline.refresh(app)
+    old = {}
+    for what, maker in (("next", "policy"), ("describe", "describer")):
+        fit = {"kind": "quick", **{k: app.name_of(k) for k in ("engine", "scorer", "designer", "prior_source", maker)}}
+        legacy_key = answers.key(what, "exp-1", {}, fit, app.store.as_of)
+        old[what] = answers.seal({**wanted[what], "numbers": {"previous_calculation": True}})
+        app.store.cache(legacy_key, old[what])
+
+    reopened = build(home=home)
+    assert {what: ask(reopened, "exp-1") for what, ask in readers.items()} == wanted
+    assert all(reopened.store.answer(a["id"]) == a for a in old.values())

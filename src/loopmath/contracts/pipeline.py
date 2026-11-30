@@ -99,12 +99,13 @@ def belief(app: Any, experiment: str) -> Engine:
     return look(app, experiment).engine
 
 
+ANSWER_REVISION = 2  # Revision 1 cached these derived answers without a calculation revision.
 _FIT = ("engine", "scorer", "designer", "prior_source")  # what a belief is made with
 
 
 def _fit(app: Any, *also: str) -> dict[str, Any]:
     """What an answer is made with, for the key of a cached answer."""
-    return {"kind": "quick", **{name: app.name_of(name) for name in (*_FIT, *also)}}
+    return {"kind": "quick", "revision": ANSWER_REVISION, **{name: app.name_of(name) for name in (*_FIT, *also)}}
 
 
 def key_of(app: Any, what: str, experiment: str, options: Mapping[str, Any] | None = None,
