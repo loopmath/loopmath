@@ -124,3 +124,13 @@ def test_a_row_of_the_run_log_is_read_as_it_was():
         if value.get("schema") == rows.SCHEMA:
             assert rows.check_row(value) == []
             assert canonical(value)
+
+
+def test_log_selection_explains_direct_outcomes_judge_repeats_and_corrections():
+    page = (SPEC / "log.md").read_text("utf-8")
+    section = page.split("### Which readings are used\n", 1)[1].split("\n## ", 1)[0]
+    assert "direct Boolean outcome" in section and "one observed run" in section
+    assert "zero scoring error" in section and "same judge and time" in section
+    assert "judge fit" in section and "newest judged reading" in section
+    assert all(f"`{key}`" in section for key in ("run", "judge", "name", "rubric", "call", "criterion"))
+    assert "`replaces` withdraws only the reading it names" in section

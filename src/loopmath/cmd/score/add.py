@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 NEEDED = ("run", "judge", "name", "value")
-MORE = ("by", "criterion", "sd", "range", "better", "rubric", "call", "replaces", "at", "id")
+MORE = ("by", "criterion", "sd", "range", "better", "rubric", "call", "setup", "replaces", "at", "id")
 
 
 def add(group: Any) -> None:
@@ -25,6 +25,7 @@ def add(group: Any) -> None:
     one.add_argument("--criterion", metavar="NAME", help="the criterion that was read (default: the total)")
     one.add_argument("--rubric", metavar="NAME", help="the rubric the judge read with")
     one.add_argument("--call", metavar="NAME", help="which of the judge's calls this is")
+    one.add_argument("--setup", metavar="JSON", help="a JSON object describing the judge's setup")
     one.add_argument("--replaces", metavar="ID", help="the reading this one corrects")
     one.add_argument("--at", metavar="TIME", help="when it was read (default: now)")
     one.add_argument("--id", metavar="ID", help="the id of the reading (default: made from what it says)")
@@ -53,6 +54,7 @@ def run(args: Any, app: Any) -> int:
 def _reading(args: Any) -> dict[str, Any]:
     from ...contracts import LOG_SCHEMA
     from ...contracts.lines import new_id
+    from ...contracts.values import loads
     from ...output import EXIT_USER
     from ..common import Stop, now
 
@@ -66,6 +68,11 @@ def _reading(args: Any) -> dict[str, Any]:
         line["range"] = [_number("--range", end) for end in args.range]
     if args.sd is not None:
         line["sd"] = _number("--sd", args.sd)
+    if args.setup is not None:
+        try:
+            line["setup"] = loads(args.setup)
+        except ValueError as exc:
+            raise Stop(f"--setup needs a JSON object: {exc}", EXIT_USER) from None
     line.update((m, getattr(args, m)) for m in ("by", "criterion", "better", "rubric", "call", "replaces")
                 if getattr(args, m) is not None)
     line["at"] = now() if args.at is None else args.at

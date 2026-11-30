@@ -80,6 +80,7 @@ def test_a_run_of_no_experiment_gets_the_check_of_today_and_no_other():
     ({"cost": {"minutes": "x"}}, "cost.minutes"), ({"replaces": "s-1"}, "replaces"), ({"raw": "x"}, "raw"),
     ({"at": "2026-11-02"}, "at"), ({"at": "2026-11-02T00:00:00"}, "at"), ({"at": None}, "at"), ({"ext": []}, "ext"),
     ({"criterion": ""}, "criterion"), ({"study": 3}, "study"),
+    ({"setup": []}, "setup"), ({"setup": None}, "setup"),
 ])
 def test_a_score_that_is_refused(more, says):
     found = lines.check_line(a_score(**more))

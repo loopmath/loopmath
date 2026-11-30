@@ -100,8 +100,10 @@ For `loopmath record add FILE`, with `-` for standard input. Schema `loopmath.ha
 
 - `{"score": 0.62, "scale": "fraction"}`, with `name`, `judge` and `better` when they are not the goal's score, `outcome` and `higher`;
 - `{"score": 0.62, "scale": "fraction", "scores": {"speed": 0.4}}`, other scores beside the main one. They are kept, and the goal reads only its own score. `scores` with no `score` is refused;
-- `{"accepted": true}`, a pass or fail, read as 1 or 0, by the judge `outcome`. `by` names another judge, and the experiment must list it, or the reading is not used;
+- `{"accepted": true}` or `{"accepted": false}` records a direct pass or fail. When selected, it counts as one observed run with zero scoring error. The experiment must list its source, which is `by` when given and `outcome` otherwise.
 - `{"judges": [{"id": "j1", "score": 0.7, "observed_at": "..."}]}`, one reading per judge the experiment lists.
+
+A judge reading can inform the judge fit even when a direct outcome supplies the run's quality. The two can name the same judge and time. An explicit correction withdraws the reading it names.
 
 ## The score line: one reading
 
@@ -113,6 +115,7 @@ For `loopmath score add FILE`, with `-` for standard input. Schema `loopmath.log
 | `range` | with `scale` `linear`: `[lo, hi]`. A value outside it is refused |
 | `better` | `higher` (default) or `lower` |
 | `by` | `model`, `person` or `program` |
+| `setup` | optional JSON object recording how the judge ran, for example `{"model":"reader","config":{"temperature":0}}` |
 | `criterion` | one criterion of the score. With none, the reading is the total |
 | `sd` | the judge's own uncertainty, on the value's scale |
 | `call` | one request to the judge. A second request has another `call`; the readings of different calls are pooled |

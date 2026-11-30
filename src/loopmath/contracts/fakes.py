@@ -21,6 +21,7 @@ from .experiment import Candidate, Experiment
 from .fold import Folded, fold
 from .interfaces import Design, NotBuilt, ScoreInput, ScoreResult
 from .lines import AppendReport, Line, Snapshot
+from .readings import scoring_evidence
 from .state import LoopState, Overview, RunRow
 from .values import same_json
 
@@ -194,17 +195,19 @@ class FakeStore:
 SCORER_SD = 0.05  # the sd of a quality that rests on one reading with no sd of its own
 
 
-class FakeScorer:
-    """A run's quality is the mean of its used readings; its sd comes from their spread."""
+class FakeObservedRunScorer:
+    """Use the observed outcome where available. Estimate other qualities from the mean and spread of judge readings."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
         """Score runs."""
         by_run: dict[str, list[Mapping[str, Any]]] = {}
         by_judge: dict[str, int] = {}
-        for reading in given.readings:
-            by_run.setdefault(reading["run"], []).append(reading)
+        direct, judged = scoring_evidence(given.readings)
+        for reading in judged:
+            if reading["run"] not in direct:
+                by_run.setdefault(reading["run"], []).append(reading)
             by_judge[reading["judge"]] = by_judge.get(reading["judge"], 0) + 1
-        quality, cut = {}, []
+        quality, cut = dict(direct), []
         for run, several in sorted(by_run.items()):
             values = [r["value"] for r in several]
             mean = math.fsum(values) / len(values)
@@ -219,6 +222,9 @@ class FakeScorer:
             quality[run] = (inside, sd)
         judges = {j: {"bias": 0.0, "noise": SCORER_SD, "readings": n} for j, n in sorted(by_judge.items())}
         return ScoreResult(quality, tuple(cut), tuple(given.skipped), judges)
+
+
+FakeScorer = FakeOutcomeScorer = FakeObservedRunScorer
 
 
 class FakeDesigner:

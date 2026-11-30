@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from typing import AbstractSet, Any, Callable, Iterable, Sequence
 
 from ..harness_runs import rows
 from ..ocp import finite
@@ -37,7 +37,7 @@ EVENTS = ("define", "candidate", "prior", "prior_import", "prior_remove", "study
 
 _COMMON = ("schema", "kind", "id", "at")
 SCORE_MEMBERS = (*_COMMON, "run", "judge", "by", "name", "criterion", "value", "sd", "scale", "range", "better",
-                 "rubric", "call", "step", "item", "assignment", "cost", "replaces", "study", "raw", "ext")
+                 "rubric", "call", "step", "item", "assignment", "cost", "replaces", "study", "setup", "raw", "ext")
 DECISION_MEMBERS = (*_COMMON, "experiment", "did", "candidate", "by", "answer", "as_of", "runs", "target", "why", "ext")
 EXPERIMENT_MEMBERS = (*_COMMON, "event", "experiment", "document", "candidate", "statement", "as_of", "study",
                       "target", "by", "ext")
@@ -115,8 +115,8 @@ def new_id(prefix: str, line: Line) -> str:
 # One line alone.
 
 
-def check_line(line: Any) -> list[str]:
-    """Every problem with one line, each naming its member; empty when the line is good."""
+def check_line(line: Any, *, recorded: bool = False) -> list[str]:
+    """Check a line. A recorded score may carry setup from when it was an unrestricted extra member."""
     kind = kind_of(line)
     if kind is None:
         if not isinstance(line, dict):
@@ -143,7 +143,9 @@ def check_line(line: Any) -> list[str]:
         out.append("at: an RFC 3339 time with an offset is required")
     if "ext" in line and not isinstance(line["ext"], dict):
         out.append("ext: an object")
-    return out + {"score": _check_score, "decision": _check_decision, "experiment": _check_experiment}[kind](line)
+    if kind == "score":
+        return out + _check_score(line, recorded=recorded)
+    return out + {"decision": _check_decision, "experiment": _check_experiment}[kind](line)
 
 
 def _check_run(row: Line) -> list[str]:
@@ -193,7 +195,7 @@ def _document_problems(value: Any) -> list[str]:
         ["document: an object with sha256, 64 lower case hex characters"]
 
 
-def _check_score(line: Line) -> list[str]:
+def _check_score(line: Line, *, recorded: bool) -> list[str]:
     out = []
     if not is_name(line.get("run"), 1000):
         out.append("run: the id of a run line is required")
@@ -217,6 +219,8 @@ def _check_score(line: Line) -> list[str]:
         out.append("sd: a number not below 0")
     if line.get("raw") is not None and not isinstance(line["raw"], dict):
         out.append("raw: an object")
+    if not recorded and "setup" in line and not isinstance(line["setup"], dict):
+        out.append("setup: a JSON object")
     cost = line.get("cost")
     if cost is not None:
         if not isinstance(cost, dict):
@@ -472,7 +476,7 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
             except ValueError as exc:
                 refuse(place, f"not a JSON line: {exc}")
                 continue
-            why = check_line(line)
+            why = check_line(line, recorded=True)
             if why:
                 ident = f" ({kind_of(line)} {line_id(line)!r})" if kind_of(line) else ""
                 refuse(place + ident, "; ".join(why))
@@ -577,7 +581,9 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
     write: list[tuple[AppendItem, Line]] = []
     for line in new:
         kind = kind_of(line)
-        problems = check_line(line)
+        # For an occupied score ID the content comparison below decides whether this is a retry.
+        occupied = kind == "score" and isinstance(line.get("id"), str) and line["id"] in known
+        problems = check_line(line, recorded=occupied)
         if problems:
             ident = line_id(line) if kind else None
             items.append(AppendItem(kind, ident, "refused", "; ".join(problems)))
@@ -608,8 +614,9 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
 
     def linked_with(count: int) -> tuple[Linked, list[tuple[str, str]]]:
         """The log and the first new lines linked, and the lines of the log that those new lines would undo."""
-        found = resolve([*snapshot.lines, *(line for _, line in write[:count])], attached)
-        ours = {(item.kind, item.id) for item, _ in write[:count]}
+        batch = write[:count]
+        ours = {(item.kind, item.id) for item, _ in batch}
+        found = resolve([*snapshot.lines, *(line for _, line in batch)], attached, proposed=ours)
         return found, sorted(found.refused.keys() - unsettled - ours)
 
     while True:  # with one line refused, another may hold, or have nothing left to point at
@@ -719,9 +726,11 @@ def taken_keys(line: Line) -> list[tuple[str, str, str, str]]:
     return [(line["experiment"], run["arm"], run["task_id"], run["pair"]) for run in line.get("runs") or []]
 
 
-def resolve(lines: Iterable[Line], attached: Attached | None = None) -> Linked:
+def resolve(lines: Iterable[Line], attached: Attached | None = None, *,
+            proposed: AbstractSet[tuple[str, str]] = frozenset()) -> Linked:
     """Link lines: a score to its run, a run to its experiment, a `replaces` to its target, a decision to its
-    experiment. Pure, and no filter comes before it. With `attached`, the experiments are read too."""
+    experiment. With `attached`, the experiments are read too. Only proposed scores must match the embedded setup.
+    Existing scores were accepted under the rules of their writer."""
     out = Linked()
     ordered = sorted(lines, key=line_order)
     by_kind: dict[str, list[Line]] = {kind: [] for kind in KINDS}
@@ -741,7 +750,7 @@ def resolve(lines: Iterable[Line], attached: Attached | None = None) -> Linked:
         _read_experiments(out, attached, refuse)
     rows_by_id = {line_id(line): line for line in by_kind["run"]}
     _link_runs(rows_by_id, out, wait, refuse)
-    _link_scores(by_kind["score"], rows_by_id, out, attached, wait, refuse)
+    _link_scores(by_kind["score"], rows_by_id, out, attached, wait, refuse, proposed)
     _link_decisions(by_kind["decision"], out, wait, refuse)
     return out
 
@@ -842,7 +851,7 @@ def outcome_id(run: str, judge: str, name: str) -> str:
 
 
 def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, attached: Attached | None, wait: Any,
-                 refuse: Any) -> None:
+                 refuse: Any, proposed: AbstractSet[tuple[str, str]]) -> None:
     from . import readings
 
     known = {line["id"]: line for line in scores}
@@ -866,7 +875,8 @@ def _link_scores(scores: list[Line], by_id: dict[str, Line], out: Linked, attach
             if found is None:  # the readings that the run holds cannot be told yet
                 wait(line, "waiting_experiment", row["experiment"])
                 continue
-        if line["id"] in found and not readings.same(found[line["id"]], line):
+        check_setup = ("score", line["id"]) in proposed
+        if line["id"] in found and not readings.same(found[line["id"]], line, check_setup=check_setup):
             refuse(line, f"{line['id']!r} is the id of a reading in run {line['run']!r} with different content")
             continue
         if target is not None:

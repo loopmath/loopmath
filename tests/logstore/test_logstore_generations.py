@@ -10,10 +10,11 @@ from pathlib import Path
 import pytest
 
 from logstore_helpers import TABLE, filled, files_of, generation, held, log_of, rich_log, run_files
-from loopmath.contracts import answers, builders, fakes
+from loopmath.app import build
+from loopmath.contracts import answers, builders, fakes, pipeline, readings
 from loopmath.contracts import prices as price_tables
 from loopmath.contracts.canon import sha256
-from loopmath.contracts.testing import a_row, a_score, a_truth, dearer
+from loopmath.contracts.testing import a_row, a_score, a_truth, dearer, define
 from loopmath.contracts.values import is_name
 from loopmath.logstore import LogStore
 from loopmath.logstore import generation as generations
@@ -75,6 +76,43 @@ def test_another_version_of_the_software_folds_again(tmp_path, monkeypatch):
     monkeypatch.setattr(generations, "SOFTWARE", "loopmath-of-tomorrow")
     assert filled(tmp_path, log, LogStore).folds == 1
     assert generation_names(tmp_path) == [generation(tmp_path).name] != [old]
+
+
+def test_reopening_a_store_without_reading_origins_refolds_the_same_log(tmp_path, monkeypatch):
+    app = build(home=tmp_path)
+    define(app, a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    assert app.log.append([
+        a_row("pass", experiment="exp-1", arm="old", outcome={"accepted": True, "by": "j1"}),
+        a_row("graded", experiment="exp-1", arm="new"),
+        a_score("reading", "graded", value=1, origin="direct_outcome"),
+    ]).ok
+    raw = files_of(tmp_path / "log")
+    assert any(name.endswith(".jsonl") for name in raw)
+
+    # Layout 1 discarded the source of row outcomes and copied every extra field from a score line.
+    from_outcome = readings.from_outcome
+
+    def old_outcomes(row, experiment):
+        found = from_outcome(row, experiment)
+        for reading in found:
+            reading.pop("origin", None)
+        return found
+
+    with monkeypatch.context() as old:
+        old.setattr(generations, "LAYOUT", 1)
+        old.setattr(readings, "from_outcome", old_outcomes)
+        old.setattr(readings, "from_line", lambda line: {k: v for k, v in line.items() if k not in ("schema", "kind")})
+        pipeline.refresh(app)
+        assert filled(tmp_path, app.log, LogStore).folds == 0
+
+    reopened = build(home=tmp_path)
+    look = pipeline.look(reopened, "exp-1")
+    assert {r["run"]: r["origin"] for r in look.state.used} == {"pass": "direct_outcome", "graded": "judge"}
+    assert look.scores.quality["pass"] == (1.0, 0.0)
+    value, sd = look.scores.quality["graded"]
+    assert value == 1.0 and sd > 0
+    assert reopened.store.folds == 1 and filled(tmp_path, reopened.log, LogStore).folds == 0
+    assert files_of(tmp_path / "log") == raw
 
 
 def test_a_reader_that_started_on_the_old_generation_finishes_on_it(tmp_path):

@@ -10,7 +10,7 @@ from ..ocp import conformance
 from . import cost
 from . import ext as exts
 from .lines import key_of, line_id, line_time, named_files, replaces_of
-from .readings import READING_KEY, Reading, distinct, holds_text, reading_order, to_signal
+from .readings import READING_KEY, Reading, attached_signals, holds_text, reading_order, to_signal
 from .times import START
 from .values import is_number
 
@@ -70,7 +70,7 @@ def _attached(row: Mapping[str, Any], document: Mapping[str, Any] | None) -> dic
     if not isinstance(document.get("run"), Mapping) or document["run"].get("id") != line_id(dict(row)):
         raise ValueError("document: its run has another id")
     doc = copy.deepcopy(dict(document))
-    doc["run"]["signals"] = distinct(doc["run"].get("signals"))
+    doc["run"]["signals"] = attached_signals(doc["run"].get("signals"))
     return doc
 
 

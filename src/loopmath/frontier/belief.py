@@ -146,9 +146,9 @@ class AdaptiveBelief:
         self.last_full = self.n_runs
         self._cache = {}
 
-    def run_spreads(self, s, t, y, sd, spread):
+    def run_spreads(self, s, t, y, sd, spread, weight):
         """The spread of a run of each setting, from the residuals of the runs taken in (arrays): their settings, tasks,
-        scores and the sds of these, and by setting the spread they were weighed with.
+        scores, scoring sds, each run's variance and the weight actually used in the posterior.
 
         A spread that is too small makes a wrong verdict, and one that is too large only costs runs. So a setting has
         the spread its own runs show (with the one that all runs show together, as one run more), and never less than
@@ -157,13 +157,13 @@ class AdaptiveBelief:
 
         Each residual counts for the share of it that the fit has not taken up, and a score with a large sd for little:
         it says little of the spread, and a wrong sd would say much."""
-        post, j, weight = self.post, self.S + t, run_weight(sd, spread[s])
+        post, j = self.post, self.S + t
         p = post._p(post.z)[s, t]
         var = np.maximum(p * (1 - p), 1e-9)
         taken = weight * var * post.a[t] ** 2 * (post.Cz[s, s] + post.Cz[j, j] - 2 * post.Cz[s, j])
         left = 1 - np.minimum(taken, 1.0)
         over = (y - p) ** 2 / (4 * var) - left * sd ** 2
-        part = weight * spread[s]  # of the variance of a score, the part that is the spread of a run (times 4)
+        part = weight * spread  # of the variance of a score, the part that is the spread of a run (times 4)
 
         def shown(runs, start):
             says = (part[runs] / part[runs].max(initial=1e-300)) ** 2

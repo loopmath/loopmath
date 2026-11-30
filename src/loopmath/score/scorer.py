@@ -1,7 +1,7 @@
 """The scorer: the judge fit of `loopmath.flows.judges` behind the `Scorer` interface.
 
-It chooses no reading and gives no verdict. A run's quality is the fit's unpooled estimate, because the engine pools
-the runs itself and would otherwise count the same evidence twice.
+A direct outcome has zero scoring error. For judge readings the engine gets the unpooled estimate, because it pools
+the runs itself.
 
 The fit takes one value per run and judge, so this module first makes them. Several readings of one judge on one run
 are averaged. A judge that read under two versions of a rubric is two judges to the fit. Where no run was read by two
@@ -16,6 +16,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from ..contracts import warnings
 from ..contracts.interfaces import ScoreInput, ScoreResult
+from ..contracts.readings import DIRECT_OUTCOME, scoring_evidence
 from ..contracts.state import ON_THE_END
 
 warnings.register(
@@ -36,15 +37,17 @@ ROUNDING = ON_THE_END  # a quality this close past 0 or 1 is put on the range, n
 Reading = Mapping[str, Any]
 
 
-class JudgeScorer:
-    """A run's quality is its readings less each judge's bias, weighed by each judge's noise."""
+class ObservedRunScorer:
+    """A direct pass or fail is observed exactly. Judge readings use the fitted bias and noise."""
 
     def score(self, given: ScoreInput) -> ScoreResult:
         """Score runs."""
         from ..flows import judges
 
-        versions = _versions(given.readings)
-        readings, said = _one_each(given.readings, versions)
+        direct, judged = scoring_evidence(given.readings)
+
+        versions = _versions(judged)
+        readings, said = _one_each(judged, versions)
         said += [warnings.make("rubric_versions", judge=judge, count=len(held), versions=", ".join(map(_version, held)))
                  for judge, held in sorted(versions.items())]
         fit = judges.fit_readings(given.runs, readings, given.experiment.goal.score)
@@ -53,9 +56,12 @@ class JudgeScorer:
             said.append(warnings.make("judge_fit_refused", count=len(fit["judges"]), most=judges.MAX_SCORED_JUDGES))
         else:
             found = {run: (row["unpooled"], row["unpooled_sd"]) for run, row in fit["runs"].items()}
-            if not told_apart(given.readings):
+            if not told_apart(judged):
                 stated = {r["run"]: r["sd"] for r in readings if r["sd"] is not None}
                 found = {run: (value, stated.get(run, sd)) for run, (value, sd) in found.items()}
+        # A judge can also read a run with a known result. Keep that reading in the judge fit,
+        # and pass the observed result to the engine exactly once.
+        found.update(direct)
         kept = {run: value if ROUNDING < value < 1.0 - ROUNDING else float(value > 0.5)
                 for run, (value, _) in found.items()}
         cut = tuple(run for run, (value, _) in sorted(found.items()) if not -ROUNDING <= value <= 1.0 + ROUNDING)
@@ -64,13 +70,19 @@ class JudgeScorer:
         return ScoreResult(
             quality={run: (kept[run], sd) for run, (_, sd) in sorted(found.items())},
             cut=cut, skipped=tuple(given.skipped), warnings=tuple(said),
-            judges=_judges({row["id"]: row for row in fit["judges"]}, given.readings, versions))
+            judges=_judges({row["id"]: row for row in fit["judges"]}, judged, versions))
+
+
+# The application keys saved answers and fits by the scorer's qualified class name.
+# Existing imports construct the new scorer and cannot reuse results made with the old weighting.
+JudgeScorer = ObservedRunScorer
+OutcomeScorer = DirectOutcomeScorer = JudgeScorer
 
 
 def told_apart(readings: Iterable[Reading]) -> bool:
     """Whether a judge's noise can be told from the spread between runs: some run was read by two judges. With one
     judge per run only the sum of the two is in the readings, and how a fit splits it is the fit's prior."""
-    readings = tuple(readings)
+    readings = tuple(r for r in readings if r.get("origin") != DIRECT_OUTCOME)
     versions, seen = _versions(readings), {}
     return any(seen.setdefault(r["run"], _key(r, versions)) != _key(r, versions) for r in readings)
 

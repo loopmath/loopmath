@@ -12,6 +12,7 @@ from loopmath.app import build
 from loopmath.cmd.score.show import MADE_BY, TRIES
 from loopmath.contracts import answers, builders, pipeline, readings, testing
 from loopmath.contracts.fakes import FakeStore
+from loopmath.contracts.state import readings_of
 from loopmath.score import JudgeScorer
 
 TRUTH = testing.a_truth(judges={"j1": builders.Reader(noise=0.05), "ana": builders.Reader(noise=0.1, by="person")})
@@ -92,6 +93,27 @@ def test_one_reading_from_the_options(shell):
         "schema", "kind", "id", "at", "run", "judge", "name", "value", "scale"}, "nothing else is filled in"
 
 
+def test_score_add_keeps_the_setup_from_flags_and_from_a_file(shell, tmp_path):
+    ident = rows(shell)[0].row["id"]
+    setup = {"model": "reader", "config": {"temperature": 0, "labels": [True, None, "pass"]}}
+    args = ("score", "add", "--run", ident, *ONE, "--id", "flag", "--at", testing.AT)
+    report = shell.json(*args, "--setup", json.dumps(setup))
+    assert (report["written"], report["unknown_members"]) == (1, 0)
+    [flag] = lines(shell)
+    assert flag["setup"] == setup
+    source = {**flag, "id": "file", "setup": {}}
+    path = tmp_path / "scores.jsonl"
+    path.write_text(json.dumps(source) + "\n")
+    assert shell.json("score", "add", path)["written"] == 1
+    assert source in lines(shell)
+    assert shell.json(*args, "--setup", "{}", code=1)["refused"] == 1
+    state = pipeline.look(shell.app, "exp-1").state
+    document = state.documents[ident]
+    assert {r["id"]: r["setup"] for r in readings_of(document)} == {"flag": setup, "file": {}}
+    assert all("setup" not in used for used in state.used)
+    assert document["privacy"]["profile"] == "full"
+
+
 def test_every_option_of_one_reading(shell):
     ident = rows(shell)[0].row["id"]
     ana = ("--run", ident, "--judge", "ana", "--name", "marks", "--range", "-5", "5")
@@ -111,6 +133,30 @@ def test_the_same_reading_at_the_same_time_is_one_line(shell):
     assert len(lines(shell)) == 1
 
 
+def test_a_direct_pass_and_a_judge_score_at_the_same_instant_survive_renaming(tmp_path, capsys):
+    experiment = tmp_path / "experiment.json"
+    experiment.write_text(json.dumps(testing.an_input()))
+    row = testing.a_row("run1", experiment="exp-1", arm="old", outcome={
+        "accepted": True, "by": "j1", "observed_at": testing.AT})
+    row_file = tmp_path / "row.jsonl"
+    row_file.write_text(json.dumps(row) + "\n")
+    evidence = []
+    for ident in ("aa", "zz"):
+        shell = Shell(build(home=tmp_path / ident), capsys)
+        shell.json("experiment", "define", "--file", experiment)
+        shell.json("record", "add", row_file)
+        shell.json("score", "add", "--id", ident, "--run", "run1", "--judge", "j1",
+                   "--name", "quality", "--value", "1", "--at", testing.AT)
+        shown = shell.json("score", "show", "--experiment", "exp-1")
+        [run] = shown["runs"]
+        evidence.append((run["quality"], run["sd"], shown["judges"]))
+        assert {r["id"] for r in run["readings"] if r["used"]} == {ident, "run1#outcome/j1/quality"}
+        assert not shown["skipped"]
+    assert evidence[0] == evidence[1]
+    quality, sd, [judge] = evidence[0]
+    assert (quality, sd, judge["id"], judge["readings"]) == (1.0, 0.0, "j1", 1)
+
+
 def test_a_judge_that_gave_no_score(shell):
     ident = rows(shell)[0].row["id"]
     shell("score", "add", "--run", ident, "--judge", "j1", "--name", "quality", "--value", "null")
@@ -126,6 +172,7 @@ def test_a_judge_that_gave_no_score(shell):
     (("--run", "r", "--judge", "j1", "--name", "quality", "--value", "true"), "--value: 'true' is not a number"),
     (("--run", "r", *ONE, "--range", "0", "top"), "--range: 'top' is not a number"),
     (("--run", "r", *ONE, "--sd", ""), "--sd: '' is not a number"),
+    (("--run", "r", *ONE, "--setup", "{"), "--setup needs a JSON object"),
     (("scores.jsonl", "--run", "r", *ONE), "a file or the options"),
 ])
 def test_what_one_reading_refuses(shell, argv, says):
@@ -431,3 +478,69 @@ def test_show_works_with_the_fake_scorer(tmp_path, capsys):
     shell = Shell(build(home=tmp_path / "home"), capsys)
     shell.app.log.append([s for d in rows(shell) for s in d.scores])
     assert all(r["quality"] is not None for r in shell.json("score", "show")["runs"])
+
+
+def test_legacy_score_setup_replays_and_reserves_its_id(tmp_path, capsys):
+    home = tmp_path / "home"
+    app = build(home=home)
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    grades = [testing.a_score(f"grade{i}", f"row{i}", value=0.75, setup=setup)
+              for i, setup in enumerate((None, "reader-A"))]
+    assert app.log.append([testing.a_row(g["run"], experiment="exp-1", arm="old") for g in grades]).ok
+    log = home / "log"
+    (log / "legacy.jsonl").write_text("".join(json.dumps(g) + "\n" for g in grades))
+
+    def raw():
+        return {p.relative_to(log): p.read_bytes() for p in log.rglob("*") if p.is_file()}
+
+    before = raw()
+    reopened = Shell(build(home=home), capsys)
+    shown = reopened.json("score", "show", "--experiment", "exp-1")
+    assert [of_run(shown, g["run"])["quality"] for g in grades] == [0.75, 0.75]
+    assert lines(reopened) == grades
+    for grade in grades:
+        path = tmp_path / "submit.jsonl"
+        for line, status in [(grade, "unchanged"), ({**grade, "id": "fresh"}, "refused"),
+                             ({**grade, "value": 0.125, "setup": {}}, "refused")]:
+            path.write_text(json.dumps(line) + "\n")
+            item, = reopened.json("score", "add", path, code=int(status == "refused"))["lines"]
+            assert item["status"] == status
+            if line["id"] == "fresh":
+                assert "setup" in item["reason"]
+            elif status == "refused":
+                assert "different content" in item["reason"]
+    assert raw() == before
+
+
+def test_replaying_a_legacy_embedded_score_preserves_its_cost_and_sd(tmp_path, capsys):
+    from loopmath.harness_runs import to_ocp
+
+    home = tmp_path / "home"
+    app = build(home=home)
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    doc = to_ocp(testing.a_row("r", outcome={"score": 0.8, "judge": "j1", "name": "quality", "scale": "fraction"}),
+                 observed_default=testing.AT, prices=testing.table())
+    doc["run"]["id"] = "r"
+    doc["run"]["signals"][0]["id"] = "s"
+    sha = app.log.attach(json.dumps(doc).encode())
+    assert app.log.append([testing.a_row("r", experiment="exp-1", arm="old", document={"sha256": sha})]).ok
+
+    grade = testing.a_score("s", "r", value=0.8, setup="reader-A", sd=0.01, cost={"usd": 0.20})
+    assert app.log.append([grade]).count("refused") == 1
+    assert app.log.append([{**grade, "setup": {"model": "B"}}]).count("refused") == 1
+    # The old writer accepted this score before setup became a validated member.
+    log = home / "log"
+    (log / "legacy.jsonl").write_text(json.dumps(grade) + "\n")
+    raw = {p: p.read_bytes() for p in log.rglob("*") if p.is_file()}
+
+    reopened = Shell(build(home=home), capsys)
+    shown = reopened.json("score", "show", "--experiment", "exp-1")
+    run, = shown["runs"]
+    state = pipeline.look(reopened.app, "exp-1").state
+    assert (run["quality"], run["sd"], state.spent.judging_usd) == pytest.approx((0.8, 0.01, 0.20))
+    reading, = readings_of(state.documents["r"])
+    assert (reading["id"], reading["setup"]) == ("s", "reader-A")
+    assert all(w["code"] != "line_refused" for w in shown["warnings"])
+    assert reopened.app.log.append([grade]).count("unchanged") == 1
+    assert reopened.app.log.append([{**grade, "setup": {}, "value": 0.25}]).count("refused") == 1
+    assert {p: p.read_bytes() for p in log.rglob("*") if p.is_file()} == raw

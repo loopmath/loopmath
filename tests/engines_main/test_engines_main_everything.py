@@ -349,3 +349,28 @@ def test_the_full_fit_samples_and_is_kept_apart(tmp_path, monkeypatch):
     everything(app, full=True)
     live_belief(app)
     assert len(asked) == 1 and (app.home / "store/belief/full.npz").is_file()
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("previous", ["JudgeScorer", "RunScorer", "OutcomeScorer"])
+def test_a_fit_saved_by_the_previous_scorer_is_rebuilt_on_the_same_log(tmp_path, monkeypatch, full, previous):
+    from loopmath.score import JudgeScorer
+
+    app = a_home(tmp_path, scorer=JudgeScorer)
+    put(app, blocks=1, form="accepted")
+    as_of = dict(app.store.as_of)
+    name_of = app.name_of
+    with monkeypatch.context() as old:
+        old_scorer = f"loopmath.score.scorer.{previous}"
+        old.setattr(app, "name_of", lambda name: old_scorer if name == "scorer" else name_of(name))
+        old_key = main_fit._key(app, full, as_of, main_fit.settings(app))
+    path = main_fit._path(app, full)
+    main_fit._keep(path, old_key, main_fit.Kept(None, {}, {}))
+    assert main_fit._load(path, old_key) is not None
+    # Count assembly without running a full sampler. Reading it a second time must reuse the new fit.
+    calls = []
+    monkeypatch.setattr(main_fit, "_assembled", lambda *args: calls.append(True))
+    state_of(app, full)
+    state_of(app, full)
+    assert calls == [True]
+    assert app.store.as_of == as_of and main_fit._load(path, old_key) is None

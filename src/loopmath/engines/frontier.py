@@ -5,11 +5,9 @@ it. `parts` says what the candidates' parts are to its prior. Dollars are log no
 what the model of a key costs by the price table, or around the typical dollars of the experiment. A run that was free
 says nothing of that: the share of a key's runs that cost something is kept beside it, and their product is its cost.
 
-A run of pass or fail counts as today, and as 0.25 / (0.25 + sd^2) of a run where its score has an sd. A score from 0 to
-1 counts as 0.25 / (v + sd^2) runs, where v is the spread of a run around its mean. Scores show their own spread, so v
-is learned (`AdaptiveBelief.run_spreads`); a fixed 0.25 would read a steady score as a coin toss. Each candidate has a v
-of its own, and all its runs have the same: by the share of its evidence that is exactly 0 or 1, v is the 0.25 of a pass
-or fail run, and by the rest the one that is learned.
+A selected direct pass or fail counts as one run. A judged score counts as 0.25 / (v + sd^2) runs, where v is the
+spread of a run around its candidate mean. Each candidate blends the binary variance of 0.25 with the spread learned
+by `AdaptiveBelief.run_spreads`, using the share of its evidence at 0 or 1.
 
 The belief is made from all runs at once, with a full refit at the end, in an order made from what the runs hold and
 never from their ids (`content`). So it depends on which runs there are, and not on the order they came in or on what
@@ -43,13 +41,13 @@ ROUNDING = ON_THE_END  # a score this close to 0 or 1 is pass or fail: where the
 
 
 def content(row: RunRow) -> tuple[Any, ...]:
-    """The place of a run in the fit: first by what the fit reads of it (key, task, quality, its sd, dollars), then by
-    the rest of what it holds, and by its id only last. The fit sums in that order, and a sum in floats depends on its
+    """The place of a run in the fit: first by what the fit reads of it (key, task, quality, its sd, dollars and whether it
+    is direct), then by the rest of what it holds, and by its id only last. The fit sums in that order, and a sum in floats depends on its
     order a little; a near tie can turn on that. Runs that are the same in what the fit reads are fitted the same either
     way round, so the belief does not depend on run ids, nor on anything else the fit does not read. What comes after
     the fit's fields may hold an id (a block of no pair is named `task@id`, and `chosen` may hold more members), and
     it only tells apart runs the fit reads the same."""
-    return (row.key, row.task, row.quality, row.quality_sd, row.usd is not None, row.usd or 0.0,
+    return (row.key, row.task, row.quality, row.quality_sd, row.usd is not None, row.usd or 0.0, row.direct_outcome,
             row.block is not None, row.block or "", order(row.at, ""), str(row.at or ""), row.asked,
             _text(row.chosen), row.usd_source or "", row.usd_prices or "", row.run)
 
@@ -166,23 +164,26 @@ class FrontierEngine:
         toss = np.divide(tossed, of, out=np.ones(len(self.keys)), where=of > 0)  # the share that is pass or fail
         learned = np.full(len(self.keys), SPREAD_START)
         rounds, close = (FULL_ROUNDS, FULL_CLOSE) if self.fit_kind == "full" else (ROUNDS, CLOSE)
+        direct = np.array([r.direct_outcome for r in rows], dtype=bool)
         for _ in range(rounds):
-            spread = toss * RUN_VARIANCE + (1 - toss) * learned
-            belief = self._fed(rows, spread)
+            candidate_spread = toss * RUN_VARIANCE + (1 - toss) * learned
+            spread = np.where(direct, RUN_VARIANCE, candidate_spread[s])
+            weights = np.array([1.0 if r.direct_outcome else run_weight(r.quality_sd, variance)
+                                for r, variance in zip(rows, spread)])
+            belief = self._fed(rows, weights)
             if np.all(toss == 1):
                 break
-            learned, before = belief.run_spreads(s, t, y, sd, spread), learned
+            learned, before = belief.run_spreads(s, t, y, sd, spread, weights), learned
             if np.all(np.abs(learned / before - 1) < close):
                 break
         return belief
 
-    def _fed(self, rows: list[RunRow], spread: np.ndarray) -> AdaptiveBelief:
+    def _fed(self, rows: list[RunRow], weights: np.ndarray) -> AdaptiveBelief:
         belief = AdaptiveBelief(self._prior, self._weights(None), self._cost_head(rows), self._terms.models,
                                 stated=self._stated)
         worth = np.zeros((2, len(self.keys)))
-        for r in rows:
+        for r, weight in zip(rows, weights):
             s = self._at[r.key]
-            weight = float(run_weight(r.quality_sd, spread[s]))  # of one number: an array's square can be a bit off
             belief.add(s, self._column[r.task], r.quality, r.usd or None, weight=weight)
             worth[:, s] += weight, 1.0
         belief.refit()
