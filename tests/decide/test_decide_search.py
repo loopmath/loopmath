@@ -755,10 +755,10 @@ def test_an_answer_does_not_depend_on_what_was_asked_before():
     assert canonical(other.ask()) == canonical(one.ask())
 
 
-@pytest.mark.parametrize("sure, price, runs_left, buys", [
-    (0.96, 1.0, 2, True), (0.94, 1.0, 2, False), (0.96, 40.0, 2, False),
-    (0.96, 41.0, 2, False), (0.96, None, 2, False), (0.96, 1.0, 1, False)])
-def test_finishing_a_winning_pair_must_pay_for_the_missing_runs(monkeypatch, sure, price, runs_left, buys):
+@pytest.mark.parametrize("sure, new_price, base_price, runs_left, buys", [
+    (0.96, 1.0, 1.0, 2, True), (0.94, 1.0, 1.0, 2, False), (0.96, 40.0, 40.0, 2, False),
+    (0.96, 41.0, 41.0, 2, False), (0.96, None, 1.0, 2, False), (0.96, 1.0, 1.0, 1, False)])
+def test_finishing_a_winning_pair_must_pay_for_the_missing_runs(monkeypatch, sure, new_price, base_price, runs_left, buys):
     from loopmath.decide.search import Search, Worth
 
     one = loop(two(), dollars(200.0, sure=0.95))
@@ -772,9 +772,25 @@ def test_finishing_a_winning_pair_must_pay_for_the_missing_runs(monkeypatch, sur
         return np.array([0.1 if k == "old" else 0.5 for k in keys]), np.eye(len(keys))
 
     monkeypatch.setattr(seen.engine, "normal", beliefs)
-    monkeypatch.setattr(seen.purse, "price", lambda names: None if price is None else price * len(names))
+    monkeypatch.setattr(seen.engine, "plan_price", lambda names: [new_price if n == "new" else base_price for n in names])
     offer = Search().offer(seen)
     if buys:
         assert {r["arm"] for r in offer.runs} == {"old", "new"} and len(offer.runs) == 2
+        assert offer.value["usd"] == pytest.approx(80.0)
     else:
         assert not offer.runs
+
+
+@pytest.mark.parametrize("gain", [0.0, 0.1])
+def test_unpriced_ordinary_search_and_batch_continue_regardless_of_gain(monkeypatch, gain):
+    from loopmath.decide.search import Search, Worth, of_batch
+
+    look = loop(two(), dollars(200.0)).look()
+    seen = Seen(look.experiment, look.engine, look.state)
+    monkeypatch.setattr(seen.engine, "plan_price", lambda names: [None] * len(names))
+    monkeypatch.setattr(Worth, "gain", lambda *args: gain)
+    keys = [(name, seen.row[0], seen.pair(seen.row[0], seen.names)) for name in seen.names]
+    ordinary = Search().offer(seen)
+    assert ordinary.runs and not ordinary.ended
+    value, replacement = of_batch(seen, keys)
+    assert replacement is None and value["usd"] == pytest.approx(200 * gain)
