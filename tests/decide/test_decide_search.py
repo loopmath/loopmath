@@ -791,6 +791,6 @@ def test_unpriced_ordinary_search_and_batch_continue_regardless_of_gain(monkeypa
     monkeypatch.setattr(Worth, "gain", lambda *args: gain)
     keys = [(name, seen.row[0], seen.pair(seen.row[0], seen.names)) for name in seen.names]
     ordinary = Search().offer(seen)
-    assert ordinary.runs and not ordinary.ended
     value, replacement = of_batch(seen, keys)
-    assert replacement is None and value["usd"] == pytest.approx(200 * gain)
+    assert (bool(ordinary.runs), ordinary.ended is None, replacement is None) == (True, True, True)
+    assert value["usd"] == pytest.approx(200 * gain)
