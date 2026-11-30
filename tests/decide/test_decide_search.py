@@ -772,7 +772,10 @@ def test_finishing_a_winning_pair_must_pay_for_the_missing_runs(monkeypatch, sur
         return np.array([0.1 if k == "old" else 0.5 for k in keys]), np.eye(len(keys))
 
     monkeypatch.setattr(seen.engine, "normal", beliefs)
-    monkeypatch.setattr(seen.engine, "plan_price", lambda names: [new_price if n == "new" else base_price for n in names])
+    def quote(names, *, fallback=True):
+        return [new_price if n == "new" else base_price for n in names]
+
+    monkeypatch.setattr(seen.engine, "plan_price", quote)
     offer = Search().offer(seen)
     if buys:
         assert {r["arm"] for r in offer.runs} == {"old", "new"} and len(offer.runs) == 2

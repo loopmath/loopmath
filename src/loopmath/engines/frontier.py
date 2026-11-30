@@ -275,7 +275,7 @@ class FrontierEngine:
         lo, hi = self._belief().c_interval(level)
         return (lo * share)[at], (hi * share)[at]
 
-    def plan_price(self, keys: Sequence[str]) -> list[float | None]:
+    def plan_price(self, keys: Sequence[str], *, fallback: bool = True) -> list[float | None]:
         """What a run of each key is planned to cost: its own cost with cost evidence, else its hint, else what is stated
         or its model costs by the price table, else the mean of those that are known."""
         known: dict[str, float] = {}
@@ -289,6 +289,8 @@ class FrontierEngine:
                 known[key] = float(hints[0])
             elif not math.isnan(ahead[i]):  # as the dollars of the others have moved it
                 known[key] = float(expected[i]) if ahead[i] > 0 else 0.0
+        if not fallback:
+            return [known.get(k) for k in keys]
         listed = [known[k] for k in self.keys if k in known and k in self.design.listed]
         other = math.fsum(listed) / len(listed) if listed else None
         return [known.get(k, other) for k in keys]

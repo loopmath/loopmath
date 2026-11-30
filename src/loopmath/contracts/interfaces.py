@@ -226,10 +226,11 @@ class Engine(Protocol):
     def c_interval(self, keys: Sequence[str], level: float) -> tuple[Any, Any]:
         """The interval of that mean cost, at a level such as 0.9: lower (K,), upper (K,)."""
 
-    def plan_price(self, keys: Sequence[str]) -> list[float | None]:
+    def plan_price(self, keys: Sequence[str], *, fallback: bool = True) -> list[float | None]:
         """What a run of each key is planned to cost: its own cost with cost evidence, else its cost hint, else a cost
         that is stated for it, else what its model costs by the price table, else the mean of the planned prices that
-        are known, else None. Never an input of a verdict."""
+        are known, else None. With fallback=False a key without a price of its own returns None.
+        Never an input of a verdict."""
 
     def runs(self, key: str, task: str) -> int:
         """How many runs of a key are on a task: a plain count."""

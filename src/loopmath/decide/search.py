@@ -168,9 +168,13 @@ class Search:
         name, sure = goals.leader(seen.engine, seen.experiment)
         if name is None or sure is None or sure < goals.line_for(seen.experiment, self.end(seen)):
             return None, None
-        arms = tuple(n for n in seen.lack if n in (name, seen.base))
-        missing = [n for n in arms for _ in range(seen.lack[n])]
-        price = seen.purse.price(missing) if missing else None
+        arms = tuple(n for n in seen.names if n in (name, seen.base) and seen.deficits[n])
+        if not arms or any(seen.deficits[n] > seen.tries_left(n) for n in arms):
+            return None, None
+        if None in seen.engine.plan_price([seen.key_of(n) for n in arms], fallback=False):
+            return None, None
+        missing = [n for n in arms for _ in range(seen.deficits[n])]
+        price = seen.purse.price(missing)
         reference = worth.mean[worth.base] if worth.base is not None else worth.mean.mean()
         benefit = float(usd * (worth.mean[worth.keys.index(seen.key_of(name))] - reference))
         if price is None or benefit <= price or not seen.purse.fits(missing, price):
