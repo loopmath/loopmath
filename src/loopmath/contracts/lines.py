@@ -115,8 +115,8 @@ def new_id(prefix: str, line: Line) -> str:
 # One line alone.
 
 
-def check_line(line: Any) -> list[str]:
-    """Every problem with one line, each naming its member; empty when the line is good."""
+def check_line(line: Any, *, recorded: bool = False) -> list[str]:
+    """Check a line. A recorded score may carry setup from when it was an unrestricted extra member."""
     kind = kind_of(line)
     if kind is None:
         if not isinstance(line, dict):
@@ -143,7 +143,9 @@ def check_line(line: Any) -> list[str]:
         out.append("at: an RFC 3339 time with an offset is required")
     if "ext" in line and not isinstance(line["ext"], dict):
         out.append("ext: an object")
-    return out + {"score": _check_score, "decision": _check_decision, "experiment": _check_experiment}[kind](line)
+    if kind == "score":
+        return out + _check_score(line, recorded=recorded)
+    return out + {"decision": _check_decision, "experiment": _check_experiment}[kind](line)
 
 
 def _check_run(row: Line) -> list[str]:
@@ -193,7 +195,7 @@ def _document_problems(value: Any) -> list[str]:
         ["document: an object with sha256, 64 lower case hex characters"]
 
 
-def _check_score(line: Line) -> list[str]:
+def _check_score(line: Line, *, recorded: bool) -> list[str]:
     out = []
     if not is_name(line.get("run"), 1000):
         out.append("run: the id of a run line is required")
@@ -217,7 +219,7 @@ def _check_score(line: Line) -> list[str]:
         out.append("sd: a number not below 0")
     if line.get("raw") is not None and not isinstance(line["raw"], dict):
         out.append("raw: an object")
-    if "setup" in line and not isinstance(line["setup"], dict):
+    if not recorded and "setup" in line and not isinstance(line["setup"], dict):
         out.append("setup: a JSON object")
     cost = line.get("cost")
     if cost is not None:
@@ -474,7 +476,7 @@ def read(files: Sequence[tuple[str, bytes]], attached: Attached) -> Snapshot:
             except ValueError as exc:
                 refuse(place, f"not a JSON line: {exc}")
                 continue
-            why = check_line(line)
+            why = check_line(line, recorded=True)
             if why:
                 ident = f" ({kind_of(line)} {line_id(line)!r})" if kind_of(line) else ""
                 refuse(place + ident, "; ".join(why))
@@ -579,7 +581,9 @@ def plan_append(snapshot: Snapshot, new: Sequence[Any], attached: Attached) -> t
     write: list[tuple[AppendItem, Line]] = []
     for line in new:
         kind = kind_of(line)
-        problems = check_line(line)
+        # For an occupied score ID the content comparison below decides whether this is a retry.
+        occupied = kind == "score" and isinstance(line.get("id"), str) and line["id"] in known
+        problems = check_line(line, recorded=occupied)
         if problems:
             ident = line_id(line) if kind else None
             items.append(AppendItem(kind, ident, "refused", "; ".join(problems)))

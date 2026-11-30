@@ -478,3 +478,35 @@ def test_show_works_with_the_fake_scorer(tmp_path, capsys):
     shell = Shell(build(home=tmp_path / "home"), capsys)
     shell.app.log.append([s for d in rows(shell) for s in d.scores])
     assert all(r["quality"] is not None for r in shell.json("score", "show")["runs"])
+
+
+def test_legacy_score_setup_replays_and_reserves_its_id(tmp_path, capsys):
+    home = tmp_path / "home"
+    app = build(home=home)
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    grades = [testing.a_score(f"grade{i}", f"row{i}", value=0.75, setup=setup)
+              for i, setup in enumerate((None, "reader-A"))]
+    assert app.log.append([testing.a_row(g["run"], experiment="exp-1", arm="old") for g in grades]).ok
+    log = home / "log"
+    (log / "legacy.jsonl").write_text("".join(json.dumps(g) + "\n" for g in grades))
+
+    def raw():
+        return {p.relative_to(log): p.read_bytes() for p in log.rglob("*") if p.is_file()}
+
+    before = raw()
+    reopened = Shell(build(home=home), capsys)
+    shown = reopened.json("score", "show", "--experiment", "exp-1")
+    assert [of_run(shown, g["run"])["quality"] for g in grades] == [0.75, 0.75]
+    assert lines(reopened) == grades
+    for grade in grades:
+        path = tmp_path / "submit.jsonl"
+        for line, status in [(grade, "unchanged"), ({**grade, "id": "fresh"}, "refused"),
+                             ({**grade, "value": 0.125, "setup": {}}, "refused")]:
+            path.write_text(json.dumps(line) + "\n")
+            item, = reopened.json("score", "add", path, code=int(status == "refused"))["lines"]
+            assert item["status"] == status
+            if line["id"] == "fresh":
+                assert "setup" in item["reason"]
+            elif status == "refused":
+                assert "different content" in item["reason"]
+    assert raw() == before
