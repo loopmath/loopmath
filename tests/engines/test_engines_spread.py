@@ -198,3 +198,40 @@ def test_a_score_one_float_step_off_an_end_counts_as_on_it():
         seen.append((goals.sure(engine, experiment, keys[1]), engine._belief().post.z.copy()))
     for sure, z in seen[1:]:
         assert sure == seen[0][0] and np.array_equal(z, seen[0][1]), (sure, seen[0][0], z - seen[0][1])
+
+
+def test_a_direct_pass_enters_a_mixed_frontier_fit_once_with_unit_weight(monkeypatch):
+    from loopmath.app import build
+    from loopmath.contracts import pipeline, testing
+    from loopmath.frontier.belief import AdaptiveBelief, RUN_VARIANCE, run_weight
+    from loopmath.score import JudgeScorer
+
+    app = build(use={"engine": FrontierEngine, "scorer": JudgeScorer})
+    testing.define(app, testing.a_truth(judges={"j1": builders.Reader()}), builders.Plan())
+    rows = [testing.a_row("pass", experiment="exp-1", arm="old", cost={"usd": 1},
+                          outcome={"accepted": True, "by": "j1", "observed_at": testing.AT}),
+            testing.a_score("grade-pass", "pass", value=0)]
+    # Distinct costs identify the rows at the input to the belief, including three qualities of 1.
+    for i, (value, sd) in enumerate([(0.6, 0.1)] * 6 + [(1.0, 0.0), (1.0, 0.35)], 2):
+        rows.extend([testing.a_row(f"r{i}", experiment="exp-1", arm="old", cost={"usd": i}),
+                     testing.a_score(f"s{i}", f"r{i}", value=value, sd=sd)])
+    assert app.log.append(rows).ok
+    look = pipeline.look(app, "exp-1")
+    observed = {}
+    add = AdaptiveBelief.add
+
+    def record(belief, s, t, quality, usd, weight):
+        observed.setdefault(belief, []).append((usd, quality, weight))
+        return add(belief, s, t, quality, usd, weight=weight)
+
+    monkeypatch.setattr(AdaptiveBelief, "add", record)
+    look.engine.normal([look.design.key_of("old")])
+    final = next(reversed(observed.values()))
+    assert sorted(usd for usd, _, _ in final) == list(range(1, 10))
+    fed = {usd: (quality, weight) for usd, quality, weight in final}
+    assert fed[1] == (1.0, 1.0)
+    assert look.scores.quality["r8"] == (1.0, 0.0) and look.scores.quality["r9"] == (1.0, 0.35)
+    spread = RUN_VARIANCE / fed[8][1]  # undo run_weight for the judge that stated zero sd
+    assert fed[8][1] > 1.0
+    assert fed[9][1] == pytest.approx(run_weight(0.35, spread))
+    assert all(fed[i][1] == pytest.approx(run_weight(0.1, spread)) for i in range(2, 8))

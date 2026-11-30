@@ -366,12 +366,14 @@ class RunRow:
     at: str | None = None
     usd_source: str | None = None
     usd_prices: str | None = None
+    direct_outcome: bool = False
 
 
 def run_rows(state: LoopState, result: Any, design: Any, experiment: Experiment) -> list[RunRow]:
     """One row per run the belief uses and that has a quality, by run id. Under the goal `cost_per_accepted` the
     quality is 1 for a run that is accepted and 0 for one that is not."""
     out = []
+    direct = {r["run"] for r in state.used if r.get("origin") == rd.DIRECT_OUTCOME}
     for ident, counted in sorted(state.counted.items()):
         if not counted.used or ident not in result.quality:
             continue
@@ -380,7 +382,8 @@ def run_rows(state: LoopState, result: Any, design: Any, experiment: Experiment)
         if experiment.goal.kind == "cost_per_accepted":
             value, sd = float(value >= experiment.goal.accept_at - 1e-12), 0.0
         out.append(RunRow(ident, design.key_of(run.arm), run.task, value, sd, run.usd, counted.block,
-                          NOT_ASKED not in counted.counts, run.chosen, run.at, run.usd_source, run.usd_prices))
+                          NOT_ASKED not in counted.counts, run.chosen, run.at, run.usd_source, run.usd_prices,
+                          direct_outcome=ident in direct))
     return out
 
 
