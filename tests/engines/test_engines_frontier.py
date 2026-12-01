@@ -12,7 +12,7 @@ from engine_worlds import full
 from loopmath.contracts import builders
 from loopmath.contracts.testing import EngineFullContract, EngineThinContract, a_truth
 from loopmath.engines import parts
-from loopmath.engines.frontier import FrontierEngine, content
+from loopmath.engines.frontier import FrontierEngine
 from loopmath.frontier.belief import RUN_VARIANCE, AdaptiveBelief, InertCost, run_weight
 from loopmath.frontier.misfit import Monitor
 from loopmath.frontier.model import N_EFFORT
@@ -120,7 +120,7 @@ def test_a_steady_score_is_read_closer_than_a_coin_toss():
     for run_sd in (0.02, 0.1, 0.2):
         engine, _, _ = filled(a_truth(run_sd=run_sd), lambda r, i: replace(r, quality_sd=0.0), blocks=20)
         sds.append(math.sqrt(engine.normal(["new"])[1][0, 0]))
-    tossed, _, _ = filled(change=lambda r, i: replace(r, quality=float(rng.random() < 0.5), quality_sd=0.0), blocks=20)
+    tossed, _, _ = filled(change=lambda r, i: replace(r, quality=float(rng.random() < 0.5), quality_sd=0.0, direct_outcome=True), blocks=20)
     sds.append(math.sqrt(tossed.normal(["new"])[1][0, 0]))
     assert sds == sorted(sds) and sds[0] < 0.6 * sds[1] and sds[2] < 0.6 * sds[3]
 
@@ -128,8 +128,8 @@ def test_a_steady_score_is_read_closer_than_a_coin_toss():
 def test_one_score_among_coin_tosses_changes_little():
     rng = np.random.default_rng(12)
     tossed = [float(rng.random() < 0.5) for _ in range(120)]
-    plain, _, _ = filled(change=lambda r, i: replace(r, quality=tossed[i], quality_sd=0.0), blocks=20)
-    mixed, _, _ = filled(change=lambda r, i: replace(r, quality=tossed[i] if i else 0.5, quality_sd=0.0), blocks=20)
+    plain, _, _ = filled(change=lambda r, i: replace(r, quality=tossed[i], quality_sd=0.0, direct_outcome=True), blocks=20)
+    mixed, _, _ = filled(change=lambda r, i: replace(r, quality=tossed[i] if i else 0.5, quality_sd=0.0, direct_outcome=bool(i)), blocks=20)
     for mine, theirs in zip(plain.normal(plain.keys), mixed.normal(plain.keys)):
         assert np.allclose(mine, theirs, atol=0.015)
 
@@ -172,18 +172,11 @@ def test_a_huge_sd_is_read():
         assert np.allclose(mine, theirs, rtol=0, atol=1e-6)
 
 
-def test_the_runs_of_a_pass_or_fail_log_are_weighed_by_the_plain_formula_to_the_bit(monkeypatch):
-    """One number at a time: for an array, the square of a number can differ from its power in the last bit."""
-    sds, fed, add = [0.2551, 0.0, 0.05, 0.3, 1.1], [], AdaptiveBelief.add
-
-    def watched(self, s, t, y, usd, probe=None, weight=1.0):
-        fed.append(weight)
-        add(self, s, t, y, usd, probe, weight)
-
-    monkeypatch.setattr(AdaptiveBelief, "add", watched)
-    engine, _, rows = filled(change=lambda r, i: replace(r, quality=float(i % 2), quality_sd=sds[i % len(sds)]))
-    engine.normal(engine.keys)
-    assert fed == [RUN_VARIANCE / (RUN_VARIANCE + r.quality_sd ** 2) for r in sorted(rows, key=content)]
+def test_each_grade_is_weighed_by_the_scalar_formula_to_the_bit():
+    """Array arithmetic can differ from this scalar weight in the last bit."""
+    for sd in (0.2551, 0.0, 0.05, 0.3, 1.1):
+        for spread in (RUN_VARIANCE, 1 / 12, 0.1):
+            assert run_weight(sd, spread) == RUN_VARIANCE / (spread + sd ** 2)
 
 
 def test_a_huge_sd_is_a_weight_near_zero():

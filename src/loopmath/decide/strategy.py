@@ -125,12 +125,19 @@ class Seen:
         return {c.name for c in self.experiment.candidates if c.joined}
 
     @cached_property
-    def lack(self) -> dict[str, int]:
-        """The candidates with fewer runs of their own than a verdict needs, and how many they lack. Runs that are planned
-        on count. One whose runs keep failing is not waited for."""
+    def deficits(self) -> dict[str, int]:
+        """Scores still needed for each verdict, counting pending runs as planned support."""
         need, on = self.experiment.min_runs, [self.key_of(key[0]) for key in self.pending]
-        lack = {n: need - goals.own_runs(self.engine, n) - on.count(self.key_of(n)) for n in self.names}
-        return {n: more for n, more in lack.items() if more > 0 and self.tries(n) < 2 * need}
+        return {n: max(0, need - goals.own_runs(self.engine, n) - on.count(self.key_of(n))) for n in self.names}
+
+    @cached_property
+    def lack(self) -> dict[str, int]:
+        """The candidates that still need scores and have another try under the ordinary retry limit."""
+        return {n: more for n, more in self.deficits.items() if more and self.tries_left(n) > 0}
+
+    def tries_left(self, name: str) -> int:
+        """How many new keys this candidate can still try. Closed keys already count outstanding takes."""
+        return 2 * self.experiment.min_runs - self.tries(name)
 
     def tries(self, name: str) -> int:
         """How many keys of the search a candidate has had."""

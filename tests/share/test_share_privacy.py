@@ -42,7 +42,7 @@ def test_session_ids_and_shas_are_hashed_even_where_identifiers_pass():
         attempt["effort"] = sha.upper()
     doc["nodes"][0]["kind"] = sha[:40]
     reduced = reduce_run(doc, salt=b"k" * 32, evidence=outcome_evidence(doc, run_rule(doc), now=NOW),
-                         rule=run_rule(doc))
+                         rule=run_rule(doc), subtypes="guess")
     text = json.dumps(reduced).lower()
     assert sha not in text and session not in text
     assert reduced["run"]["task"]["subtype"].startswith("payments/h_")
@@ -51,11 +51,11 @@ def test_session_ids_and_shas_are_hashed_even_where_identifiers_pass():
 
 
 @pytest.mark.parametrize("subtype", ["payments/webhooks", "ahc/ahc001", "infra/ci/linux/arm64", "docs"])
-def test_a_category_subtype_stays_readable(subtype):
+def test_guess_keeps_a_short_category_subtype_readable(subtype):
     doc = planted_docs()[0]
     doc["run"]["task"]["subtype"] = subtype
     rule = run_rule(doc)
-    reduced = reduce_run(doc, salt=b"k" * 32, evidence=outcome_evidence(doc, rule, now=NOW), rule=rule)
+    reduced = reduce_run(doc, salt=b"k" * 32, evidence=outcome_evidence(doc, rule, now=NOW), rule=rule, subtypes="guess")
     assert reduced["run"]["task"]["subtype"] == subtype
 
 

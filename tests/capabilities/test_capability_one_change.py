@@ -90,10 +90,8 @@ def test_3_a_loss_at_the_margin_is_adopted_far_less_often_than_no_loss(make_app)
 
 @pytest.mark.capability(stage=3, station="errors, for the table of lines")
 def test_3_a_loss_at_the_margin_is_seldom_adopted(make_app):
-    """The cheaper candidate is exactly the margin worse. `goals.meets` counts that as within the margin, and on the
-    draws of a belief the two readings never differ. Here its adoption counts as wrong: this truth is the limit of
-    the candidates that are worse than the margin, where a wrong adoption is most likely, so a rate that holds here
-    holds for all of them. The table of lines was tuned on this truth."""
+    """The historical calibration counted equality as outside the margin. This check measures the adoption
+    frequency on that same planted boundary. A cheaper candidate there meets the current inclusive goal."""
     found = paths(make_app, cheaper(0.4), lambda _: Plan(goal=CHEAPER, budget=SIZE))
     assert adopted(found) <= at_most(0.064, PATHS)
 

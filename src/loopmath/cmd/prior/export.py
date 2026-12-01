@@ -7,10 +7,12 @@ from typing import Any
 
 def add(group: Any) -> None:
     """Add the command."""
-    parser = group.command("export", run, "write your runs as a file to share, with no text, names or paths in it")
+    parser = group.command("export", run, "write the shareable fields of your runs to a file")
     to = parser.add_mutually_exclusive_group(required=True)
     to.add_argument("--out", metavar="FILE", help="the file to write: plain JSON for .json, else packed with gzip")
     to.add_argument("--preview", action="store_true", help="print what the file would hold, and write nothing")
+    parser.add_argument("--subtypes", choices=("hash", "guess", "full"), default="hash",
+                        help="slash labels: hash the whole label (default), guess which parts to hide, or share it all")
     parser.add_argument("--since", metavar="TIME", help="only runs from then on: 36h, 90d, 12w or a date")
 
 
@@ -36,7 +38,7 @@ def run(args: Any, app: Any) -> int:
         raise Stop(str(exc), getattr(exc, "exit_code", EXIT_USER)) from None
     pipeline.refresh(app)
     try:
-        held, left = shared.share_out(app.store.runs(None), app.home, since, at)
+        held, left = shared.share_out(app.store.runs(None), app.home, since, at, subtypes=args.subtypes)
     except ValueError as exc:
         raise Stop(str(exc)) from None
     if args.preview:
@@ -46,7 +48,8 @@ def run(args: Any, app: Any) -> int:
     text = [f"{counted(runs, 'run')} written to {out} as {source}"]
     text += [f"left out: {', '.join(f'{n} {why}' for why, n in sorted(left.items()))}"] if left else []
     text += ["It holds task types, workflows, settings, tokens, dollars and outcomes. Repositories, tasks and runs are "
-             "hashed, and there are no titles, paths, commands or sessions.",
-             f"Look at it before you send it: prior export --preview{' --since ' + args.since if args.since else ''}"]
+             "hashed. Slash labels use the selected subtype mode.",
+             f"Look at it before you send it: prior export --preview --subtypes {args.subtypes}"
+             f"{' --since ' + args.since if args.since else ''}"]
     return emit(args, {"schema": "loopmath.prior_export/1", "out": str(out), "source": source,
                        "created_at": held["created_at"], "runs": runs, "left_out": left}, "\n".join(text))

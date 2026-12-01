@@ -23,6 +23,12 @@ def span(mean: float, variance: float) -> dict[str, float]:
     return {"mean": mean, "lo": mean - _Z * sd, "hi": mean + _Z * sd}
 
 
+def quality_span(mean: float, variance: float) -> dict[str, float]:
+    """The displayed interval of an absolute quality on its 0 to 1 scale."""
+    interval = span(mean, variance)
+    return {**interval, "lo": min(1.0, max(0.0, interval["lo"])), "hi": min(1.0, max(0.0, interval["hi"]))}
+
+
 def rows(experiment: Experiment, state: LoopState) -> dict[str, RunRow]:
     """The scored runs on the search tasks, by run id, as the engine took them."""
     tasks = set(experiment.tasks)

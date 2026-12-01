@@ -57,7 +57,11 @@ class Loop:
             assert price <= left["usd_left"] + 1e-9
         assert (answer["price_usd"]["usd"] is None) == (answer["price_usd"]["why"] is not None)
         capped = seen.experiment.goal.cost_cap_usd is not None
-        assert (answer["value"]["usd"] is None or capped) == (answer["value"]["why"] is not None)
+        why = answer["value"]["why"]
+        if answer["value"]["usd"] is None or capped:
+            assert why
+        elif why:
+            assert "missing runs" in why and "allows a verdict" in why
         assert answer["value"]["usd"] is None or seen.experiment.usd_per_point is not None
         assert set(answer["rests_on"]["candidates"]) == set(seen.experiment.names)
         assert answer["spent"] == answers.spent_of(seen.state)

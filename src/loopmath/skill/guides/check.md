@@ -36,7 +36,7 @@ The goal says what better means. There are three:
 | `goal.kind` | Asks |
 |---|---|
 | `best_under_cost` | the highest score; with `cost_cap_usd`, among those whose run costs at most that |
-| `cheapest_within_margin` | the cheapest that is worse than the base by less than `margin`, in the units of the score |
+| `cheapest_within_margin` | the cheapest whose score is within `margin` of the base or better, in the units of the score |
 | `cost_per_accepted` | the lowest dollars for each accepted result; a run is accepted at `accept_at` or better: at or above it when higher is better, at or below it when the score says `"better": "lower"` |
 
 Defining the same file again changes nothing. Another file under the same id is refused: give it an id of its own.

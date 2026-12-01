@@ -3,7 +3,7 @@
 The reduction is an allowlist: every shared document is built
 fresh from the fields named below, so a field this module does not name never
 leaves. Identifier-like strings pass through only when they look like
-identifiers; anything else becomes a salted hash label. Repo, task, run and
+identifiers. Slash subtypes use the sender's chosen mode. Other free text becomes a salted hash label. Repo, task, run and
 slate ids are always salted hashes. The salt is a per-store secret
 (`$LOOPMATH_HOME/share/salt`), so two shares from one store agree
 and nobody can reverse a hash by trying names. Timestamps are not shared.
@@ -42,7 +42,7 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,63}\Z")
 LOCATOR_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![0-9a-f])[0-9a-f]{40}(?:[0-9a-f]{24})?(?![0-9a-f])", re.I)
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 CFG_RE = re.compile(r"cfg_[0-9a-f]{12}\Z")
-# A subtype is a short category path such as `payments/webhooks`; anything that reads as a file path is hashed whole.
+# In guess mode a subtype can be a short category path. Apparent file paths are hashed whole.
 MAX_SUBTYPE_DEPTH = 4
 _PATH_ROOTS = frozenset({"users", "home", "volumes", "mnt", "private", "tmp", "var"})
 _DRIVE_RE = re.compile(r"[A-Za-z]:(\Z|[\\/])")
@@ -147,8 +147,9 @@ def org_hash(salt: bytes, org: str | None) -> str:
 class _Reducer:
     """Builds one shared run. Node and attempt ids are renumbered per run (`n1`, `a1`)."""
 
-    def __init__(self, salt: bytes):
+    def __init__(self, salt: bytes, subtypes: str):
         self.salt = salt
+        self.subtypes = subtypes
         self.nodes: dict[str, str] = {}
         self.attempts: dict[str, str] = {}
 
@@ -164,9 +165,11 @@ class _Reducer:
         return table.setdefault(str(value), f"{prefix}{len(table) + 1}")
 
     def subtype(self, value: Any) -> str | None:
-        """Identifier segments stay plain; a path-like value becomes one hash, so no part of it leaves."""
+        """Apply the sender's choice to a slash label. Other labels keep their usual reduction."""
         if not isinstance(value, str) or not value:
             return None
+        if "/" in value and self.subtypes != "guess":
+            return value if self.subtypes == "full" else hashed(self.salt, "h", value)
         if is_pathlike(value):
             return hashed(self.salt, "h", value)
         return "/".join(self.token(seg) for seg in value.split("/"))
@@ -404,9 +407,9 @@ def run_rule(doc: dict) -> AcceptanceRule:
     return resolve_rule(doc)
 
 
-def reduce_run(doc: dict, *, salt: bytes, evidence: Evidence, rule: AcceptanceRule) -> dict:
+def reduce_run(doc: dict, *, salt: bytes, evidence: Evidence, rule: AcceptanceRule, subtypes: str = "hash") -> dict:
     """One OCP v0.3 run document reduced to the fields spec 03 section 7 keeps."""
-    r = _Reducer(salt)
+    r = _Reducer(salt, subtypes)
     run = doc.get("run") or {}
     nodes = [r.node(n) for n in _list(doc.get("nodes")) if isinstance(n, dict) and n.get("id") is not None]
     attempts = [r.attempt(a) for a in _list(doc.get("attempts"))
@@ -457,7 +460,7 @@ def _scores(r: _Reducer, evidence: Evidence, signals: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- the share object
 def build_share(docs: Iterable[dict], *, salt: bytes, org: str | None, evidence_fn: EvidenceFn,
-                since: _dt.datetime | None, now: _dt.datetime) -> tuple[dict, dict[str, int]]:
+                since: _dt.datetime | None, now: _dt.datetime, subtypes: str = "hash") -> tuple[dict, dict[str, int]]:
     """The `loopmath.share/1` object, and the runs left out counted by reason.
 
     `evidence_fn(doc, rule, now=now)` is the outcome function (spec 03 section 5),
@@ -485,7 +488,7 @@ def build_share(docs: Iterable[dict], *, salt: bytes, org: str | None, evidence_
         except Exception:  # noqa: BLE001 - one unreadable run is counted, not fatal
             skip("outcome unreadable")
             continue
-        runs.append(reduce_run(doc, salt=salt, evidence=evidence, rule=rule))
+        runs.append(reduce_run(doc, salt=salt, evidence=evidence, rule=rule, subtypes=subtypes))
     runs.sort(key=lambda d: d["run"]["id"])
     obj = {
         "schema": SCHEMA,

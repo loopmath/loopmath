@@ -55,7 +55,7 @@ def _configs(engine: Any, names: dict[str, list[str]]) -> list[dict[str, Any]]:
         cost = {k: {"mean": float(c), "lo": float(lo[i]), "hi": float(hi[i])}
                 for i, (k, c) in enumerate(zip(priced, engine.c(priced)))}
     return [{"name": names[key][0], "pooled_with": names[key][1:], "parts": dict(engine.design.parts.get(key) or {}),
-             "base": False, "listed": True, "quality": shown.span(float(mean[i]), float(cov[i][i])),
+             "base": False, "listed": True, "quality": shown.quality_span(float(mean[i]), float(cov[i][i])),
              "cost_usd": cost.get(key), "own_runs": int(support[key]["own_runs"]),
              "priced_runs": int(support[key]["own_priced_runs"]), "support": dict(support[key]), "sure": None,
              "misfit": engine.misfit(key)} for i, key in enumerate(keys)]

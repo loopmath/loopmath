@@ -151,8 +151,7 @@ class AdaptiveBelief:
         scores, scoring sds, each run's variance and the weight actually used in the posterior.
 
         A spread that is too small makes a wrong verdict, and one that is too large only costs runs. So a setting has
-        the spread its own runs show (with the one that all runs show together, as one run more), and never less than
-        that of all. Each is the mean of a variance that is not known: the sum of squares by two degrees of freedom
+        the spread its own runs show, with one observation of variance 1/12. The pooled spread is its lower bound. Each is the mean of a variance that is not known: the sum of squares by two degrees of freedom
         fewer. With too few runs for that it is the largest there is.
 
         Each residual counts for the share of it that the fit has not taken up, and a score with a large sd for little:
@@ -172,7 +171,7 @@ class AdaptiveBelief:
             return seen / max(freedom, seen / RUN_VARIANCE)
 
         shared = shown(s >= 0, SPREAD_START)
-        return np.maximum([shown(s == i, shared) for i in range(self.S)], shared)
+        return np.maximum([shown(s == i, SPREAD_START) for i in range(self.S)], shared)
 
     # ---- reading the success model
 

@@ -72,7 +72,7 @@ def test_every_config_is_shown_with_its_quality_its_cost_and_its_support():
     for i, (name, c) in enumerate(held.items()):
         half = 1.6448536269514722 * math.sqrt(cov[i][i])
         assert (c["quality"]["mean"], c["quality"]["lo"], c["quality"]["hi"]) == \
-            (pytest.approx(mean[i]), pytest.approx(mean[i] - half), pytest.approx(mean[i] + half))
+            (pytest.approx(mean[i]), pytest.approx(max(0.0, mean[i] - half)), pytest.approx(min(1.0, mean[i] + half)))
         assert c["support"] == engine.support(name) and c["own_runs"] == c["support"]["own_runs"] == 6
         assert c["priced_runs"] == c["support"]["own_priced_runs"]
         if name != "unpriced":
@@ -178,3 +178,15 @@ def test_the_application_gives_no_engine_yet():
     app = an_app()
     report = pipeline.describe_answer(app, None)
     assert report["candidates"] == [] and report["numbers"]["experiments"] and more(report) == ""
+
+
+def test_one_run_shows_a_quality_interval_inside_the_scale():
+    truth = testing.a_truth(tasks={"one": 0.0})
+    engine = over_everything(truth, Plan(id="all", blocks=1))
+    keys = sorted(engine.keys)
+    means = np.array([0.855, 0.145])
+    engine.normal = lambda keys: (means, np.eye(len(keys)) * (0.325 / 1.6448536269514722) ** 2)
+    held = entries(report_on(an_app(), engine))
+    for name, lo, hi, mean in zip(keys, (0.53, 0.0), (1.0, 0.47), means):
+        assert held[name]["own_runs"] == 1
+        assert held[name]["quality"] == pytest.approx({"mean": mean, "lo": lo, "hi": hi})

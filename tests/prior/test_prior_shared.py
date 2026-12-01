@@ -555,3 +555,22 @@ def test_text(shell, docs):
     for name in ("import", "remove", "export"):
         said = shell("prior", name, "--help")
         assert all(o in said for o in ("--json", "--home", "--log"))
+
+
+def test_both_exports_use_the_selected_subtype_mode(shell, docs, monkeypatch):
+    labels = ("configs/release.toml", "tests/unit", "/private/example", "unit")
+    source = copy.deepcopy(docs[:len(labels)])
+    for doc, label in zip(source, labels):
+        doc["run"]["task"]["subtype"] = label
+    monkeypatch.setattr(shell.app.store, "runs", lambda experiment: iter(source))
+    salt = export.load_salt(shell.app.home)
+    hashed = [export.hashed(salt, "h", label) for label in labels[:-1]] + ["unit"]
+    for args, expected in [((), hashed), (("hash",), hashed),
+                           (("guess",), [*labels[:2], hashed[2], "unit"]), (("full",), labels)]:
+        option = ("--subtypes", *args) if args else ()
+        preview = shell.json("prior", "export", "--preview", *option)
+        out = shell.folder / "out.json"
+        shell.json("prior", "export", "--out", out, *option)
+        for share in (preview, json.loads(out.read_bytes())):
+            assert sorted(r["run"]["task"]["subtype"] for r in share["runs"]) == sorted(expected)
+    assert [d["run"]["task"]["subtype"] for d in source] == list(labels)

@@ -67,8 +67,8 @@ def grid(models=MODELS, efforts=EFFORTS, columns=True):
     if columns:
         design = with_columns(design, "k0", {k: dict(a.parts) for k, a in arms.items()})
         assert len(design.columns) == len(models) + len(efforts) - 2  # a main effect each, and nothing more
-    rows = [RunRow(run, f"k{s}", f"t{t}", float(passed), 0.0, usd, f"t{t}#1", True) for run, s, t, passed, usd in data()
-            if s < len(settings)]
+    rows = [RunRow(run, f"k{s}", f"t{t}", float(passed), 0.0, usd, f"t{t}#1", True, direct_outcome=True)
+            for run, s, t, passed, usd in data() if s < len(settings)]
     return experiment, design, rows, settings
 
 
