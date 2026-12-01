@@ -391,7 +391,9 @@ def test_the_forms_of_an_outcome_the_files_guide_shows(tmp_path):
     words = page("files")
     assert '`{"score": 0.62, "scale": "fraction", "scores": {"speed": 0.4}}`' in words
     assert "`scores` with no `score` is refused" in words
-    assert '`{"accepted": true}`, a pass or fail, read as 1 or 0, by the judge `outcome`' in words
+    assert '`{"accepted": true}` or `{"accepted": false}` records a direct pass or fail.' in words
+    assert 'When selected, it counts as one observed run with zero scoring error.' in words
+    assert 'The experiment must list its source, which is `by` when given and `outcome` otherwise.' in words
     assert '"by": "ci"' not in words
     home = tmp_path / "home"
     runs = define(home, experiment())[:4]

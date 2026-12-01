@@ -72,12 +72,13 @@ ran 8: written 8, unchanged 0, refused 0
 ran 8: written 8, unchanged 0, refused 0
 ran 8: written 8, unchanged 0, refused 0
 ran 2: written 2, unchanged 0, refused 0
+ran 8: written 8, unchanged 0, refused 0
 stop: adopt cand
 ```
 
 Two runs crashed on the way. Their rows say `failed`, and `next` handed out each of their keys again, with
 `replaces` naming the run that failed. One run lost its usage record, so its dollars are null. The loop stops
-after 26 of the 40 runs the budget allows, because the answer is sure enough. Ask `next` what it says now:
+after 34 of the 40 runs the budget allows, because the answer is sure enough. Ask `next` what it says now:
 
 ```sh
 loopmath next --experiment plan-first
@@ -90,17 +91,17 @@ action      stop
 verdict     adopt
 candidate   cand
 goal        a higher quality than base
-sure        0.983 (needed: 0.968)
+sure        0.997 (needed: 0.968)
 holds for   the 8 search tasks of the experiment
-grounds     the chance that cand has a higher quality than base is 0.983, and 0.9684 is needed
+grounds     the chance that cand has a higher quality than base is 0.997, and 0.9684 is needed
 checked     quality
 not checked cost: the goal does not read it, fit: the engine does not check whether its model fits
 rests on
-  base: 12 runs of its own (11 with dollars)
-  cand: 12 runs of its own (12 with dollars)
+  base: 16 runs of its own (15 with dollars)
+  cand: 16 runs of its own (16 with dollars)
   other runs: 2 replaced
-spent       3.485 USD on runs, 0 USD on judging, and 1 runs with unknown dollars
-left        14 of 40 runs
+spent       4.647 USD on runs, 0 USD on judging, and 1 runs with unknown dollars
+left        6 of 40 runs
 fit         frontier, quick
 answer      ans_...
 as of       log sha256:..., prices ..., loopmath ...
@@ -125,7 +126,7 @@ loopmath record add runs.jsonl
 
 <!-- output -->
 ```text
-written 0, unchanged 26, refused 0
+written 0, unchanged 34, refused 0
 ```
 
 The verdict is advice. Write what you decided, with the answer you acted on:
@@ -150,7 +151,7 @@ One row is one run, written once, when the run has ended. This is the first row 
 [`runs.jsonl`](examples/integration/runs.jsonl):
 
 ```json
-{"schema": "loopmath.harness-runs/0.1", "id": "run_16110ba45751", "experiment": "plan-first", "task_id": "dedupe-rows", "arm": "base", "pair": "dedupe-rows#1", "chosen": {"by": "plan", "p": null, "predicted": null}, "status": "done", "outcome": {"score": 0.625, "scale": "fraction"}, "cost": {"usd": 0.144}, "started_at": "2026-11-02T10:14:32+00:00", "ended_at": "2026-11-02T10:18:35+00:00"}
+{"schema": "loopmath.harness-runs/0.1", "id": "run_12baa7f7da96", "experiment": "plan-first", "task_id": "merge-configs", "arm": "cand", "pair": "merge-configs#2", "chosen": {"by": "plan", "p": null, "predicted": null}, "status": "done", "outcome": {"score": 0.8125, "scale": "fraction"}, "cost": {"usd": 0.1923}, "started_at": "2026-11-02T16:17:25+00:00", "ended_at": "2026-11-02T16:21:51+00:00"}
 ```
 
 - `id`, `experiment`, `task_id`, `arm`, `pair` and `chosen` are copied from the run that `next` handed out, and so
@@ -202,7 +203,7 @@ score lines with `loopmath score add FILE`. While scores are out, `next` may han
 
 A correction is a score line on the same run, with `replaces` naming the reading it corrects, and with that
 reading's `call`, `rubric` and `criterion` when it has them. A score that came on the row has none of them, and
-has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the example's first row from 0.625 to 0.75:
+has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the base run on `dedupe-rows` in pair `dedupe-rows#1` from 0.625 to 0.75:
 
 ```json
 {"schema": "loopmath.log/0.1", "kind": "score", "id": "s-fix-run_16110ba45751", "run": "run_16110ba45751", "judge": "outcome", "name": "quality", "value": 0.75, "scale": "fraction", "at": "2026-11-03T09:00:00+00:00", "replaces": "run_16110ba45751#outcome/outcome/quality"}

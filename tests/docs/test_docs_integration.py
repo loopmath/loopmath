@@ -154,7 +154,7 @@ def test_the_shown_output_check_holds_a_line_to_its_text():
 def test_the_example_log_is_what_the_commands_write_byte_for_byte(walk):
     assert (walk.work / "runs.jsonl").read_bytes() == (EX / "runs.jsonl").read_bytes()
     rows = [json.loads(line) for line in (EX / "runs.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert len(rows) == 26 == len(list((walk.work / "out" / "results").glob("*.json")))
+    assert len(rows) == 34 == len(list((walk.work / "out" / "results").glob("*.json")))
     assert sum(row["status"] == "failed" for row in rows) == 2 == sum("replaces" in row for row in rows)
     assert sum(row["cost"]["usd"] is None for row in rows) == 1
 
@@ -163,8 +163,8 @@ def test_the_loop_ends_with_the_verdict_the_guide_says(walk):
     answer = json.loads(run_line("loopmath next --experiment plan-first --json", walk.work, walk.home)[1])
     assert answer["action"] == "stop"
     assert (answer["stop"]["verdict"], answer["stop"]["candidate"]) == ("adopt", "cand")
-    assert "after 26 of the 40 runs" in " ".join(TEXT.split())
-    assert answer["budget"]["runs_left"] == 14
+    assert "after 34 of the 40 runs" in " ".join(TEXT.split())
+    assert answer["budget"]["runs_left"] == 6
 
 
 def test_the_loop_started_again_makes_no_run_and_the_adapter_gives_the_same_rows(walk):
