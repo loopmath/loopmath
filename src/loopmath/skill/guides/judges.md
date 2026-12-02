@@ -30,7 +30,7 @@ A study comes into the log from a folder:
 | `scores.jsonl` | one reading per line: run, judge, criterion, value, call |
 | `pairs.jsonl` | comparisons of two runs, when judges compared |
 | `items.jsonl` | check items per case, when the rubric has them |
-| `value.json` | what a gain on each criterion is worth, for `score trust` and `score steps` |
+| `value.json` | weights on final components and gates on scored steps, for `score trust` and `score steps` |
 
 For a script, use `"kind": "program"` in `judges.json` and `"by": "program"` on a score line. Both inputs accept `command` as an alias. Exported study files use `"kind": "command"`, and the log records `"by": "program"`.
 
@@ -70,7 +70,7 @@ loopmath score steps judges-1
 - `score trust`: each arm's value and its chance to pass its gates, with intervals.
 - `score steps`: which step of a pipeline drives the final value.
 
-Both read the value file the study came with. Give another with `--value FILE`.
+Both read the value file the study came with. Give another with `--value FILE`. Put weights on components scored at `final`. Keep earlier readings for `score steps` to relate to the final output. If a poor earlier result makes the output unacceptable, add a gate with that `step` and `component`. A failed gate gives the run `gated_value` (default 0), so a step can then raise value even when final quality stays the same.
 
 ## 4. What a person should score next
 

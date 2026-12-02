@@ -136,6 +136,36 @@ def test_trust_is_the_value_report_without_its_verdict(shell, blind, capsys):
     assert said["inputs"] == today["inputs"]
 
 
+def test_earlier_step_is_a_predictor_or_an_acceptance_gate(shell, tmp_path):
+    folder = simulated("steps-swap", tmp_path / "study", inputs=3)
+    shell.json("study", "import", folder, "--study", "s", "--allow-simulated")
+    quick_fit(shell, "s", truth_of(folder), n_draws=8, posterior_sd=0.0)
+    path = tmp_path / "what-counts.json"
+    path.write_text(json.dumps({"schema": C.SCHEMA_VALUE, "weights": {"structure": 1}}))
+    for command in ("steps", "trust"):
+        shell(command, "s", "--value", path, code=1)
+        assert "what-counts.json: weights.structure" in shell.err
+        assert "draft" in shell.err and "drop" in shell.err and "gate" in shell.err
+
+    spec = {"schema": C.SCHEMA_VALUE, "weights": {"depth": 1}, "objective": {"kind": "best_value",
+                                                                             "reference": "baseline"}}
+    path.write_text(json.dumps(spec))
+    final = shell.json("steps", "s", "--value", path)
+    spec["gates"] = [{"step": "draft", "component": "structure", "at_least": 5}]
+    path.write_text(json.dumps(spec))
+    gated = shell.json("steps", "s", "--value", path)
+    trust = shell.json("trust", "s", "--value", path)
+    assert trust["weights"] == gated["weights"] == {"final/depth": 1}
+    assert trust["gates"] == gated["gates"] == [{"dimension": "draft/structure", "threshold": 0.5}]
+    for report, direct in ((final, False), (gated, True)):
+        swap = next(row for row in report["measured"] if row["step"] == "draft" and row["against_reference"])
+        assert abs(swap["components"][0]["reported"]["mean"]) < 1e-6
+        assert (swap["value"]["mean"] > 0.01) == direct
+    arms = {row["arm"]: row for row in trust["arms"]}
+    assert arms["draft-strong"]["p_pass"]["mean"] > arms["baseline"]["p_pass"]["mean"]
+    assert arms["draft-strong"]["value"]["mean"] > arms["baseline"]["value"]["mean"]
+
+
 def test_the_names_that_a_person_gave_stay(shell, tmp_path):
     folder = tmp_path / "study"
     shutil.copytree(SMALL, folder)

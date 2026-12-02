@@ -224,6 +224,31 @@ The run then counts once, with 0.75, and its dollars once. `loopmath score show 
 the id of every reading. Never record a second row to correct a score: a row with a new id is another run, and
 counts the run and its dollars twice.
 
+## What an earlier step is worth in a judge study
+
+In a judge study's `value.json`, each weight names a component scored on the `final` step. To see whether
+draft coverage helps the final answer, weight final answer quality and keep the coverage readings on `draft`.
+Leave coverage out of `weights`. `loopmath score steps` can still use those readings to show how draft
+quality relates to the result. If coverage also matters in the delivered answer, score it on `final` as well.
+A weight on that shared name uses the final reading.
+
+Use a gate when an output is unacceptable unless the draft meets a minimum. Suppose `quality` on `final` and
+`coverage` on `draft` both use a fraction scale. This value file requires draft coverage of at least 0.8:
+
+<!-- value.json -->
+```json
+{
+  "schema": "loopmath.eval-value/1",
+  "weights": {"quality": 1},
+  "gates": [{"step": "draft", "component": "coverage", "at_least": 0.8}],
+  "gated_value": 0
+}
+```
+
+For a final quality of 0.9, draft coverage of 0.75 gives value 0. At coverage 0.8 the same answer is worth
+0.9. `loopmath score trust` reports each arm's value and chance of passing. With this gate,
+`loopmath score steps` can credit a draft change for raising value even when final answers are equally good.
+
 ## Several runners
 
 Two runners that ask `next` at the same time get the same runs. To share the work, each takes its runs:

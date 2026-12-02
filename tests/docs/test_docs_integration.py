@@ -36,6 +36,7 @@ from loopmath import cmd
 from loopmath.app import build
 from loopmath.contracts.lines import check_line
 from loopmath.eval import contracts as C
+from loopmath.eval.quality import compile_value
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs" / "integration.md"
@@ -180,12 +181,20 @@ def test_the_loop_started_again_makes_no_run_and_the_adapter_gives_the_same_rows
 def test_json_examples_match_the_files_they_describe():
     rows = {json.loads(line)["id"]: line for line in (EX / "runs.jsonl").read_text(encoding="utf-8").splitlines()}
     found = [(mark, body) for language, mark, body in blocks() if language == "json"]
-    assert len(found) == 4
+    assert len(found) == 5
     for mark, body in found:
         line = json.loads(body)
         if mark == "<!-- judges.json -->":
             [script] = C.validate_judges(line)["judges"]
             assert script["kind"] == "command"
+        elif mark == "<!-- value.json -->":
+            rubric = C.validate_rubric({"schema": C.SCHEMA_RUBRIC, "id": "answer", "version": "1",
+                                        "steps": ["draft", "final"], "components": [
+                                            {"id": "coverage", "scale": {"kind": "fraction"}, "applies_to": ["draft"]},
+                                            {"id": "quality", "scale": {"kind": "fraction"}}]})
+            value = compile_value(C.validate_value(line), C.dimensions(rubric))
+            assert value.gate_labels == ["draft/coverage"]
+            assert value.value([[0.75, 0.9], [0.8, 0.9]]).tolist() == [0, 0.9]
         elif line.get("kind") == "score":
             assert line["run"] in rows and check_line(line) == [], check_line(line)
         else:

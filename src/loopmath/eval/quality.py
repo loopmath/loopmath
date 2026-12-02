@@ -239,14 +239,26 @@ def compile_value(value: dict, dims: Sequence[dict], file: str = "value.json") -
 
     `dims` is `contracts.dimensions(rubric)` or the `dimensions` member of a fit; an entry with
     `"relative": true` cannot carry a gate. Refused, each by path: a weight or gate on an unknown
-    component, a threshold off the component's scale, a gate on a relative dimension, and a weight on
-    `overall` mixed with weights on criteria."""
+    component, a weight on an earlier step, a threshold off the component's scale, a gate on a relative
+    dimension, and a weight on `overall` mixed with weights on criteria."""
     by_id = {dim["id"]: n for n, dim in enumerate(dims)}
     weights = np.zeros(len(dims))
     roles = set()
     for name, weight in value["weights"].items():
         d = by_id.get(dimension_id(FINAL, name))
         if d is None:
+            earlier = [dim for dim in dims if dim["component"] == name]
+            if earlier:
+                steps = ", ".join(dim["step"] for dim in earlier)
+                problem = f'weights apply to final output. "{name}" is available only on earlier steps ({steps})'
+                fix = ("drop this weight and weight the final output you care about. "
+                       "eval steps can still use the earlier readings to explain final value. ")
+                if all(dim.get("relative") for dim in earlier):
+                    fix += "A step measured only by comparisons needs absolute scores before it can carry a gate."
+                else:
+                    fix += ("Use a step gate only if falling below a bar makes the output unacceptable. "
+                            "That gate makes the step affect value even when final quality stays the same.")
+                raise ContractError(file, f"weights.{name}", problem, fix, "unknown_component")
             raise ContractError(file, f"weights.{name}", f'unknown final component "{name}"',
                                 "weight a component that applies to the final step", "unknown_component")
         weights[d] = weight

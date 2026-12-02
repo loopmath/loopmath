@@ -3,6 +3,7 @@
 ## 0.5.1 (unreleased)
 
 - Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. The input commands also accept `command`. The log records `program` and exported studies use `command`.
+- When a value weight names a component available only on earlier steps, `score trust` and `score steps` name those steps. Drop the weight to study how the step relates to final quality. Use a gate when a poor earlier result makes the output unacceptable.
 
 ## 0.5.0 (not released yet)
 

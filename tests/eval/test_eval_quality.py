@@ -157,6 +157,23 @@ def test_value_file_is_refused_against_the_dimensions(members, message, code):
     assert str(caught.value) == message and caught.value.code == code
 
 
+@pytest.mark.parametrize("weight", [0, 1])
+def test_earlier_weight_names_all_its_steps_and_preserves_final_lookup(weight):
+    dims = [dict(BY["draft/clarity"], id="outline/clarity", step="outline"), *DIMS]
+    both = Q.compile_value(_value(weights={"clarity": 1}), dims)
+    assert [d["id"] for d, w in zip(dims, both.weights) if w] == ["final/clarity"]
+    earlier = [d for d in dims if d["id"] != "final/clarity"]
+    with pytest.raises(C.ContractError) as caught:
+        Q.compile_value(_value(weights={"clarity": weight}), earlier, "choice.json")
+    err = caught.value
+    assert (err.file, err.where, err.code) == ("choice.json", "weights.clarity", "unknown_component")
+    assert "outline" in err.problem and "draft" in err.problem
+    assert "drop" in err.fix and "gate" in err.fix and "final quality stays the same" in err.fix
+    relative = [dict(d, relative=True) for d in earlier]
+    with pytest.raises(C.ContractError, match="needs absolute scores"):
+        Q.compile_value(_value(weights={"clarity": weight}), relative)
+
+
 def test_gate_on_a_relative_dimension_is_refused():
     dims = [dict(d, relative=d["id"] == "final/overall") for d in DIMS]
     with pytest.raises(C.ContractError) as caught:

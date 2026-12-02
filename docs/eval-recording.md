@@ -1165,7 +1165,7 @@ is in [eval.md](eval.md).
 | Member | Type | Required | Meaning |
 |---|---|---|---|
 | `schema` | text | yes | `loopmath.eval-value/1` |
-| `weights` | object | one weight or one gate at least | A weight, 0 or more, per component id. |
+| `weights` | object | one weight or one gate at least | A weight, 0 or more, per component id on the `final` step. A gate can set a minimum on an earlier step. |
 | `gates` | list | one weight or one gate at least | The components an output must pass. |
 | `gates[].component` | id | yes | The component. |
 | `gates[].at_least` | number or level | no | The threshold on the component's own scale. Not needed for a `binary` component. |
