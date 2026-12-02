@@ -376,7 +376,7 @@ def validate_judges(obj: Any, file: str = "judges.json") -> dict:
                              "missing_member")
             row["model"] = _model(c, judge["model"], f"{w}.model", provider=True)
         elif judge.get("model") is not None:
-            raise c.fail(f"{w}.model", f'a judge of kind "{row["kind"]}" has a model',
+            raise c.fail(f"{w}.model", f'a judge of kind "{kind}" has a model',
                          'remove it, or set kind to "model"', "judge_model")
         for name in ("effort", "prompt"):
             if judge.get(name) is not None:
@@ -1062,6 +1062,8 @@ EXAMPLES: dict[str, dict[str, list]] = {
              'judges.json: judges[1]: a judge of kind "model" has no model; add model with id and family'),
             (_edit(_JUDGES, lambda o: o["judges"][0].update(model={"id": "m", "family": "alpha"})),
              'judges.json: judges[0].model: a judge of kind "person" has a model; remove it, or set kind to "model"'),
+            (_edit(_JUDGES, lambda o: o["judges"][1].update(kind="program")),
+             'judges.json: judges[1].model: a judge of kind "program" has a model; remove it, or set kind to "model"'),
             (_edit(_JUDGES, lambda o: o["judges"][1]["model"].pop("family")),
              'judges.json: judges[1].model: missing member "family"; add it'),
             (_edit(_JUDGES, lambda o: o["judges"][1].update(kind="robot")),
