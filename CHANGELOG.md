@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+- Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. The input commands also accept `command`. The log records `program` and exported studies use `command`.
+
 ## 0.5.0 (not released yet)
 
 loopmath 0.5 is one loop for every way of testing a change, on one log. The command line is new: `loopmath guide upgrade` maps each command of 0.4 to its place, and `loopmath self import` brings the data of 0.4 in.

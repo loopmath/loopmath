@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
 from ..harness_runs import rows
+from ..judge_kinds import ALIAS_NOTE, INPUT_KINDS, SCORE_BY
+from ..judge_kinds import STUDY_KIND as JUDGE_KINDS
 from ..ocp import conformance
 from ..ocp.canonical import flow_digest
 from . import LOG_SCHEMA, SOFTWARE, warnings
@@ -24,7 +26,6 @@ from .values import MAX_AMOUNT, MAX_ID, is_amount, is_name, is_number, near, ran
 
 EXPERIMENT_KEY = "dev.loopmath.experiment"
 KINDS = ("best_under_cost", "cheapest_within_margin", "cost_per_accepted")
-JUDGE_KINDS = {"model": "model", "person": "person", "program": "command"}
 HELD_BACK_USE = ("last", "none")
 BLOCKS = 30  # the planned size of an experiment that states no number of runs, in blocks
 SURE = 0.95
@@ -367,8 +368,8 @@ def _judge_problems(judges: Any, scores: dict[str, Any], out: list[str], members
             out.append(f"{where}.id: {item['id']!r} is there twice")
         else:
             seen.add(item["id"])
-        if item.get("by") not in (None, *JUDGE_KINDS):
-            out.append(f"{where}.by: one of {', '.join(JUDGE_KINDS)}")
+        if item.get("by") not in (None, *INPUT_KINDS):
+            out.append(f"{where}.by: one of {', '.join(JUDGE_KINDS)} ({ALIAS_NOTE})")
         score = item.get("score")
         if score is not None and (not isinstance(score, str) or score not in scores):
             out.append(f"{where}.score: the name of a score in scoring{near(str(score), scores)}")
@@ -400,6 +401,9 @@ def from_input(given: Mapping[str, Any]) -> dict[str, Any]:
     if problems:
         raise BadInput(problems)
     given = copy.deepcopy(dict(given))
+    for judge in given.get("judges") or []:
+        if judge.get("by") == "command":
+            judge["by"] = "program"
     scoring = [{"name": s["name"], "scale": s["scale"],
                 "range": list(s["range"]) if s["scale"] == "linear" else None,
                 "better": s.get("better") or "higher"} for s in given["scoring"]]
@@ -573,13 +577,12 @@ def read(doc: Mapping[str, Any], lines: Iterable[Mapping[str, Any]] = ()) -> Exp
     if _objective(dict(ext["goal"])) != {k: v for k, v in flow["objective"].items() if k != "ext"}:
         problems.append(warnings.make("goal_disagrees", experiment=ident))
     held = tuple(flow["inputs"].get("holdout") or ())
-    by_kind = {v: k for k, v in JUDGE_KINDS.items()}
     return Experiment(
         id=ident, digest=flow["digest"], tasks=tuple(t for t in flow["inputs"].get("ids") or () if t not in held),
         held_back=held, candidates=tuple(candidates), goal=goal,
         scoring=tuple(Scoring(s["name"], s["scale"], tuple(s["range"]) if s.get("range") else None,
                               s.get("better") or "higher") for s in ext["scoring"]),
-        judges=tuple(Judge(j["id"], by_kind.get(j["kind"], "program"), j.get("score") or goal.score)
+        judges=tuple(Judge(j["id"], SCORE_BY.get(j["kind"], "program"), j.get("score") or goal.score)
                      for j in flow.get("judges") or ()),
         budget=dict(ext["budget"]), acceptance_rule=copy.deepcopy(dict(flow["acceptance_rule"])),
         sure=ext.get("sure"), min_runs=ext.get("min_runs") or MIN_RUNS,

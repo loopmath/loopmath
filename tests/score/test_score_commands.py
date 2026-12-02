@@ -93,6 +93,25 @@ def test_one_reading_from_the_options(shell):
         "schema", "kind", "id", "at", "run", "judge", "name", "value", "scale"}, "nothing else is filled in"
 
 
+def test_scripted_score_alias_is_normalized_before_hashing_and_appending(shell, tmp_path):
+    run = rows(shell)[0].row["id"]
+    args = ("score", "add", "--run", run, *ONE, "--at", testing.AT)
+    report = shell.json(*args, "--by", "command")
+    assert report["written"] == 1 and "alias" in report["lines"][0]["notes"][0]
+    [line] = lines(shell)
+    assert line["by"] == "program" and shell.json(*args, "--by", "program")["unchanged"] == 1
+
+    source = {**line, "id": "file", "by": "command"}
+    path = tmp_path / "scores.jsonl"
+    path.write_text(json.dumps(source) + "\n")
+    assert "alias" in shell("score", "add", path)
+    assert shell.json("record", "add", path)["unchanged"] == 1
+    assert {s["by"] for s in lines(shell)} == {"program"}
+    assert {s["id"] for s in lines(shell)} == {line["id"], "file"}
+    path.write_text(json.dumps({**source, "value": 0.5}) + "\n")
+    assert shell.json("score", "add", path, code=1)["refused"] == 1
+
+
 def test_score_add_keeps_the_setup_from_flags_and_from_a_file(shell, tmp_path):
     ident = rows(shell)[0].row["id"]
     setup = {"model": "reader", "config": {"temperature": 0, "labels": [True, None, "pass"]}}

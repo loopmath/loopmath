@@ -125,17 +125,31 @@ def printable(line: Any) -> Any:
     return line
 
 
+def score_input(line: Any) -> Any:
+    """Give an incoming score its stored judge kind before hashing or appending it."""
+    from ..contracts.lines import kind_of
+
+    if kind_of(line) == "score" and line.get("by") == "command":
+        return {**line, "by": "program"}
+    return line
+
+
 def append(args: argparse.Namespace, app: Any, lines: list[Any]) -> int:
     """Append lines, and print what was done with each. Exit 1 when a line was refused; the others are written."""
+    from ..judge_kinds import ALIAS_NOTE
+
+    normalized = [score_input(line) for line in lines]
     try:
-        report = app.log.append([printable(line) for line in lines])
+        report = app.log.append([printable(line) for line in normalized])
     except OSError as exc:
         where = f"{exc.filename}: " if exc.filename else ""
         raise Stop(f"the log cannot be written: {where}{exc.strerror or exc}", EXIT_USER,
                    "mend the folder and run the command again; a line that is there already is left as it is") from None
     text = [f"written {report.count('written')}, unchanged {report.count('unchanged')}, "
             f"refused {report.count('refused')}"]
-    for item in report.items:
+    for item, given, stored in zip(report.items, lines, normalized):
+        if given is not stored:
+            item.notes.append(ALIAS_NOTE)
         name = f"{item.kind or 'line'} {item.id or ''}".strip()
         if item.status == "refused":
             text.append(f"refused  {name}: {item.reason}")

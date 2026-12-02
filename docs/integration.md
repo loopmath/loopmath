@@ -201,6 +201,17 @@ Name the judges in the input file (`"judges": [{"id": "j1", "by": "model", "scor
 score lines with `loopmath score add FILE`. While scores are out, `next` may hand out more runs, or answer
 `wait` with the runs it waits on. `loopmath guide late-scores` says the rest.
 
+For a script that scores a run, use `"by": "program"` on its score line and in the experiment's judge list.
+The input alias `command` writes the same `program` line. In a separate judge study, give the script the
+same judge ID and use `kind` in `judges.json`:
+
+<!-- judges.json -->
+```json
+{"schema": "loopmath.eval-judges/1", "judges": [{"id": "checks", "kind": "program"}]}
+```
+
+The study accepts either spelling and exports the scripted judge as `"kind": "command"`.
+
 A correction is a score line on the same run, with `replaces` naming the reading it corrects, and with that
 reading's `call`, `rubric` and `criterion` when it has them. A score that came on the row has none of them, and
 has the id `RUN#outcome/JUDGE/NAME`. This corrects the score of the base run on `dedupe-rows` in pair `dedupe-rows#1` from 0.625 to 0.75:

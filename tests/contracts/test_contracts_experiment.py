@@ -82,6 +82,16 @@ def test_an_input_with_no_judge_has_the_outcome():
     assert [(j.id, j.by, j.score) for j in found.judges] == [("outcome", "program", "quality")]
 
 
+def test_scripted_judge_alias_gives_the_released_flow():
+    stated = given(GOALS[0][0], judges=[{"id": "script", "by": "program"}])
+    doc = experiments.from_input(stated)
+    assert doc["flow"]["digest"] == "flw_04e5debbd1a4"  # v0.5.0
+    alias = given(GOALS[0][0], judges=[{"id": "script", "by": "command"}])
+    assert experiments.from_input(alias) == doc and alias["judges"][0]["by"] == "command"
+    assert doc["flow"]["judges"][0]["kind"] == "command"
+    assert experiments.read(doc).judges[0].by == "program"
+
+
 def test_held_back_use():
     stated = given(GOALS[0][0])
     assert experiments.read(experiments.from_input({**stated, "held_back_use": "none"})).held_back_use == "none"

@@ -175,10 +175,15 @@ def test_a_file_read_with_answer_is_written_by_an_earlier_line_of_the_same_text(
                     written.add(into.group(1))
 
 
-def test_the_changelog_starts_with_the_0_5_entry():
+def test_current_changelog_entry_can_follow_an_unreleased_version():
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert text.startswith(f"# Changelog\n\n## {VERSION} (")
+    first = re.match(r"# Changelog\n\n## (\d+\.\d+\.\d+) \(([^)\n]+)\)", text)
+    assert first
     section = changelog_section()
+    if first[1] != VERSION:
+        assert first[2] == "unreleased"
+        assert tuple(map(int, first[1].split("."))) > tuple(map(int, VERSION.split(".")))
+        assert text.startswith("# Changelog\n\n" + changelog_section(first[1]) + section)
     for topic in guide.GUIDES:
         assert f"`{topic}`" in section, topic
 

@@ -1022,7 +1022,7 @@ optional object is required only when the object is there.
 | `schema` | text | yes | `loopmath.eval-judges/1` |
 | `judges` | list | yes | One entry per judge. |
 | `judges[].id` | id | yes | The name readings use in `judge`. |
-| `judges[].kind` | `model`, `person` or `command` | yes | `command` is a script or a program that scores. |
+| `judges[].kind` | `model`, `person` or `command` | yes | A script that scores. From 0.5.1, use `program` or its alias `command` on input. Study exports use `command`. |
 | `judges[].model` | object | for kind `model` only | The judge model. A judge of another kind has none. |
 | `judges[].model.id` | text | yes | The id of the model. |
 | `judges[].model.family` | id | yes | The model family. Use the same family names as in `runs.jsonl`: the fit measures whether a judge favours outputs of its own family. |

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...judge_kinds import ALIAS_NOTE, INPUT_KINDS
+
 NEEDED = ("run", "judge", "name", "value")
 MORE = ("by", "criterion", "sd", "range", "better", "rubric", "call", "setup", "replaces", "at", "id")
 
@@ -21,7 +23,7 @@ def add(group: Any) -> None:
     one.add_argument("--range", nargs=2, metavar=("LOW", "HIGH"), help="the ends of the scale (default: a fraction)")
     one.add_argument("--better", choices=["higher", "lower"], help="which way is better (default: higher)")
     one.add_argument("--sd", metavar="NUMBER", help="the judge's own sd, on the scale of the value")
-    one.add_argument("--by", choices=["model", "person", "program"], help="what the judge is")
+    one.add_argument("--by", choices=INPUT_KINDS, help=f"what the judge is ({ALIAS_NOTE})")
     one.add_argument("--criterion", metavar="NAME", help="the criterion that was read (default: the total)")
     one.add_argument("--rubric", metavar="NAME", help="the rubric the judge read with")
     one.add_argument("--call", metavar="NAME", help="which of the judge's calls this is")
@@ -56,7 +58,7 @@ def _reading(args: Any) -> dict[str, Any]:
     from ...contracts.lines import new_id
     from ...contracts.values import loads
     from ...output import EXIT_USER
-    from ..common import Stop, now
+    from ..common import Stop, now, score_input
 
     missing = [f"--{m}" for m in NEEDED if getattr(args, m) is None]
     if missing:
@@ -76,7 +78,7 @@ def _reading(args: Any) -> dict[str, Any]:
     line.update((m, getattr(args, m)) for m in ("by", "criterion", "better", "rubric", "call", "replaces")
                 if getattr(args, m) is not None)
     line["at"] = now() if args.at is None else args.at
-    line["id"] = new_id("s_", line) if args.id is None else args.id
+    line["id"] = new_id("s_", score_input(line)) if args.id is None else args.id
     return line
 
 

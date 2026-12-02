@@ -101,6 +101,33 @@ def test_lines_in_another_order_give_the_same_study(shell, tmp_path, capsys):
 # The same study again.
 
 
+def test_scripted_judge_spellings_share_one_study_definition(shell, tmp_path):
+    folder = tmp_path / "input"
+    shutil.copytree(SMALL, folder)
+    path = folder / "judges.json"
+    judges = json.loads(path.read_text())
+    script = next(j for j in judges["judges"] if j["id"] == "judge-cheap")
+    del script["model"]
+    script["kind"] = "program"
+    path.write_text(json.dumps(judges))
+    assert shell.json("study", "check", folder)["ok"]
+    report = shell.json("study", "import", folder, "--study", "s")
+    assert report["new"]["scores"] > 0
+    [event] = shell.app.log.read(kinds=["experiment"])
+    assert event["document"]["sha256"] == "336f5c9dba16186db0dcb0c5b5e4cb9bbdbb10a939d2a31b90c86a452b91a6a2"
+    assert {s["by"] for s in shell.app.log.read(kinds=["score"]) if s["judge"] == script["id"]} == {"program"}
+    out = tmp_path / "export"
+    shell.json("study", "export", "s", "--out", out)
+    exported = json.loads((out / "judges.json").read_text())
+    assert next(j["kind"] for j in exported["judges"] if j["id"] == script["id"]) == "command"
+
+    stamp = shell.stamp()
+    script["kind"] = "command"
+    path.write_text(json.dumps(judges))
+    assert shell.json("study", "import", folder, "--study", "s")["log"]["written"] == 0
+    assert shell.stamp() == stamp
+
+
 def test_an_import_again_writes_nothing(shell):
     shell.json("study", "import", SMALL, "--study", "s")
     stamp = shell.stamp()

@@ -32,6 +32,8 @@ A study comes into the log from a folder:
 | `items.jsonl` | check items per case, when the rubric has them |
 | `value.json` | what a gain on each criterion is worth, for `score trust` and `score steps` |
 
+For a script, use `"kind": "program"` in `judges.json` and `"by": "program"` on a score line. Both inputs accept `command` as an alias. Exported study files use `"kind": "command"`, and the log records `"by": "program"`.
+
 To see a complete folder, write a made up one with a known truth, and take it in:
 
 ```sh

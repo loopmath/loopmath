@@ -35,6 +35,7 @@ import loopmath
 from loopmath import cmd
 from loopmath.app import build
 from loopmath.contracts.lines import check_line
+from loopmath.eval import contracts as C
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs" / "integration.md"
@@ -176,13 +177,16 @@ def test_the_loop_started_again_makes_no_run_and_the_adapter_gives_the_same_rows
     assert again.stdout.encode("utf-8") == (EX / "runs.jsonl").read_bytes()
 
 
-def test_a_json_block_is_a_row_of_the_example_or_a_score_on_one_of_its_runs():
+def test_json_examples_match_the_files_they_describe():
     rows = {json.loads(line)["id"]: line for line in (EX / "runs.jsonl").read_text(encoding="utf-8").splitlines()}
-    found = [body for language, _, body in blocks() if language == "json"]
-    assert len(found) == 3
-    for body in found:
+    found = [(mark, body) for language, mark, body in blocks() if language == "json"]
+    assert len(found) == 4
+    for mark, body in found:
         line = json.loads(body)
-        if line.get("kind") == "score":
+        if mark == "<!-- judges.json -->":
+            [script] = C.validate_judges(line)["judges"]
+            assert script["kind"] == "command"
+        elif line.get("kind") == "score":
             assert line["run"] in rows and check_line(line) == [], check_line(line)
         else:
             assert body.strip() == rows[line["id"]]

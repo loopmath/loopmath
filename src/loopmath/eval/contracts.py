@@ -11,7 +11,7 @@ A refusal is a `ContractError`. Its text is `<file>: <place>: <problem>; <fix>`,
 The validators return a normalised copy with every default filled in (`step` is `final`, `role` is
 `criterion`, and so on). Validating a normalised object again returns it unchanged.
 
-This module imports the standard library only.
+The validators need only the standard library.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
+
+from ..judge_kinds import ALIAS_NOTE, INPUT_KINDS, SCORE_BY, STUDY_KIND
 
 SCHEMA_RUBRIC = "loopmath.eval-rubric/1"
 SCHEMA_ITEMS = "loopmath.eval-items/1"
@@ -50,7 +52,7 @@ FINAL = "final"
 SCALE_KINDS = ("binary", "levels", "linear", "fraction", "items")
 ROLES = ("criterion", "overall")
 BETTER = ("higher", "lower")
-JUDGE_KINDS = ("model", "person", "command")
+JUDGE_KINDS = tuple(SCORE_BY)  # stored kinds, also used to validate a fit
 JUDGE_MODES = ("per_component", "panel")
 AUTHOR_KINDS = ("model", "person", "verified")
 ITEM_SOURCE_KINDS = ("expert", "model", "model_verified")
@@ -158,11 +160,11 @@ class _Check:
             raise self.fail(where, f"expected true or false, got {_kind(value)}", "write true or false", "type")
         return value
 
-    def choice(self, value: Any, where: str, choices: Iterable[str]) -> str:
+    def choice(self, value: Any, where: str, choices: Iterable[str], fix: str = "use one of them") -> str:
         choices = tuple(choices)
         if not isinstance(value, str) or value not in choices:
             shown = f'"{value}"' if isinstance(value, str) else _kind(value)
-            raise self.fail(where, f"{shown} is not one of {', '.join(choices)}", "use one of them", "bad_choice")
+            raise self.fail(where, f"{shown} is not one of {', '.join(choices)}", fix, "bad_choice")
         return value
 
     def array(self, value: Any, where: str, *, non_empty: bool = False) -> list:
@@ -365,7 +367,9 @@ def validate_judges(obj: Any, file: str = "judges.json") -> dict:
         w = f"judges[{n}]"
         c.obj(judge, w, {"id", "kind", "model", "effort", "prompt", "mode", "reference", "blinded",
                          "cost_usd_per_call", "components"}, {"id", "kind"})
-        row: dict = {"id": c.ident(judge["id"], f"{w}.id"), "kind": c.choice(judge["kind"], f"{w}.kind", JUDGE_KINDS)}
+        row: dict = {"id": c.ident(judge["id"], f"{w}.id")}
+        kind = c.choice(judge["kind"], f"{w}.kind", INPUT_KINDS, ALIAS_NOTE)
+        row["kind"] = STUDY_KIND.get(kind, kind)
         if row["kind"] == "model":
             if judge.get("model") is None:
                 raise c.fail(w, 'a judge of kind "model" has no model', "add model with id and family",
@@ -1061,7 +1065,8 @@ EXAMPLES: dict[str, dict[str, list]] = {
             (_edit(_JUDGES, lambda o: o["judges"][1]["model"].pop("family")),
              'judges.json: judges[1].model: missing member "family"; add it'),
             (_edit(_JUDGES, lambda o: o["judges"][1].update(kind="robot")),
-             'judges.json: judges[1].kind: "robot" is not one of model, person, command; use one of them'),
+             'judges.json: judges[1].kind: "robot" is not one of model, person, program, command; '
+             '"command" is an alias for "program"'),
             (_edit(_JUDGES, lambda o: o["judges"][1].update(mode="batch")),
              'judges.json: judges[1].mode: "batch" is not one of per_component, panel; use one of them'),
             (_edit(_JUDGES, lambda o: o["judges"][1]["reference"].pop("author")),

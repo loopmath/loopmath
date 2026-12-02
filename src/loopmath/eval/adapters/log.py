@@ -34,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+from ...judge_kinds import SCORE_BY as BY
 from .. import contracts as C
 from . import ocp
 
@@ -41,7 +42,6 @@ LOG_SCHEMA = "loopmath.log/0.1"
 ROW_SCHEMA = "loopmath.harness-runs/0.1"
 STUDY_KEY = "dev.loopmath.study"  # the `ext` member of a run line that `to_lines` made
 MAX_ID, MAX_NAME = 200, 1000  # the most characters of a line's id, and of its call, its rubric and what it replaces
-BY = {"model": "model", "person": "person", "command": "program"}
 FRACTIONS = ("binary", "fraction", "items")  # scales whose numbers are on 0 to 1
 PAIR = "pair"  # the name of a comparison that has no component
 NO_SCORE = "the judge gave no score"
