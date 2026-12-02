@@ -33,7 +33,7 @@ For `loopmath experiment define --file FILE`. A member that is not known is refu
 | `candidates` | each `{name, base, parts, cost_hint_usd}`. At most one has `base` true. With none, the verdict is `best`. When a candidate lists parts, a part it does not list is the base's; a candidate that lists none is a config of its own |
 | `goal` | `kind`: `best_under_cost` (with or without `cost_cap_usd`), `cheapest_within_margin` (with `margin`) or `cost_per_accepted` (with `accept_at`); and `score`, the score it reads. `margin` and `accept_at` are in the units of the score. A run is accepted at `accept_at` or better: at or above it when higher is better, at or below it when lower is better |
 | `scoring` | each score: `name`, `scale` (`fraction`, 0 to 1, or `linear` with a `range`), `better` (`higher`, the default, or `lower`) |
-| `judges` | each `{id, by, score}`, use `model`, `person` or `program` for `by`. A scripted judge also accepts the alias `command`. With none there is one, `outcome`: the score on the row |
+| `judges` | Each judge has `{id, by, score}`. Use `model`, `person` or `program` for `by`. A scripted judge also accepts `command`. If you omit judges, `outcome` reads the score on the row. |
 | `budget` | `usd`, `runs` or both; the first reached ends the experiment. With no `runs`, 30 for each candidate the file lists |
 | `usd_per_point` | what one point of the score is worth in dollars; under `cost_per_accepted`, one accepted result |
 | `usd_per_minute` | what a person's minute costs |

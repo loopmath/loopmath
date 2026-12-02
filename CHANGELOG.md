@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.5.1 (unreleased)
+## 0.5.1 (2026-12-01)
 
-- Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. The input commands also accept `command`. The log records `program` and exported studies use `command`.
-- When a value weight names a component available only on earlier steps, `score trust` and `score steps` name those steps. Drop the weight to study how the step relates to final quality. Use a gate when a poor earlier result makes the output unacceptable.
+- Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. Inputs, including `loopmath score add`, also accept `command`. The log records `program` and exported studies use `command`.
+- When a value weight names a component available only on earlier steps, `loopmath score trust` and `loopmath score steps` name those steps. Drop the weight to study how the step relates to final quality. Use a gate when a poor earlier result makes the output unacceptable.
 
-## 0.5.0 (not released yet)
+The `judges` guide shows how a gate affects value. The `files` guide shows how to write the judge in an experiment definition.
+
+For an experiment, start with `check`. Use `frontier` to compare several candidates or `improve` to test a series of edits. See `from-scores` for scores you already have and `late-scores` for scores that arrive after a run. Use `pipeline` to act on a verdict in CI, `live` to choose a config for a task, and `upgrade` when moving from 0.4.
+
+## 0.5.0 (2026-12-01)
 
 loopmath 0.5 is one loop for every way of testing a change, on one log. The command line is new: `loopmath guide upgrade` maps each command of 0.4 to its place, and `loopmath self import` brings the data of 0.4 in.
 
