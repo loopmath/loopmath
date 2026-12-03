@@ -122,6 +122,26 @@ def test_a_benchmark_of_an_unknown_day_gives_way_to_the_price_of_its_model(tmp_p
     assert "gpt-5-6-sol" not in parts.PAID_AT and plan[0][0] > 0
 
 
+def test_shipped_gpt_aliases_use_current_prices_and_the_unmeasured_transfer_width():
+    from loopmath.price import load_prices
+
+    models = ["gpt-5-5", "gpt-5-6-luna", "gpt-5-6-sol", "gpt-5-6-terra", "gpt-5-4"]
+    arms = {m: Arm(.5, None, {"model": m, "effort": "max"}, base=i == 0) for i, m in enumerate(models)}
+    arms["unknown"] = Arm(.5, None, {"model": "no-such-model"})
+    old = filled(arms, load_prices(gpt_versions=False), skip=arms)
+    table = load_prices()
+    current = filled(arms, table, skip=arms)
+    assert [bool(old._measured[old.keys.index(k)]) for k in models] == [True] * 4 + [False]
+    assert not any(current._measured)
+    source = parts._benchmarks()
+    level = parts._usual_level(source[source.cost > 0])
+    for model, dotted in zip(models, ["gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.4"]):
+        rate = table.rate(dotted)
+        assert current.plan_price([model], fallback=False)[0] == pytest.approx((rate["input"] + rate["output"]) * level)
+    assert current.plan_price(["unknown"], fallback=False) == [None]
+    assert current.plan_price(["unknown"])[0] == pytest.approx(np.mean(current.plan_price(models)))
+
+
 def test_with_no_price_table_no_model_has_a_price():
     engine = filled(models(), skip=MODELS)
     assert engine.plan_price(list(MODELS)) == [None] * 3

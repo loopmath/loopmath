@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from loopmath import price
-from loopmath.frontier import blocks, commands as C, record as R
+from loopmath.frontier import blocks, commands as C, record as R, state
 from loopmath.store.commands import UserError
 from loopmath.store.home import Store
 
@@ -182,6 +182,35 @@ def test_report_keeps_every_key_and_adds_the_budget_view(tmp_path):
 
 
 # ---- resume
+
+
+@pytest.mark.parametrize("rule,expected", [
+    ("chosen", [[(2, 0)], [(1, 0)], [(0, 0)]]),
+    ("balanced", [[(2, 6)], [(1, 2)], [(0, t) for t in (3, 1, 5, 6, 4, 0, 2, 8)]]),
+])
+def test_resume_from_051_keeps_legacy_prices_and_blocks(tmp_path, rule, expected):
+    # Requests from 0163ca6, with an unrecognized GPT spelling and an unpriced model.
+    settings = [dict(name=n, model=m, effort="high") for n, m in
+                (("base", "claude-opus-4-7"), ("dated", "gpt-5-4"), ("unknown", "no-such-model"))]
+    store = Store(tmp_path / "store")
+    rec = C.initialize(store, [{"id": f"task-{i}"} for i in range(9)], settings, 500, seed=5, policy={"tasks": rule})
+    current = C._new_belief(rec).cost.anchor
+    assert rec["config"]["planner_version"] == 2
+    np.testing.assert_allclose(current[2], np.sqrt(current[0] * current[1]))
+    assert current[1] != 1.0 and C._block_policy(rec).rtol == blocks.SCORE_RTOL
+    del rec["config"]["planner_version"]
+    rec["fingerprint"] = state.fingerprint(rec)
+    R.save(store, rec)
+    assert C._block_policy(rec).rtol == 0
+    np.testing.assert_array_equal(C._new_belief(rec).cost.anchor[1:], [1., 1.])
+    for step in expected:
+        _, trials = C.ask(store, rec["frontier"])
+        assert [(t["setting"], t["task"]) for t in trials] == step
+        for trial in trials:
+            C.tell(store, rec["frontier"], trial["trial"], passed=int(trial["task"] % 3 != 0),
+                   usd=0.6 + 0.1 * trial["setting"])
+        saved = R.load(store, rec["frontier"])
+        np.testing.assert_array_equal(C.rebuild(store, saved).c(), C.rebuild(store, saved, cache=False).c())
 
 def _restore_fixture(tmp_path):
     expected = json.loads((DATA / "expected.json").read_text())

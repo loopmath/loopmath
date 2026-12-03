@@ -1,4 +1,4 @@
-"""The product cost head `init` uses: anchors from packaged TB costs, then prices, then $1, and a fresh frontier
+"""The product cost head `init` uses: anchors from packaged TB costs, prices and the other settings, and a fresh frontier
 whose per-run estimates sit inside their own intervals."""
 import numpy as np
 
@@ -20,7 +20,7 @@ def test_anchor_order_is_tb_then_price_then_fallback():
     rate = load_prices().rate
     price = [rate(m)["input"] + rate(m)["output"] for m in ("claude-opus-4-7", "claude-haiku-5-5")]
     assert np.isclose(anchor[1] / anchor[0], price[1] / price[0])  # one level shared with the TB-matched setting
-    assert anchor[2] == 1.0
+    np.testing.assert_allclose(anchor[2], np.sqrt(anchor[0] * anchor[1]))
 
 
 def test_a_fresh_frontier_prices_runs_inside_its_intervals_and_issues_under_50_usd(tmp_path):

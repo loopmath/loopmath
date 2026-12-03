@@ -47,20 +47,21 @@ NEWER_STRATEGY_NOTE = ("a newer strategy, adaptive-blocks, is the default for ne
 PROBABILITY_LABEL = "model probability, not yet checked for calibration"
 EFFORT = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2, "": 2}
 COST_STEP = .4  # the study prior's log-cost step per effort level, fixed, not fitted to target outcomes
+PLANNER_VERSION = 2  # stored in the fingerprint; absent on frontiers with exact ties and a unit fallback
 
 
 def _tb():
     return pd.read_csv(Path(__file__).with_name("tb_prior.csv"), dtype={"bench": str}, float_precision="round_trip")
 
 
-def frontier_cost(settings, prices="shipped") -> FrontierCost:
+def frontier_cost(settings, prices="shipped", *, legacy=False) -> FrontierCost:
     """The product cost head from source data only: each setting's measured TB cost on the newest benchmark with its
     model, moved to the setting's effort at `COST_STEP` per level; else its input plus output price times one level
-    shared with the TB-matched settings; else $1 (`anchors`). A model's transfer error is shared by its efforts and is
-    wider without TB data. No target costs or pass outcomes are read."""
+    shared with the TB-matched settings; else its hint or the geometric mean of the available anchors. A model's
+    transfer error is shared by its efforts and is wider without TB data. No target costs or pass outcomes are read."""
     source = _tb()
     source = source[source.cost > 0]
-    table = load_prices(None if prices == "shipped" else prices)
+    table = load_prices(None if prices == "shipped" else prices, gpt_versions=not legacy)
     model = np.array([s["model"] for s in settings])
     effort = np.array([EFFORT[s.get("effort", "")] for s in settings])
     tb, price = np.full(len(settings), np.nan), np.full(len(settings), np.nan)
@@ -80,12 +81,17 @@ def frontier_cost(settings, prices="shipped") -> FrontierCost:
     S = len(settings)
     components = {"level": np.full((S, S), .25), "transfer": same * np.outer(sd, sd),
                   "setting": np.eye(S) * .09, "steps": E @ E.T * .04}
-    return FrontierCost(anchors(tb, price), components=components)
+    hints = None if legacy else [s.get("cost_hint", np.nan) for s in settings]
+    return FrontierCost(anchors(tb, price, hint=hints, fallback=1.0 if legacy else None), components=components)
 
 
 def _cost_head(rec, prior):
     model = COST_MODELS[rec["cost_model"]]
-    return frontier_cost(rec["settings"], rec["prices"]) if model is FrontierCost else model(prior)
+    return _frontier_cost(rec) if model is FrontierCost else model(prior)
+
+
+def _frontier_cost(rec):
+    return frontier_cost(rec["settings"], rec["prices"], legacy=rec["config"].get("planner_version", 1) == 1)
 
 
 def _digest(value):
@@ -138,6 +144,7 @@ def initialize(store, tasks, settings, budget, *, seed=0, strategy=DEFAULT_STRAT
         if s.get("effort", "") not in EFFORT:
             raise UserError(f"unknown effort {s['effort']!r}")
     config = dict(config or {})
+    config["planner_version"] = PLANNER_VERSION
     config["prices_digest"] = _prices_digest(prices)
     allowed = STRATEGY_COST_MODELS.get(strategy, ("study", "frontier"))
     cost_model = cost_model or (allowed[0] if strategy in BLOCK_STRATEGIES else DEFAULT_COST_MODEL)
@@ -161,6 +168,8 @@ def initialize(store, tasks, settings, budget, *, seed=0, strategy=DEFAULT_STRAT
 def _checked(store, frontier, strategy=None):
     rec = R.load(store, frontier or R.latest(store))
     check_resume(rec, strategy=strategy)
+    if rec["config"].get("planner_version", 1) not in (1, PLANNER_VERSION):
+        raise UserError("this frontier uses an unsupported planner version")
     if rec["config"].get("prices_digest") != _prices_digest(rec["prices"]):
         raise UserError("the frontier's prices changed; restore the price table or initialize a new frontier")
     return rec
@@ -256,13 +265,14 @@ def _save_snapshot(store, rec, post, trials):
 def _block_policy(rec):
     cfg = rec["config"]
     return STRATEGIES["adaptive-blocks"](StrategyConfig(0, np.zeros(0), {}, 0,
-                                                        policy=dict(cfg["policy"], run_budgets=cfg["run_budgets"])))
+                                                        policy=dict(cfg["policy"], run_budgets=cfg["run_budgets"],
+                                                                    fixed_ties=cfg.get("planner_version", 1) >= 2)))
 
 
 def _new_belief(rec):
     S = len(rec["settings"])
     weights = np.tile([t["weight"] for t in rec["tasks"]], (S, 1))
-    return AdaptiveBelief(_prior(rec), weights, frontier_cost(rec["settings"], rec["prices"]),
+    return AdaptiveBelief(_prior(rec), weights, _frontier_cost(rec),
                           [s["model"] for s in rec["settings"]], tau=rec["config"].get("task_tau", 1.5),
                           refit_every=rec["config"]["policy"]["refit_every"])
 

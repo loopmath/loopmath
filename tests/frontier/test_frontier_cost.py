@@ -46,9 +46,18 @@ def test_sample_mean_preserves_anchors_at_zero_runs():
 def test_anchor_precedence_and_shared_price_level():
     tb = np.array([4., np.nan, np.nan, np.nan])
     price = np.array([2., 3., np.nan, np.nan])
-    np.testing.assert_allclose(anchors(tb, price, hint=[99, 99, 7, np.nan]), [4, 6, 7, 1])
+    np.testing.assert_allclose(anchors(tb, price, hint=[99, 99, 7, np.nan]), [4, 6, 7, (4 * 6 * 7) ** (1/3)])
     np.testing.assert_allclose(anchors(tb, price, level=3, hint=8), [4, 9, 8, 8])
     np.testing.assert_allclose(anchors(np.array([np.nan]), np.array([2.])), [1])
+
+
+def test_only_resolved_anchors_set_the_scale():
+    for scale in (0.01, 100.0):
+        tb = np.array([2, 8, np.nan, np.nan, np.nan]) * scale
+        np.testing.assert_allclose(anchors(tb), np.array([2, 8, 4, 4, 4]) * scale)
+        np.testing.assert_allclose(anchors(tb, fallback=3), [2 * scale, 8 * scale, 3, 3, 3])
+    with pytest.raises(ValueError, match="fallback"):
+        anchors(tb, fallback=0)
 
 
 def test_width_refit_and_rebuild_are_deterministic():

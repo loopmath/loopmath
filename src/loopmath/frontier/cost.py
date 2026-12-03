@@ -126,7 +126,7 @@ class StudyCost:
         return qp, np.log(cp) - self.sig2 / 2
 
 def anchors(tb: np.ndarray, prices: np.ndarray | None = None, *, level: float | None = None,
-            hint: float | np.ndarray | None = None, fallback: float = 1.0) -> np.ndarray:
+            hint: float | np.ndarray | None = None, fallback: float | None = None) -> np.ndarray:
     """Choose USD anchors: measured TB transfer, price ratio times a shared level, hint, fallback.
 
     Inputs are aligned with the frontier settings. Unknown TB values or effective
@@ -135,14 +135,16 @@ def anchors(tb: np.ndarray, prices: np.ndarray | None = None, *, level: float | 
     level is the geometric mean of TB/rate across matched settings. No target
     outcomes enter this calculation. The caller adjusts TB values and prices
     for effort and supplies wider covariance for settings without transfer data.
+    The default fallback is the geometric mean of the resolved anchors, or one dollar
+    when the input supplies no dollar scale.
     """
     tb = np.asarray(tb, float)
     if tb.ndim != 1 or not len(tb):
         raise ValueError("TB anchors must be a nonempty vector")
-    if not np.isfinite(fallback) or fallback <= 0:
+    if fallback is not None and (not np.isfinite(fallback) or fallback <= 0):
         raise ValueError("fallback must be finite and positive")
     valid = np.isfinite(tb) & (tb > 0)
-    out = np.full(tb.shape, float(fallback))
+    out = np.full(tb.shape, np.nan)
     if hint is not None:
         try:
             h = np.broadcast_to(np.asarray(hint, float), tb.shape)
@@ -162,7 +164,13 @@ def anchors(tb: np.ndarray, prices: np.ndarray | None = None, *, level: float | 
             out = np.where(good, price * level, out)
     elif level is not None and (not np.isfinite(level) or level <= 0):
         raise ValueError("level must be finite and positive")
-    return np.where(valid, tb, out)
+    out = np.where(valid, tb, out)
+    known = np.isfinite(out) & (out > 0)
+    if not known.all():
+        if fallback is None:
+            fallback = np.exp(np.mean(np.log(out[known]))) if known.any() else 1.0
+        out[~known] = fallback
+    return out
 
 
 def _gauss_evidence(m0: np.ndarray, K: np.ndarray, xbar: np.ndarray,
