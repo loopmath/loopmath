@@ -127,7 +127,7 @@ harness_runs.run_id_for(row)               # the run id to_ocp gives the row
 harness_runs.flow_row_findings(row, flow)  # stage check ids the flow's arm lacks, one line each (section 10)
 ```
 
-`check_log(rows)` gives `{"rows": N, "problems": [...], "arms": [...]}`, and `loopmath rows check FILE` (experimental) prints it for a file. `check_row` sees one row; these four rules need the others. Each problem is a sentence naming its rows by their place in the log, from 1 (a blank line is no row, so a place is not always a line number). When `rows` is a selection from a longer log, `places` gives each row's place in that log, and the problems use those.
+`check_log(rows)` gives `{"rows": N, "problems": [...], "arms": [...]}`. 0.4 printed it for a file with `rows check`; in 0.5, `loopmath record check` says what is wrong in the log. `check_row` sees one row; these four rules need the others. Each problem is a sentence naming its rows by their place in the log, from 1 (a blank line is no row, so a place is not always a line number). When `rows` is a selection from a longer log, `places` gives each row's place in that log, and the problems use those.
 
 - two rows with one row id: a run is written once, as one row;
 - an arm of one experiment with two harness identities (a record's `digest`, else the string), or with one on only some of its rows;
@@ -151,7 +151,7 @@ A row's arm is its `arm`. A row with `flow` has its flow's arm (section 10): `fl
 
 `usd_of(row)` is the one reading of a row's dollars, which `check_log`, the gate, `compare` and `eval scores import --rows` share: `cost.usd` when the cost is a complete total; else, for a row with `stages`, the sum of its stages' `usd` when every stage has a complete one; else None. One stage without dollars leaves the whole row unknown, never smaller. A stage with tokens and no `usd` is priced at import (section 9), not here.
 
-`loopmath rows next FILE --base A --cand B --tasks T` (experimental) plans one comparison of two arms over such a file: which runs to launch next, or adopt, reject or hold. With `--margin M` it asks whether the candidate is cheaper and worse by less than M, in place of the gate's question. It is `loopmath.integrations.runner.ask(rows, tasks, base, cand)` in Python, and [docs/integration.md](../docs/integration.md#the-loop-what-to-run-next) describes its answer.
+0.4 had `rows next` and `loopmath.integrations.runner.ask` to plan one comparison of two arms over such a file. In 0.5, `loopmath next` plans the runs of an experiment, and [docs/integration.md](../docs/integration.md) shows the loop round it.
 
 ## 6. Import
 

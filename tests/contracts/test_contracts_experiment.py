@@ -315,3 +315,9 @@ def test_the_prices_of_the_define_line_tell_that_prices_changed(tmp_path):
     after = pipeline.next_answer(app, "exp-1")
     assert "prices_changed" in {w["code"] for w in after["warnings"]} and after["action"] == before["action"]
     assert after["as_of"]["prices"] == prices.digest(prices.load(app.prices)) != before["as_of"]["prices"]
+
+
+@pytest.mark.parametrize("kind", ["best_quality", "best"])
+def test_a_goal_for_the_highest_score_is_told_its_kind(kind):
+    found = experiments.input_problems(testing.an_input(goal={"kind": kind, "score": "quality"}))
+    assert any("use best_under_cost with no cost_cap_usd" in p for p in found), found

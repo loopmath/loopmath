@@ -174,13 +174,18 @@ The format cannot tell a careful runner from a careless one. These rules can.
 2. **Dollars are what was paid, or null.** Never write 0 for unknown: a run that looks free makes its config
    look cheap. A goal with cost in it gives no verdict on a candidate whose runs have no dollars.
 3. **Test equipment is not the run's cost.** A simulated user and the judges exist only because this is a
-   test. Their dollars go on their score lines, so `cost` is what the run would cost in production.
+   test. Their dollars go on their score lines, so `cost` is what the run would cost in production. List a
+   simulated user in the input file as a judge with a score of its own, such as `accepted`, so its lines are read
+   and not reported as readings of an unknown judge.
 4. **A candidate names one config.** Its parts cover everything that changes what a run does: models, prompts,
    tool lists, the build. A changed config is a new candidate, with a name of its own. A name never changes its
    parts.
 5. **Know what `failed` does.** A run with `status: failed` gives no quality: it is left out of the scores,
    its dollars count as spent, and `next` hands its key out again, at most 3 times. So a config is judged only
-   on its runs that did not fail. This version sets no rule for a run that hits a limit of turns, time or
+   on its runs that did not fail. Record as `failed` only a run that broke for a reason outside the config, such
+   as an outage or a crashed worker. A run the config sank, such as one a quality gate stopped, is `done`, with
+   the score it earned, often 0: recorded as `failed`, it would be left out and tried again, and the config would
+   look better than it is. This version sets no rule for a run that hits a limit of turns, time or
    money: recorded as `failed` it does not count against the config, recorded as `done` with its score it
    does. Settle it with the user before the first run, and record every such run the same way.
 6. **Record every run that was made.** A run nobody asked for is kept and counted as not asked for. Leaving out
@@ -299,7 +304,8 @@ folders.
    runs, with another entry point or other defaults, the comparison answers a question about the test path.
 3. **What does better mean, and what is it worth?** Pick the goal before the first run: the highest score, the
    cheapest within a margin of the base, or the lowest cost for each accepted result. `loopmath guide check`
-   lists the three.
+   lists the three. Their goal kinds are `best_under_cost` (the highest score; with `cost_cap_usd`, the highest
+   under a cost cap), `cheapest_within_margin` and `cost_per_accepted`.
 
 ## What `record add` refuses
 

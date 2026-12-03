@@ -320,7 +320,9 @@ def _goal_problems(goal: Any, scores: dict[str, Any], out: list[str], members: A
         return
     kind, score = goal.get("kind"), goal.get("score")
     if kind not in KINDS:
-        out.append(f"goal.kind: one of {', '.join(KINDS)}, got {kind!r}{near(str(kind), KINDS)}")
+        hint = ("; for the highest score, use best_under_cost with no cost_cap_usd" if kind in ("best_quality", "best")
+                else near(str(kind), KINDS))
+        out.append(f"goal.kind: one of {', '.join(KINDS)}, got {kind!r}{hint}")
     if score is None and len(scores) == 1:
         score = next(iter(scores))
     if not isinstance(score, str) or score not in scores:
