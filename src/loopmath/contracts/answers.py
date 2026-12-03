@@ -23,8 +23,8 @@ NEXT_MEMBERS = ("schema", "id", "experiment", "as_of", "fit", "action", "runs", 
                 "rests_on", "spent", "budget", "warnings", "numbers")
 DESCRIBE_MEMBERS = ("schema", "id", "experiment", "as_of", "fit", "goal", "candidates", "tasks", "criteria",
                     "lost_where", "parts", "decisions", "rests_on", "spent", "budget", "warnings", "numbers")
-RUN_MEMBERS = ("id", "experiment", "task_id", "arm", "parts", "pair", "purpose", "chosen", "replaces", "judges",
-               "person")
+RUN_MEMBERS = ("id", "experiment", "task_id", "arm", "parts", "config", "pair", "purpose", "chosen", "replaces",
+               "judges", "person")
 STOP_MEMBERS = ("verdict", "candidate", "goal", "sure", "line", "looks", "claim", "grounds", "checked",
                 "not_checked")
 RESTS_MEMBERS = ("own_runs", "priced_runs", "not_asked_runs", "pooled_with", "prior_only")
@@ -327,9 +327,11 @@ def next_problems(answer: Any) -> list[str]:
     if (action == "stop") != (answer["stop"] is not None):
         out.append("stop: only and always in an answer to stop")
     for i, run in enumerate(answer["runs"]):
-        if set(run) != set(RUN_MEMBERS):
+        if set(run) not in (set(RUN_MEMBERS), set(RUN_MEMBERS) - {"config"}):  # 0.5.1 handed out no config
             out.append(f"runs.{i}: the members are {', '.join(RUN_MEMBERS)}")
             continue
+        if "config" in run and not isinstance(run["config"], Mapping):
+            out.append(f"runs.{i}.config: an object")
         if run["purpose"] not in PURPOSES:
             out.append(f"runs.{i}.purpose: one of {', '.join(PURPOSES)}")
         out += [f"runs.{i}.{why}" for why in chosen_problems(run["chosen"])]

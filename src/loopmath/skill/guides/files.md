@@ -73,6 +73,7 @@ Each run in `runs`:
 | `id` | the run's id. Write it as the row's `id` |
 | `experiment`, `task_id`, `arm`, `pair` | copy each into the row. `arm` is the candidate |
 | `parts` | the parts the candidate lists, and only those. When there are some, a part it does not list is the base's: run the base's parts with these in their place. `{}`: the candidate lists none, so run the config named in `arm` as it is, with nothing of the base's |
+| `config` | every part to run with: the base's parts with the candidate's in their place, so a runner reads this alone. `{}` when the candidate lists no parts: run the config named in `arm` as it is |
 | `purpose` | `search`, `sharpen` or `held_back` |
 | `chosen` | `{by, p, predicted}`; copy it into the row |
 | `replaces` | the failed run this one takes the place of, else null; copy it into the row |

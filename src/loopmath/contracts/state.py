@@ -402,6 +402,16 @@ def block_name(task: str, j: int) -> str:
     return f"{task}#{j}"
 
 
+def run_config(experiment: Experiment, arm: str) -> dict[str, Any]:
+    """Every part a run of the candidate runs with: the base's parts, with the candidate's in their place. A candidate
+    that lists no parts is a config of its own, `{}`, and so is the base when it lists none."""
+    candidate = experiment.candidate(arm)
+    if candidate is None or not candidate.parts:
+        return {}
+    base = experiment.candidate(experiment.base) if experiment.base is not None else None
+    return {**(base.parts if base is not None else {}), **candidate.parts}
+
+
 def hand_out(experiment: Experiment, state: LoopState, key: Key, *, purpose: str = "search",
              chosen: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The run that an answer hands out for an open key, with the members a row copies."""
@@ -410,7 +420,8 @@ def hand_out(experiment: Experiment, state: LoopState, key: Key, *, purpose: str
     tries = len(state.keys.get(key, ())) + 1
     candidate = experiment.candidate(arm)
     return {"id": handout_id(experiment.id, key, tries), "experiment": experiment.id, "task_id": task, "arm": arm,
-            "parts": dict(candidate.parts) if candidate else {}, "pair": pair, "purpose": purpose,
+            "parts": dict(candidate.parts) if candidate else {}, "config": run_config(experiment, arm),
+            "pair": pair, "purpose": purpose,
             "chosen": dict(chosen) if chosen is not None else {"by": "plan", "p": None, "predicted": None},
             "replaces": failed[-1] if failed else None,
             "judges": [j.id for j in experiment.judges if j.by != "person"],

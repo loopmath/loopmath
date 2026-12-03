@@ -632,3 +632,41 @@ def test_only_an_answer_is_printed():
     for value in ({}, {"schema": "loopmath.define/1"}):
         with pytest.raises(ValueError):
             printing.render(value)
+
+
+def test_a_handed_out_run_carries_its_whole_config():
+    """`config` is every part a run runs with: the base's, with the candidate's in their place. `parts` stays the
+    candidate's own. A candidate that lists none is a config of its own, so its `config` is `{}`."""
+    exp = an_experiment(candidates=[
+        {"name": "old", "base": True, "parts": {"planner.model": "m1", "worker.model": "m1", "build": "b1"}},
+        {"name": "new", "parts": {"worker.model": "m2"}},
+        {"name": "own"}])
+    state = st.LoopState(exp.id, {"log": "sha256:" + "0" * 64, "prices": "0" * 64, "software": "1", "files": []})
+    run = {n: st.hand_out(exp, state, (n, "t1", "t1#1")) for n in ("old", "new", "own")}
+    assert run["new"]["parts"] == {"worker.model": "m2"}
+    assert run["new"]["config"] == {"planner.model": "m1", "worker.model": "m2", "build": "b1"}
+    assert run["old"]["config"] == run["old"]["parts"] == {"planner.model": "m1", "worker.model": "m1", "build": "b1"}
+    assert run["own"]["parts"] == run["own"]["config"] == {}
+
+
+def test_without_a_base_a_runs_config_is_its_candidates_parts():
+    exp = an_experiment(candidates=[{"name": "a", "parts": {"prompt": "v1"}}, {"name": "b", "parts": {"prompt": "v2"}}],
+                        goal={"kind": "best_under_cost", "score": "quality"})
+    state = st.LoopState(exp.id, {"log": "sha256:" + "0" * 64, "prices": "0" * 64, "software": "1", "files": []})
+    assert st.hand_out(exp, state, ("b", "t1", "t1#1"))["config"] == {"prompt": "v2"}
+
+
+def test_a_take_line_of_0_5_1_with_no_config_is_still_read():
+    """A take line keeps the answer it took, and 0.5.1 handed out runs with no `config`."""
+    exp = an_experiment()
+    state = st.LoopState(exp.id, {"log": "sha256:" + "0" * 64, "prices": "0" * 64, "software": "1", "files": []})
+    answer = drawn(3)
+    runs = [st.hand_out(exp, state, ("new", "t1", "t1#1"))]
+    old = [{k: v for k, v in r.items() if k != "config"} for r in runs]
+    def run_problems(given):
+        plain = {k: v for k, v in answer.items() if k != "id"}
+        said = answers.next_problems(answers.seal({**plain, "action": "run", "runs": given, "stop": None, "wait": None}))
+        return [p for p in said if p.startswith("runs.")]
+
+    assert run_problems(old) == [] and run_problems(runs) == []
+    assert run_problems([{**runs[0], "config": "worker.model=m2"}]) == ["runs.0.config: an object"]

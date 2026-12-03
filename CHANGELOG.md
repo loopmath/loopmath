@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2 (unreleased)
+
+- Each run that `loopmath next` hands out has `config`: the base's parts with the candidate's in their place. A runner reads that alone, and no longer merges the parts itself. `parts` is unchanged. A take line keeps the runs it took, so a 0.5.1 reader refuses a take line written by 0.5.2: runners that share one log folder with `--take` upgrade together. 0.5.2 reads the take lines of 0.5.1.
+
 ## 0.5.1 (2026-12-01)
 
 - Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. Inputs, including `loopmath score add`, also accept `command`. The log records `program` and exported studies use `command`.

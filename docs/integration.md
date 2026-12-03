@@ -273,7 +273,8 @@ folders.
   lives outside them. A candidate that lists parts takes the base's for a part it does not list: the `parts` of
   a handed out run list only the candidate's own, so the runner runs the base's parts with those in their place.
   A candidate that lists none is a config of its own: its `parts` are `{}`, and the runner runs the config named
-  in `arm` as it is, with nothing of the base's.
+  in `arm` as it is, with nothing of the base's. Each handed out run also has `config`, the base's parts with the
+  candidate's in their place, so the runner can read that alone.
 - **A cost.** The dollars of each run, or "not known".
 - **A score.** For each run, from its tests, from judges or from a person, now or later.
 - **A place to keep the ticket.** The run that `next` handed out, or at least its id, travels with the run to
