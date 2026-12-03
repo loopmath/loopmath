@@ -249,6 +249,16 @@ For a final quality of 0.9, draft coverage of 0.75 gives value 0. At coverage 0.
 0.9. `loopmath score trust` reports each arm's value and chance of passing. With this gate,
 `loopmath score steps` can credit a draft change for raising value even when final answers are equally good.
 
+### One recording for both
+
+A runner that records its rows with `stages` and its judges' readings as score lines has what a judge study needs.
+`loopmath score study from-experiment EXPERIMENT --study ID --rubric rubric.json --judges judges.json` makes the
+study from those lines, so `score fit`, `score steps` and `score trust` read the same runs as `next`. A rubric step
+takes its setting from the stage piece of the same name, and `final` from the last stage; `--step final=work` names
+another piece. A reading of an earlier step is a score line with `step` and a score name of its own, such as
+`"name": "first_try", "step": "work"`, so the experiment's goal never reads it. List that judge and score in the
+experiment's input file too. Run the command again as runs come in: it writes only what is new.
+
 ## Several runners
 
 Two runners that ask `next` at the same time get the same runs. To share the work, each takes its runs:

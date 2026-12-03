@@ -44,6 +44,8 @@ loopmath score study import study1 --study judges-1 --allow-simulated
 
 `--allow-simulated` is only for made up studies. A real study's folder holds the user's own runs and readings, member by member as the made up one does. `loopmath score study export --out FOLDER` writes a study of the log back as a folder.
 
+When the runs are already in an experiment, recorded with their `stages` and with score lines from the judges, there is no folder to write: `loopmath score study from-experiment EXPERIMENT --study ID --rubric rubric.json --judges judges.json` makes the study from those lines. A reading of an earlier step is a score line with `step` and a score name the experiment's goal does not read. Run it again as runs come in.
+
 ## 3. Check, fit and read
 
 ```sh

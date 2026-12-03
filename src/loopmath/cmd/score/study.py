@@ -20,7 +20,8 @@ def add(group: Any) -> None:
     """Add the command."""
     from ..entry import common
 
-    parser = group.command("study", run, "take a judge study from a folder, write it back, and check it")
+    parser = group.command("study", run, "take a judge study from a folder or an experiment, write it back, and "
+                                         "check it")
     parser.set_defaults(_verb=None)
     verbs = parser.add_subparsers(dest="verb", metavar="verb")
 
@@ -36,6 +37,16 @@ def add(group: Any) -> None:
     for name, says in (("rubric", "the rubric"), ("judges", "the judges"), ("value", "the value file")):
         one.add_argument(f"--{name}", metavar="FILE", help=f"{says} (default: {name}.json of the folder)")
     one.add_argument("--allow-simulated", action="store_true", help="take simulated runs")
+    one = verb("from-experiment", from_experiment,
+               "make a study from an experiment's runs and score lines, so each run is recorded once")
+    one.add_argument("experiment", metavar="EXPERIMENT", help="the experiment whose runs and score lines it reads")
+    one.add_argument("--study", metavar="ID", required=True, help="the id of the study in the log")
+    one.add_argument("--rubric", metavar="FILE", required=True, help="the rubric: its steps and components")
+    one.add_argument("--judges", metavar="FILE", required=True, help="the judges whose score lines it takes")
+    one.add_argument("--value", metavar="FILE", help="the value file")
+    one.add_argument("--step", metavar="STEP=PIECE", action="append", default=[],
+                     help="the stage piece that makes a step of the rubric (default: the piece of the step's name, "
+                          "and the last stage for final); repeat for more steps")
     one = verb("export", export, "write a study as a folder")
     one.add_argument("study", nargs="?", metavar="STUDY", help=STUDY_HELP)
     one.add_argument("--out", metavar="FOLDER", required=True, help="the folder to write, new or empty")
@@ -52,7 +63,7 @@ def run(args: Any, app: Any) -> int:
     from ..common import Stop
 
     if args._verb is None:
-        raise Stop("score study needs a verb: import, export, check")
+        raise Stop("score study needs a verb: import, from-experiment, export, check")
     return args._verb(args, app)
 
 
@@ -73,6 +84,35 @@ def import_(args: Any, app: Any) -> int:
         report = append(app, plan, table)
     payload = {"schema": IMPORT_SCHEMA, "study": args.study, "new": plan.counts, "log": report.to_dict()}
     text = [f"study {args.study}: " + ", ".join(f"{n} new {name}" for name, n in plan.counts.items()),
+            f"written {report.count('written')}, unchanged {report.count('unchanged')}"]
+    return emit(args, payload, "\n".join(text))
+
+
+def from_experiment(args: Any, app: Any) -> int:
+    """Make a study from an experiment's own lines. What the log has of the study already is not written again, so it
+    can run again as more runs and scores come in."""
+    from ...contracts import pipeline
+    from ...contracts.lines import is_name
+    from ...eval import contracts as C
+    from ...output import EXIT_NOT_FOUND, EXIT_USER
+    from ...score import from_experiment as made
+    from ...score import study
+    from ..common import Stop, emit, now
+
+    if not is_name(args.study):
+        raise Stop(f"{args.study!r} is no id: at most 200 characters in one line", EXIT_USER)
+    with refusals():
+        table = pipeline.refresh(app)
+        if args.experiment not in {e.id for e in app.store.experiments()}:
+            raise Stop(f"there is no experiment {args.experiment!r}", EXIT_NOT_FOUND)
+        given = made.tables(app.store, args.experiment, C.load_json(args.rubric), C.load_json(args.judges),
+                            C.load_json(args.value) if args.value else None, made.step_map(args.step))
+        plan = study.plan(app.store, app.log, args.study, given, now(), False, app.store.as_of["log"])
+        report = append(app, plan, table)
+    payload = {"schema": IMPORT_SCHEMA, "study": args.study, "experiment": args.experiment, "new": plan.counts,
+               "log": report.to_dict()}
+    text = [f"study {args.study} from {args.experiment}: " +
+            ", ".join(f"{n} new {name}" for name, n in plan.counts.items()),
             f"written {report.count('written')}, unchanged {report.count('unchanged')}"]
     return emit(args, payload, "\n".join(text))
 
