@@ -83,3 +83,26 @@ def test_the_text_says_the_notes_and_record_check_exits_0(check):
     said = check(a_row("r1", "big", stages=[worker("o4-mini")]), text=True)
     assert "problems  none" in said and "notes     1" in said
     assert "1 run of big in desk ran worker.model=o4-mini, and the candidate's config says o3 (run r1)" in said
+
+
+@pytest.mark.parametrize("want, got", [("openai/o3", "o3"), ("anthropic/claude-opus-5-5", "claude-opus-5-5"),
+                                       ("gpt-5.4", "gpt-5.4-2026-03-05"), ("claude-opus-5-5", "claude-opus-5-5-20261101"),
+                                       ("o3", "azure/o3-2026-01-31")])
+def test_a_gateways_prefix_and_a_replys_date_name_the_same_model(check, want, got):
+    EXPERIMENT["candidates"][1]["parts"]["worker.model"] = want
+    try:
+        found = check(a_row("r1", "big", stages=[worker(got)]))
+    finally:
+        EXPERIMENT["candidates"][1]["parts"]["worker.model"] = "o3"
+    assert found["notes"] == []
+
+
+def test_a_part_that_is_not_a_name_is_not_compared(check):
+    parts = EXPERIMENT["candidates"][1]["parts"]
+    parts.update({"worker.model": {"id": "o3", "temperature": 0}, "worker.effort": 2})
+    try:
+        found = check(a_row("r1", "big", stages=[worker("o4-mini", effort="high")]))
+    finally:
+        parts.clear()
+        parts["worker.model"] = "o3"
+    assert found["notes"] == []

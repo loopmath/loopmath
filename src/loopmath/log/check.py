@@ -3,6 +3,7 @@ line to another. It changes nothing."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..contracts import lines, readings, state, warnings
@@ -16,10 +17,18 @@ warnings.register("score_off_scale", "score {id!r} of run {run} by judge {judge}
 
 warnings.register("stage_not_config", "{runs} of {candidate} in {experiment} ran {part}={got}, and the candidate's "
                   "config says {want} (run {run})",
-                  "A runner runs the config next hands out (its runs' config). A part named <role>.model, "
-                  "<role>.effort or <piece>.model is compared with the stages of that role or piece. This is a "
-                  "note: the runs are kept and used.")
+                  "A runner runs the config next hands out (its runs' config). A part named <piece>.model, "
+                  "<piece>.effort, <role>.model or <role>.effort is compared with the stages of that piece or role. "
+                  "This is a note: the runs are kept and used.")
 ECHOED = ("model", "effort")  # the stage members a part can name
+DATED = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2})$")  # a model's release date, as a provider's reply names it
+
+
+def _model(name: str) -> str | None:
+    """A model name to compare: no provider prefix (`openai/o3`), no release date (`gpt-5.4-2026-03-05`)."""
+    from ..ingest.base import canonical_model
+
+    return canonical_model(DATED.sub("", str(name).strip().rsplit("/", 1)[-1]))
 
 Counted = list[tuple[str, state.Run, state.Counted]]  # each run of an experiment, its experiment and how it counts
 
@@ -40,10 +49,10 @@ def check(log: Any) -> dict[str, Any]:
 def _not_echoed(linked: Linked) -> list[dict[str, Any]]:
     """Notes, not problems: the stages that ran another model or effort than their run's config names for their piece
     or role. One note for each candidate, part and setting that ran, with how many runs and the first of them."""
-    from ..ingest.base import canonical_effort, canonical_model
+    from ..ingest.base import canonical_effort
     from ..workflows.models import normalize_role
 
-    same = {"model": canonical_model, "effort": canonical_effort}
+    same = {"model": _model, "effort": canonical_effort}
     found: dict[tuple[str, str, str, str], tuple[list[str], Any]] = {}  # the runs, in order, and the config's setting
     for ident, row in sorted(linked.runs.items()):
         experiment = linked.experiments.get(row.get("experiment") or "")
@@ -57,8 +66,8 @@ def _not_echoed(linked: Linked) -> list[dict[str, Any]]:
             for member in ECHOED:
                 got = stage.get(member)
                 part = next((f"{n}.{member}" for n in names if n and f"{n}.{member}" in config), None)
-                if got is None or part is None:
-                    continue
+                if not isinstance(got, str) or part is None or not isinstance(config[part], str):
+                    continue  # only a named setting is compared, not an object or a number
                 want = config[part]
                 if (same[member](str(got)) or str(got)) != (same[member](str(want)) or str(want)):
                     key = (str(row["experiment"]), str(row["arm"]), part, str(got))

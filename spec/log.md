@@ -131,7 +131,7 @@ What judging cost is each reading's `cost.usd`, and its `cost.minutes` at the ex
 | `answer` | required for `adopt`, `keep` and `take`: the answer of `next` that was acted on, whole. Its `id` is the digest of its own bytes; an answer whose bytes do not match its id is refused |
 | `candidate` | required for `adopt`. A `keep` has none: it keeps the base, and is refused in an experiment with no base |
 | `target` | required for `overrule`: the id of an earlier decision of the same experiment |
-| `runs` | required for `take`: the runs handed out, each with `id`, `task_id`, `arm` and `pair` |
+| `runs` | required for `take`: the runs handed out, each with `id`, `task_id`, `arm` and `pair`. From 0.5.2 the answer's runs also carry `config`, and a 0.5.1 reader refuses such a `take` line, so runners that share a log folder with `next --take` upgrade together |
 | `why` | free text |
 
 - `answer.as_of` is what the answer saw; the line's `as_of` is the log when the line was written. When they differ the line is written all the same: an answer that is older than the log is acted on. Both are true: the line is appended with the stamp it names, and when the log moved in between the stamp is read again. When the log moves through every try, nothing is written, and the command says to try again.

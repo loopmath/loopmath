@@ -112,8 +112,10 @@ def test_the_runs_become_the_study_runs_with_a_step_for_each_step_of_the_rubric(
     assert sorted(runs) == ["r1", "r2", "r3", "r4", "r5"]  # r6 failed and gave nothing to judge
     assert [(s["step"], s["model"]["id"]) for s in runs["r2"]["steps"]] == [("work", "m-large"), ("final", "m-label")]
     assert (runs["r1"]["input"], runs["r1"]["arm"], runs["r1"]["cost_usd"]) == ("t1", "base", pytest.approx(0.05))
-    # turned away at the door: its work step is its arm's, since every run of an arm runs one config
-    assert [(s["step"], s["model"]["id"]) for s in runs["r5"]["steps"]] == [("work", "m-small"), ("final", "m-gate")]
+    # turned away at the door: its steps are its arm's, since every run of an arm runs one config, and final is the
+    # piece the arm's runs end on, not the door keeper the run stopped at
+    assert [(s["step"], s["model"]["id"]) for s in runs["r5"]["steps"]] == [("work", "m-small"), ("final", "m-label")]
+    assert not any(r["simulated"] for r in found.runs)
 
 
 def test_the_readings_are_the_listed_judges_on_the_rubrics_components_at_their_steps(shell):
@@ -173,3 +175,47 @@ def test_an_experiment_that_is_not_there(shell):
           f / "judges.json", code=2)
     assert "there is no experiment 'nope'" in shell.err
     pipeline.refresh(shell.app)
+
+
+def test_a_simulated_run_is_refused_unless_simulated_runs_are_allowed(shell, tmp_path):
+    made = a_row("r8", "t3", "big", "t3#3", "m-large")
+    made["ext"] = {"dev.loopmath.simulate": {"seed": 1}}
+    (tmp_path / "sim.jsonl").write_text(json.dumps(made) + "\n", encoding="utf-8")
+    main(shell.app, "record", "add", tmp_path / "sim.jsonl")
+    stamp = shell.stamp()
+    make(shell, code=1)
+    assert "simulated runs; --allow-simulated takes them" in shell.err and shell.stamp() == stamp
+    make(shell, "--allow-simulated")
+    runs = {r["run"]: r for r in shell.tables("desk-steps").runs}
+    assert runs["r8"]["simulated"] and not runs["r1"]["simulated"]
+
+
+def test_a_reading_at_a_step_its_component_is_not_scored_at_is_refused_with_the_way_on(shell, tmp_path):
+    (tmp_path / "late.jsonl").write_text(json.dumps(a_score("r3", "gate", "first_try", 1.0)) + "\n", encoding="utf-8")
+    main(shell.app, "score", "add", tmp_path / "late.jsonl")
+    make(shell, code=1)
+    assert "score line 'r3/gate/first_try' of run 'r3': the component 'first_try' is not scored at step 'final'" \
+        in shell.err
+    assert '"replaces": "r3/gate/first_try"' in shell.err
+
+
+def test_a_run_with_no_stages_takes_its_arms_setting_for_every_step(shell, tmp_path):
+    bare = a_row("r9", "t3", "big", "t3#4", "m-large")
+    del bare["stages"]
+    bare.update(model="m-large", effort="low", cost={"usd": 0.02})
+    (tmp_path / "bare.jsonl").write_text(json.dumps(bare) + "\n" +
+                                         json.dumps(a_score("r9", "rubric", "quality", 0.5)) + "\n", encoding="utf-8")
+    main(shell.app, "record", "add", tmp_path / "bare.jsonl")
+    make(shell)
+    runs = {r["run"]: r for r in shell.tables("desk-steps").runs}
+    assert [s["step"] for s in runs["r9"]["steps"]] == ["work", "final"]
+
+
+def test_a_corrected_reading_is_carried_with_what_it_replaces(shell, tmp_path):
+    make(shell)
+    fixed = {**a_score("r3", "rubric", "quality", 0.25), "id": "r3/rubric/quality-2", "replaces": "r3/rubric/quality"}
+    (tmp_path / "fix.jsonl").write_text(json.dumps(fixed) + "\n", encoding="utf-8")
+    main(shell.app, "score", "add", tmp_path / "fix.jsonl")
+    assert make(shell)["new"]["scores"] == 1
+    got = [r for r in shell.tables("desk-steps").scores if r["run"] == "r3" and r["component"] == "quality"]
+    assert any(r.get("replaces") for r in got)

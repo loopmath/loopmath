@@ -46,7 +46,9 @@ def add(group: Any) -> None:
     one.add_argument("--value", metavar="FILE", help="the value file")
     one.add_argument("--step", metavar="STEP=PIECE", action="append", default=[],
                      help="the stage piece that makes a step of the rubric (default: the piece of the step's name, "
-                          "and the last stage for final); repeat for more steps")
+                          "and for final the piece most runs of the arm end on; name it when runs can stop "
+                          "early, such as final=classifier); repeat for more steps")
+    one.add_argument("--allow-simulated", action="store_true", help="take simulated runs")
     one = verb("export", export, "write a study as a folder")
     one.add_argument("study", nargs="?", metavar="STUDY", help=STUDY_HELP)
     one.add_argument("--out", metavar="FOLDER", required=True, help="the folder to write, new or empty")
@@ -107,7 +109,8 @@ def from_experiment(args: Any, app: Any) -> int:
             raise Stop(f"there is no experiment {args.experiment!r}", EXIT_NOT_FOUND)
         given = made.tables(app.store, args.experiment, C.load_json(args.rubric), C.load_json(args.judges),
                             C.load_json(args.value) if args.value else None, made.step_map(args.step))
-        plan = study.plan(app.store, app.log, args.study, given, now(), False, app.store.as_of["log"])
+        plan = study.plan(app.store, app.log, args.study, given, now(), args.allow_simulated,
+                          app.store.as_of["log"])
         report = append(app, plan, table)
     payload = {"schema": IMPORT_SCHEMA, "study": args.study, "experiment": args.experiment, "new": plan.counts,
                "log": report.to_dict()}

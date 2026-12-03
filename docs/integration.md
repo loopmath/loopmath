@@ -262,10 +262,13 @@ For a final quality of 0.9, draft coverage of 0.75 gives value 0. At coverage 0.
 A runner that records its rows with `stages` and its judges' readings as score lines has what a judge study needs.
 `loopmath score study from-experiment EXPERIMENT --study ID --rubric rubric.json --judges judges.json` makes the
 study from those lines, so `score fit`, `score steps` and `score trust` read the same runs as `next`. A rubric step
-takes its setting from the stage piece of the same name, and `final` from the last stage; `--step final=work` names
-another piece. A reading of an earlier step is a score line with `step` and a score name of its own, such as
-`"name": "first_try", "step": "work"`, so the experiment's goal never reads it. List that judge and score in the
-experiment's input file too. Run the command again as runs come in: it writes only what is new.
+takes its setting from the stage piece of the same name, and `final` from the piece most runs of the arm end on;
+`--step final=classifier` names the piece, which is clearer when runs can stop early. A reading of an earlier step
+is a score line with `step` and a score name of its own, such as `"name": "first_try", "step": "work"`, so the
+experiment's goal never reads it. List that judge and score in the experiment's input file too. Run the command
+again as runs come in: it writes only what is new. Afterwards `next` and `describe` say that the study's readings
+were not used, as they belong to a judge study: that is expected, and the experiment's own readings are read as
+before. Simulated runs are refused unless `--allow-simulated` is given.
 
 ## Several runners
 
