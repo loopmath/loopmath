@@ -11,7 +11,7 @@ def add(group: Any) -> None:
 
 
 def run(args: Any, app: Any) -> int:
-    """Check the log. Exit 1 when anything was found."""
+    """Check the log. Exit 1 when a problem was found; notes alone exit 0."""
     from ...log.check import check
     from ...output import EXIT_OK, EXIT_USER
     from ..common import emit
@@ -29,4 +29,8 @@ def _text(found: Mapping[str, Any]) -> str:
     out.append(f"problems  {len(found['problems']) or 'none'}")
     for problem in found["problems"]:
         out += [f"  {problem['code']}: {problem['text']}", f"    {problem['hint']}"]
+    if found.get("notes"):
+        out.append(f"notes     {len(found['notes'])} (the log is used as it is)")
+        out += [f"  {note['code']}: {note['text']}" for note in found["notes"]]
+        out.append(f"    {found['notes'][0]['hint']}")
     return "\n".join(out)

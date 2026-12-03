@@ -191,7 +191,10 @@ The format cannot tell a careful runner from a careless one. These rules can.
 6. **Record every run that was made.** A run nobody asked for is kept and counted as not asked for. Leaving out
    runs that went badly hides what the config does.
 
-`loopmath record check` says what is wrong in the log and what waits, and changes nothing.
+`loopmath record check` says what is wrong in the log and what waits, and changes nothing. Its `notes` list the
+stages that ran another model or effort than their run's config names for their role or piece, such as a `worker`
+stage on `o4-mini` when the config says `"worker.model": "o3"`. A note leaves the log as it is and `record check`
+exits 0: check the runner that ran it.
 
 ## Scores that come later
 
