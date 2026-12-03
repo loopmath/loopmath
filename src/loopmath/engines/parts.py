@@ -31,9 +31,11 @@ MODEL, EFFORT = "model", "effort"  # the parts the prior knows, by name
 LEVELS = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4, "default": 2, "": 2}  # as `frontier.commands.EFFORT`
 COST_STEP = 0.4  # as `frontier.commands.COST_STEP`: the log cost of one effort level more
 SPREAD = 0.3  # the sd of a column's effect, on the scale of a setting's own term (`ModelConfig.tau_u`) and as large
+# Input plus output tariff per million tokens when the benchmark dollars in tb_prior.csv were recorded.
+# The gpt-6-1-sol TB 4.0 submission reports run costs but gives no benchmark-time tariff.
 PAID_AT = {"claude-fable-5": 60.0, "claude-fable-5-1": 60.0, "claude-opus-4-7": 30.0, "claude-opus-4-8": 30.0,
            "claude-opus-5": 30.0, "claude-opus-5-5": 24.0, "claude-sonnet-5": 12.0, "claude-sonnet-5-5": 12.0,
-           "gpt-6-luna": 0.6, "gpt-6-sol": 12.0}  # the input and output rates that the dollars of `tb_prior.csv` go with
+           "gpt-6-luna": 0.6, "gpt-6-sol": 12.0}
 
 
 @dataclass(frozen=True)

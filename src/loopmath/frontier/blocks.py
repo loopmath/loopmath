@@ -211,7 +211,7 @@ class AdaptiveBlocks:
                 ok = np.isfinite(cost[s, avail]) & (cost[s, avail] > 0) & np.isfinite(own[s, avail])
                 per = np.where(ok, own[s, avail] / np.where(ok, cost[s, avail], 1.0), -np.inf)
                 if self.rtol:
-                    # Keep 36 mantissa bits so last-bit noise cannot reorder matching tasks at the block boundary.
+                    # Round to 36 mantissa bits to reduce rank changes from last-bit noise at the block boundary.
                     mantissa, exponent = np.frexp(per)
                     per = np.ldexp(np.rint(np.ldexp(mantissa, 36)), exponent - 36)
                 ranked = avail[np.argsort(-per, kind="stable")]

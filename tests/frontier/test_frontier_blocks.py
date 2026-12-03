@@ -212,6 +212,29 @@ def test_resume_from_051_keeps_legacy_prices_and_blocks(tmp_path, rule, expected
         saved = R.load(store, rec["frontier"])
         np.testing.assert_array_equal(C.rebuild(store, saved).c(), C.rebuild(store, saved, cache=False).c())
 
+
+def test_resume_rejects_an_unknown_planner_version(tmp_path):
+    store, rec = make(tmp_path)
+    rec["config"]["planner_version"] = C.PLANNER_VERSION + 1
+    rec["fingerprint"] = state.fingerprint(rec)
+    R.save(store, rec)
+    with pytest.raises(UserError, match="unsupported planner version"):
+        C.ask(store, rec["frontier"])
+
+
+def test_kg_random_frontier_reports_the_hint_only_for_the_new_planner(tmp_path):
+    store = Store(tmp_path / "store")
+    settings = [dict(name="mine", model="unpriced-model", cost_hint=7.5),
+                dict(name="other", model="another-unpriced-model")]
+    rec = C.initialize(store, [{"id": "task"}], settings, 100, strategy="kg+random", cost_model="frontier")
+    frontier = rec["frontier"]
+    assert [s["cost_usd"] for s in C.report(store, frontier)["settings"]] == pytest.approx([7.5, 7.5])
+    del rec["config"]["planner_version"]
+    rec["fingerprint"] = state.fingerprint(rec)
+    R.save(store, rec)
+    assert [s["cost_usd"] for s in C.report(store, frontier)["settings"]] == pytest.approx([1., 1.])
+
+
 def _restore_fixture(tmp_path):
     expected = json.loads((DATA / "expected.json").read_text())
     store = Store(tmp_path / "store")
