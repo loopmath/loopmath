@@ -21,14 +21,31 @@ warnings.register("stage_not_config", "{runs} of {candidate} in {experiment} ran
                   "<piece>.effort, <role>.model or <role>.effort is compared with the stages of that piece or role. "
                   "This is a note: the runs are kept and used.")
 ECHOED = ("model", "effort")  # the stage members a part can name
-DATED = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2})$")  # a model's release date, as a provider's reply names it
+DATED = re.compile(r"[-@](\d{8}|\d{4}-\d{2}-\d{2})$")
+BEDROCK = re.compile(r"^(?:(?:us|eu|apac|au|jp|us-gov|global)\.)?anthropic\.(?=claude-)")
+BEDROCK_REVISION = re.compile(r"-v\d+:\d+$")
 
 
-def _model(name: str) -> str | None:
-    """A model name to compare: no provider prefix (`openai/o3`), no release date (`gpt-5.4-2026-03-05`)."""
+def _model(name: str) -> tuple[str, str | None]:
+    """Recognized provider spelling and the explicitly stated model snapshot, if any."""
     from ..ingest.base import canonical_model
+    from ..price import _gpt_price_key
 
-    return canonical_model(DATED.sub("", str(name).strip().rsplit("/", 1)[-1]))
+    text = name.strip().lower().rsplit("/", 1)[-1]
+    if BEDROCK.match(text):
+        text = BEDROCK_REVISION.sub("", BEDROCK.sub("", text))
+    if text.startswith("claude-"):
+        text = text.removesuffix("[1m]")
+    date = DATED.search(text)
+    base = text[:date.start()] if date else text
+    return _gpt_price_key(canonical_model(base) or name), date[1].replace("-", "") if date else None
+
+
+def _same_model(got: str, want: str) -> bool:
+    got_base, got_date = _model(got)
+    want_base, want_date = _model(want)
+    return got_base == want_base and (got_date is None or want_date is None or got_date == want_date)
+
 
 Counted = list[tuple[str, state.Run, state.Counted]]  # each run of an experiment, its experiment and how it counts
 
@@ -52,7 +69,6 @@ def _not_echoed(linked: Linked) -> list[dict[str, Any]]:
     from ..ingest.base import canonical_effort
     from ..workflows.models import normalize_role
 
-    same = {"model": _model, "effort": canonical_effort}
     found: dict[tuple[str, str, str, str], tuple[list[str], Any]] = {}  # the runs, in order, and the config's setting
     for ident, row in sorted(linked.runs.items()):
         experiment = linked.experiments.get(row.get("experiment") or "")
@@ -69,7 +85,11 @@ def _not_echoed(linked: Linked) -> list[dict[str, Any]]:
                 if not isinstance(got, str) or part is None or not isinstance(config[part], str):
                     continue  # only a named setting is compared, not an object or a number
                 want = config[part]
-                if (same[member](str(got)) or str(got)) != (same[member](str(want)) or str(want)):
+                if member == "model":
+                    matches = _same_model(got, want)
+                else:
+                    matches = (canonical_effort(got) or got) == (canonical_effort(want) or want)
+                if not matches:
                     key = (str(row["experiment"]), str(row["arm"]), part, str(got))
                     runs = found.setdefault(key, ([], want))[0]
                     if ident not in runs:

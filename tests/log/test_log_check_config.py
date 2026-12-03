@@ -106,3 +106,25 @@ def test_a_part_that_is_not_a_name_is_not_compared(check):
         parts.clear()
         parts["worker.model"] = "o3"
     assert found["notes"] == []
+
+
+@pytest.mark.parametrize("want, got, matches", [
+    ("claude-opus-5-5", "us.anthropic.claude-opus-5-5-20261101-v1:0", True),
+    ("claude-opus-5-5-2026-11-01", "publishers/anthropic/models/claude-opus-5-5@20261101", True),
+    ("claude-opus-5-5@20261101", "eu.anthropic.claude-opus-5-5-20261101-v1:0", True),
+    ("claude-opus-5-5[1m]", "claude-opus-5-5", True),
+    ("gpt-5-4", "openai/gpt-5.4-2026-03-05", True),
+    ("gpt-5-2025-08-07", "gpt-5-2026-01-01", False),
+    ("claude-opus-5-5@20261101", "claude-opus-5-5-20270115", False),
+    ("claude-opus-5-5", "us.anthropic.claude-sonnet-5-5-20261101-v1:0", False),
+    ("claude-opus-5-5", "claude-opus-5-5[unknown]", False),
+    ("model-v1:0", "model", False),
+    ("deepseek-v3", "deepseek", False),
+    ("gpt-4-32k", "gpt-4.32k", False),
+])
+def test_record_check_compares_model_identity_and_explicit_snapshots(check, monkeypatch, want, got, matches):
+    monkeypatch.setitem(EXPERIMENT["candidates"][1]["parts"], "worker.model", want)
+    report = check(a_row("r1", "big", stages=[worker(got)]))
+    assert report["ok"] and report["problems"] == []
+    assert [(n["code"], n["want"], n["got"]) for n in report["notes"]] == (
+        [] if matches else [("stage_not_config", want, got)])

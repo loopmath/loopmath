@@ -16,7 +16,7 @@ does. How sure is enough is the line. This page says what the line aims at, what
 
 ## The target
 
-On the 0.5 engine measured at `1500d54`, the existing decision table recommended **36 wrong switches in
+On the 0.5.3 planner measured at `080f43c`, the existing decision table recommended **36 wrong switches in
 1,883 experiments** where a switch could be judged. The same table on `79ded76` gave **47 in 1,883**.
 Across 2,074 experiments with a real gain, the new engine found **719** (34.7%), down from **773** (37.3%).
 Both comparisons used the same seeds and budgets. The study measured 12,403 simulated experiments in all.
@@ -25,7 +25,7 @@ The default target is at most 5% wrong switches when no candidate improves on th
 settings studied here and carries sampling uncertainty. Two of 28 measurable settings exceeded 5% on this engine,
 down from four. Both had two candidates, 64 blocks and 16 planned looks.
 
-| Setting | Earlier engine | 0.5 engine | 95% interval on 0.5 |
+| Setting | Earlier engine | 0.5.3 planner | 95% interval on 0.5.3 |
 | --- | --- | --- | --- |
 | Best quality, both candidates equally good | 4/60 (6.7%) | 4/60 (6.7%) | 2.62% to 15.93% |
 | Cheapest within the quality limit, rival 30% cheaper | 3/60 (5.0%) | 4/60 (6.7%) | 2.62% to 15.93% |
@@ -40,8 +40,14 @@ The tuning cushion was also chosen after the original checks. These measurements
 5% error rate. An experiment that supplies its own `sure` uses its own cutoff and has no measured error rate here.
 
 In the 1,003 longer-budget real-engine comparisons, the existing table gave **30** wrong switches (3.0%) and
-a flat 0.95 cutoff gave **149** (14.9%). On the earlier engine these same comparisons gave 37 and 165.
-The published lines below are the ones used for the existing-table results.
+a flat 0.95 cutoff gave **148** (14.8%). On the earlier engine these same comparisons gave 37 and 165.
+Loopmath 0.5.3 keeps the thresholds shipped in 0.5.2. Recalibration on this planner produced different values in
+101 of 180 cells. On the same held-out experiments at the default 5% target, those recalibrated values gave
+46 wrong switches in 1,883 cases and recovered 740 of 2,074 true gains. Six of 28 measurable settings exceeded 5%.
+
+At the 10% target, the shipped table had four settings above target. With eight candidates of equal quality on the
+real engine, the dollars-per-accepted-result goal switched incorrectly in 11 of 60 experiments (18.3%, 95% Wilson
+interval 10.6% to 29.9%). The target and uncertainty apply to each setting individually.
 
 ## How it was measured
 
@@ -163,7 +169,7 @@ How the table was made and is read:
 
 ## The rates on the check experiments
 
-These are the saved check experiments on the 0.5 engine at `1500d54`. Each row compares the existing table at
+These are the saved check experiments on the 0.5.3 planner at `080f43c`. Each row compares the existing table at
 the 5% target with a fixed 0.95 cutoff. Finishing undecided counts as no wrong switch. Each interval is for its row.
 
 | goal | truth | candidates | budget (looks) | engine | experiments | wrong adoptions, table | share | 95% range of this row | wrong adoptions, flat 0.95 |
@@ -174,26 +180,26 @@ the 5% target with a fixed 0.95 cutoff. Finishing undecided counts as no wrong s
 | quality | all equal | 2 | 64 blocks (16) | real | 60 | 4 | 6.7% | 2.6% to 15.9% | 10 |
 | quality | all equal | 4 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 10 |
 | quality | all equal | 8 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 13 |
-| quality | all equal | 8 | 30 blocks (8) | exact | 40 | 1 | 2.5% | 0.4% to 12.9% | 12 |
-| quality | all equal | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.4% | 1 |
+| quality | all equal | 8 | 30 blocks (8) | exact | 40 | 1 | 2.5% | 0.4% to 12.9% | 13 |
+| quality | all equal | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.3% | 1 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 2 | 8 blocks (2) | real | 100 | 0 | 0.0% | 0.0% to 3.7% | 0 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 2 | 16 blocks (4) | real | 100 | 1 | 1.0% | 0.2% to 5.4% | 1 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 2 | 30 blocks (8) | real | 100 | 5 | 5.0% | 2.2% to 11.2% | 8 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 2 | 64 blocks (16) | real | 60 | 4 | 6.7% | 2.6% to 15.9% | 15 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 4 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 10 |
 | cheapest within the margin | just beyond the margin, 30% cheaper | 8 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 21 |
-| cheapest within the margin | just beyond the margin, 30% cheaper | 8 | 30 blocks (8) | exact | 40 | 0 | 0.0% | 0.0% to 8.8% | 12 |
-| cheapest within the margin | just beyond the margin, 30% cheaper | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.4% | 1 |
+| cheapest within the margin | just beyond the margin, 30% cheaper | 8 | 30 blocks (8) | exact | 40 | 0 | 0.0% | 0.0% to 8.8% | 11 |
+| cheapest within the margin | just beyond the margin, 30% cheaper | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.3% | 1 |
 | dollars per accepted result | all equal | 2 | 8 blocks (2) | real | 100 | 1 | 1.0% | 0.2% to 5.4% | 1 |
 | dollars per accepted result | all equal | 2 | 16 blocks (4) | real | 100 | 2 | 2.0% | 0.6% to 7.0% | 2 |
 | dollars per accepted result | all equal | 2 | 30 blocks (8) | real | 100 | 2 | 2.0% | 0.6% to 7.0% | 3 |
 | dollars per accepted result | all equal | 2 | 64 blocks (16) | real | 60 | 1 | 1.7% | 0.3% to 8.9% | 6 |
 | dollars per accepted result | all equal | 4 | 30 blocks (8) | real | 60 | 3 | 5.0% | 1.7% to 13.7% | 9 |
-| dollars per accepted result | all equal | 8 | 30 blocks (8) | real | 60 | 2 | 3.3% | 0.9% to 11.4% | 17 |
+| dollars per accepted result | all equal | 8 | 30 blocks (8) | real | 60 | 2 | 3.3% | 0.9% to 11.4% | 16 |
 | dollars per accepted result | all equal | 8 | 30 blocks (8) | exact | 40 | 0 | 0.0% | 0.0% to 8.8% | 3 |
-| dollars per accepted result | all equal | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.4% | 1 |
+| dollars per accepted result | all equal | 30 | 30 blocks (8) | real | 1 | 0 | 0.0% | 0.0% to 79.3% | 1 |
 | quality | shared parts, none matters | 4 | 30 blocks (8) | real | 60 | 2 | 3.3% | 0.9% to 11.4% | 11 |
-| quality | all equal (pass or fail) | 2 | 30 blocks (8) | real | 100 | 3 | 3.0% | 1.0% to 8.4% | 7 |
+| quality | all equal (pass or fail) | 2 | 30 blocks (8) | real | 100 | 3 | 3.0% | 1.0% to 8.5% | 7 |
 | quality, cap 0.8 dollars | better by 0.1, over the cap | 2 | 30 blocks (8) | real | 100 | 0 | 0.0% | 0.0% to 3.7% | 0 |
 | quality, cap 0.8 dollars | better by 0.1, over the cap | 4 | 30 blocks (8) | real | 60 | 0 | 0.0% | 0.0% to 6.0% | 0 |
 
@@ -245,8 +251,8 @@ means, as most experiments stop before their budget. No experiment here adopted 
 | dollars per accepted result | 2 | 0.205 in the share accepted (29% fewer dollars per accepted; planted 0.1 in quality) | 8 | 16 | 5% | 16.0 | 16.02 |
 | dollars per accepted result | 2 | 0.205 in the share accepted (29% fewer dollars per accepted; planted 0.1 in quality) | 16 | 32 | 22% | 30.3 | 30.32 |
 | dollars per accepted result | 2 | 0.205 in the share accepted (29% fewer dollars per accepted; planted 0.1 in quality) | 30 | 60 | 36% | 53.1 | 53.40 |
-| dollars per accepted result | 4 | 0.203 in the share accepted (29% fewer dollars per accepted; planted 0.1 in quality) | 30 | 120 | 18% | 115.0 | 115.66 |
-| dollars per accepted result | 8 | 0.197 in the share accepted (28% fewer dollars per accepted; planted 0.1 in quality) | 30 | 240 | 40% | 222.0 | 220.23 |
+| dollars per accepted result | 4 | 0.203 in the share accepted (29% fewer dollars per accepted; planted 0.1 in quality) | 30 | 120 | 18% | 115.0 | 115.64 |
+| dollars per accepted result | 8 | 0.197 in the share accepted (28% fewer dollars per accepted; planted 0.1 in quality) | 30 | 240 | 40% | 224.9 | 223.11 |
 
 `loopmath experiment size` uses the size estimates bundled from the earlier study. The measurements above are for the new engine. The command reports the fewest blocks that found the gain in at least 80% of the earlier experiments
 (`--power`), for a goal, a number of candidates and a gain, in text or `--json`; with `--experiment ID` it reads the
@@ -260,7 +266,7 @@ there, which says less than a score.
 
 ## Is the stated `sure` honest?
 
-Across the 0.5 recovery experiments, 416 of 417 adoptions that stated confidence from 0.95 up to 0.99 were correct
+Across the 0.5.3 recovery experiments, 416 of 417 adoptions that stated confidence from 0.95 up to 0.99 were correct
 (mean stated confidence 0.977). At or above 0.99, all 303 were correct. In the harder experiments that drew both
 small gains and losses, the corresponding counts were 43/44 and 14/14. In that same family, 36 of 38 decisions to
 keep the base were correct in the lower confidence band.

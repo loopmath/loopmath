@@ -25,7 +25,7 @@ DOCS = ROOT / "docs"
 SH_BLOCK = re.compile(r"```sh\n(.*?)```", re.S)
 INLINE = re.compile(r"`(loopmath [^`]+)`")
 PLACEHOLDER = re.compile(r"[A-Z][A-Z_]*(\.\.\.)?")
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 
 # The line under the title of a page of docs/ that is about loopmath 0.4: what becomes of it, and that the check
 # skips it.

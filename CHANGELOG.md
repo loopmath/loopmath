@@ -1,18 +1,20 @@
 # Changelog
 
+## 0.5.3 (2026-12-03)
+
+- When choosing among positive gains whose scores tie or differ by at most one part in a billion relative to the best score, `next` and new adaptive frontiers use a fixed order. Lower planned cost comes first. For equal costs, native planning uses the setting, block length, composition and seeded task order. Adaptive frontiers use the setting, block length and task order.
+- When a new frontier has neither a benchmark cost nor a price for a setting, it uses the setting's `cost_hint` if supplied. Otherwise it uses the geometric mean of the positive costs it could resolve for other settings. With no resolved costs it starts at $1 per run.
+- GPT names such as `gpt-5-4` find the corresponding dotted price wherever loopmath prices tokens or plans a run. Previously unpriced token records can now acquire dollar amounts. Native plans for `gpt-5-5`, `gpt-5-6-luna`, `gpt-5-6-sol`, `gpt-5-6-terra` and `gpt-6-1-sol` use the current price with wider uncertainty. The historical benchmark tariffs for these five are unconfirmed, and the estimate depends on the other candidates.
+- Frontiers saved in 0.5.0, 0.5.1 or 0.5.2 keep their original planning rules when resumed. Opening a new 0.5.3 frontier in one of those versions silently applies that version's planning rules.
+- `loopmath record check` recognizes Bedrock and Vertex spellings of Claude models, Claude’s `[1m]` suffix and equivalent GPT version spellings. It adds a note when a run and its config name different dated snapshots of the same model.
+- The decision thresholds stay at their 0.5.2 values. With the updated planner they gave 36 wrong switches in 1,883 held-out experiments at the default 5% target. Two settings exceeded that target, each at 4 of 60. See the [error-rate study](docs/error-rates.md).
+
 ## 0.5.2 (2026-12-02)
 
 - Each run that `loopmath next` hands out has `config`: the base's parts with the candidate's in their place. A runner reads that alone, and no longer merges the parts itself. `parts` is unchanged. A take line keeps the runs it took, so a 0.5.1 reader refuses a take line written by 0.5.2: runners that share one log folder with `--take` upgrade together. 0.5.2 reads the take lines of 0.5.1.
 - `loopmath score study from-experiment EXPERIMENT --study ID --rubric FILE --judges FILE` makes a judge study from an experiment's own runs and score lines, so a runner records each run once for `next` and `describe` and for `score fit`, `score steps` and `score trust`. Each run that did not fail becomes a study run with one step per step of the rubric, set from the stage piece of that name (`final`: the piece most runs of the arm end on; `--step STEP=PIECE` names another). Score lines of the judges listed, on the rubric's components, become readings at their `step`. Run it again as runs come in: what the study has is not written again. The study's lines never count for the experiment. Simulated runs are refused unless `--allow-simulated` is given, as for `score study import`.
 - `record check` adds `notes`: one for each candidate, part and setting where stages ran another model or effort than the run's config names for their piece or role (`<piece>.model`, `<piece>.effort`, `<role>.model`, `<role>.effort`), compared by canonical name with no provider prefix or release date, and only when the part is a name, with how many runs and the first. Notes are not problems: `ok` and the exit code are as before.
 - `experiment define` says to use `best_under_cost` with no `cost_cap_usd` when a goal asks for `best_quality`. The runner guide adds when a run is `failed` and when it is `done` with a low score, how to list a simulated user, the goal kinds, and the loop round's command for a study. The run log spec no longer describes 0.4's `rows check` and `rows next` as commands of 0.5.
-
-### Planning and prices
-
-- When choosing among positive gains whose scores tie or differ by at most one part in a billion relative to the best score, `next` and new adaptive frontiers use a fixed order. Lower planned cost comes first. For equal costs, native planning uses the setting, block length, composition and seeded task order. Adaptive frontiers use the setting, block length and task order.
-- When a new frontier has neither a benchmark cost nor a price for a setting, it uses the setting's `cost_hint` if supplied. Otherwise it uses the geometric mean of the positive costs it could resolve for other settings. With no resolved costs it starts at $1 per run.
-- GPT names such as `gpt-5-4` find the corresponding dotted price wherever loopmath prices tokens or plans a run. Previously unpriced token records can now acquire dollar amounts. Native plans for `gpt-5-5`, `gpt-5-6-luna`, `gpt-5-6-sol`, `gpt-5-6-terra` and `gpt-6-1-sol` use the current price with wider uncertainty. The historical benchmark tariffs for these five are unconfirmed, and the estimate depends on the other candidates.
-- Saved 0.5.0 and 0.5.1 frontiers keep their original planning rules when resumed. Opening a new 0.5.2 frontier in 0.5.1 silently applies 0.5.1's rules.
 
 ## 0.5.1 (2026-12-01)
 
