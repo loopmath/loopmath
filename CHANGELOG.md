@@ -6,7 +6,7 @@
 - When a new frontier has neither a benchmark cost nor a price for a setting, it uses the setting's `cost_hint` if supplied. Otherwise it uses the geometric mean of the positive costs it could resolve for other settings. With no resolved costs it starts at $1 per run.
 - GPT names such as `gpt-5-4` find the corresponding dotted price wherever loopmath prices tokens or plans a run. Previously unpriced token records can now acquire dollar amounts. Native plans for `gpt-5-5`, `gpt-5-6-luna`, `gpt-5-6-sol`, `gpt-5-6-terra` and `gpt-6-1-sol` use the current price with wider uncertainty. The historical benchmark tariffs for these five are unconfirmed, and the estimate depends on the other candidates.
 - Frontiers saved in 0.5.0, 0.5.1 or 0.5.2 keep their original planning rules when resumed. Opening a new 0.5.3 frontier in one of those versions silently applies that version's planning rules.
-- `loopmath record check` recognizes Bedrock and Vertex spellings of Claude models, Claude’s `[1m]` suffix and equivalent GPT version spellings. It adds a note when a run and its config name different dated snapshots of the same model.
+- `loopmath record check` recognizes Bedrock and Vertex spellings of Claude models, Claude's `[1m]` suffix and equivalent GPT version spellings. It adds a note when a run and its config name different dated snapshots of the same model.
 - The decision thresholds stay at their 0.5.2 values. With the updated planner they gave 36 wrong switches in 1,883 held-out experiments at the default 5% target. Two settings exceeded that target, each at 4 of 60. See the [error-rate study](docs/error-rates.md).
 
 ## 0.5.2 (2026-12-02)

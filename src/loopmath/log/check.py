@@ -21,6 +21,7 @@ warnings.register("stage_not_config", "{runs} of {candidate} in {experiment} ran
                   "<piece>.effort, <role>.model or <role>.effort is compared with the stages of that piece or role. "
                   "This is a note: the runs are kept and used.")
 ECHOED = ("model", "effort")  # the stage members a part can name
+# Compare explicit provider snapshot dates in either compact or ISO form.
 DATED = re.compile(r"[-@](\d{8}|\d{4}-\d{2}-\d{2})$")
 BEDROCK = re.compile(r"^(?:(?:us|eu|apac|au|jp|us-gov|global)\.)?anthropic\.(?=claude-)")
 BEDROCK_REVISION = re.compile(r"-v\d+:\d+$")
@@ -29,7 +30,7 @@ BEDROCK_REVISION = re.compile(r"-v\d+:\d+$")
 def _model(name: str) -> tuple[str, str | None]:
     """Recognized provider spelling and the explicitly stated model snapshot, if any."""
     from ..ingest.base import canonical_model
-    from ..price import _gpt_price_key
+    from ..price import _gpt_price_key  # Keep diagnostic GPT version spellings in step with tariff lookup.
 
     text = name.strip().lower().rsplit("/", 1)[-1]
     if BEDROCK.match(text):

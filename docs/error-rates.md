@@ -45,7 +45,10 @@ Loopmath 0.5.3 keeps the thresholds shipped in 0.5.2. Recalibration on this plan
 101 of 180 cells. On the same held-out experiments at the default 5% target, those recalibrated values gave
 46 wrong switches in 1,883 cases and recovered 740 of 2,074 true gains. Six of 28 measurable settings exceeded 5%.
 
-At the 10% target, the shipped table had four settings above target. With eight candidates of equal quality on the
+The tables below contain the shipped lines used for these results.
+
+At the 10% target, the shipped table had four settings above target. One was a single experiment with thirty
+candidates under dollars per accepted result (one wrong switch in one attempt). With eight candidates of equal quality on the
 real engine, the dollars-per-accepted-result goal switched incorrectly in 11 of 60 experiments (18.3%, 95% Wilson
 interval 10.6% to 29.9%). The target and uncertainty apply to each setting individually.
 
