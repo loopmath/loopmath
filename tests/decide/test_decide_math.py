@@ -89,6 +89,42 @@ def test_candidates_are_single_runs_and_blocks_of_8_and_64():
     assert 1 in lengths and lengths & {8, 64}            # both kinds are bought on this frontier
 
 
+# ---- the fixed tie order
+
+
+@pytest.mark.parametrize("ranked", [False, True], ids=["chosen", "balanced"])
+def test_near_best_scores_use_cost_setting_length_and_task_or_kind(ranked):
+    cost = np.array([2., 1., 1., 1., 1.])
+    keys = (np.array([0, 1, 0, 0, 0]), np.array([1, 1, 8, 1, 1]), np.array([0, 0, 0, 2, 1]))
+
+    def choice(gains):
+        return blocks.choose_ranked(gains, cost, *keys) if ranked else blocks.choose_flat(gains, cost, keys)
+
+    for scale in (1e-18, 1.0, 1e12):
+        score = scale * np.array([1.0 + 1e-14, 1, 1, 1, 1])
+        assert choice(cost * score) == (4, "positive")
+        score[0] = scale * (1.0 + 2e-9)
+        assert choice(cost * score) == (0, "positive")
+        assert choice(-scale * np.array([1.0 - 1e-14, 1, 1, 1, 1])) == (4, "nonpositive")
+    assert choice(np.full(5, -np.inf)) == (4, "nonpositive")
+    assert choice(np.array([np.nan, -2., -2., -2., -2.])) == (4, "nonpositive")
+
+
+def test_last_bit_noise_at_the_eight_task_boundary():
+    policy = blocks.AdaptiveBlocks([2.0], [1.0])
+    belief = SimpleNamespace(lookahead=lambda s, tasks: ([0.1], [0.03]))
+    remaining, cost = np.ones((1, 9), int), np.ones((1, 9))
+
+    def first_eight(jitter):
+        own = cost.copy()  # equal variance reduction per dollar on all nine tasks
+        own[:, 8] *= 1 + jitter
+        rows = policy._block_table(belief, remaining, [False], own, cost, [1.0], np.array([0.5]), np.array([0.04]))
+        return rows[0][1].tolist()
+
+    assert first_eight(1e-14) == first_eight(-1e-14) == list(range(8))
+    assert first_eight(1e-6) == [8, *range(7)]
+
+
 # ---- no penalty in the value that chooses runs
 
 def test_the_choosing_value_has_no_penalty():

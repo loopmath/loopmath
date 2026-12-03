@@ -311,6 +311,25 @@ def test_the_choice_is_the_gain_for_each_dollar():
     assert search.choose([0.0, 0.0], [1.0, 2.0]) is None and search.choose([0.0, -1.0], [None, None]) is None
 
 
+@pytest.mark.parametrize("price,usd", [(1., None), (0., None), (None, None), (1., 2.), (0., 2.)])
+def test_best_block_breaks_near_ties_by_setting_length_and_task_even_after_filtering(price, usd, monkeypatch):
+    seen = a_state({"kind": "best_under_cost"})
+    prices, worth = search.Prices(seen), Worth(seen)
+    monkeypatch.setattr(prices, "other", price)
+    monkeypatch.setattr(prices, "of", lambda names: price)
+    first, second = [f"{t}#1" for t in seen.row[:2]]
+    winner = Block(("a",), (first,))
+    tied = [Block(("b",), (first,)), Block(("a",), (first, second)), Block(("a",), (second,)), winner]
+    rejected = Block(("c",), (first,))
+    for jitter in (1e-14, -1e-14):
+        monkeypatch.setattr(worth, "gain", lambda pairs, *args: 0.0 if pairs == seen.pairs(rejected.keys)
+                            else 1 + jitter * (pairs == seen.pairs(winner.keys)))
+        for offers in ([rejected, *tied], [*reversed(tied), rejected]):
+            assert Search()._best(seen, worth, prices, offers, [], usd, ()) == (winner, None)
+    monkeypatch.setattr(worth, "gain", lambda *args: 0.0)
+    assert Search()._best(seen, worth, prices, tied, [], None, ()) == (tied[0], None)
+
+
 def test_a_candidate_with_no_price_is_priced_as_the_others_are():
     seen = a_state({"kind": "best_under_cost"}, builders.with_arm(THREE, "c", usd=None))
     prices = search.Prices(seen)

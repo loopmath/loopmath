@@ -47,6 +47,7 @@ from __future__ import annotations
 import datetime as _dt
 import importlib as _importlib
 import math as _math
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +82,12 @@ _TOKEN_TO_RATE = {
 # rates. Keep this allowlist explicit: a misspelled rate or metadata field
 # must not become inert TOML that looks like it is being honored.
 _MODEL_METADATA_KEYS = ("source", "todo", "zero_ok")
+_GPT_VERSION = re.compile(r"^(gpt-\d+)[.-](\d{1,2})(?=-|$)")
+
+
+def _gpt_price_key(model: str) -> str:
+    """Give a GPT major/minor version one spelling for tariff lookup, preserving the full suffix."""
+    return _GPT_VERSION.sub(r"\1.\2", model)
 
 
 @dataclass
@@ -93,6 +100,7 @@ class PriceTable:
     source: dict[str, str]  # table key -> provenance string, e.g. "derived from billing (exact)"
     path: str
     canonical_index: dict[str, str] = field(default_factory=dict)  # canonical model name -> table key
+    gpt_index: dict[str, str] = field(default_factory=dict)  # dotted GPT price name -> first matching table key
 
     def _resolve(self, model: str | None) -> str | None:
         """The table key for `model`: exact match first, canonicalized fallback.
@@ -102,7 +110,8 @@ class PriceTable:
         exact match is tried first so a table that already uses short names
         (as every `todo` entry here does) is not paid a canonicalization tax;
         the fallback runs both the table key and `model` through
-        `canonical_model` so either spelling resolves to the same entry.
+        `canonical_model` so either spelling resolves to the same entry. GPT benchmark
+        spellings also get a final lookup by dotted major/minor version.
         """
         if model is None:
             return None
@@ -111,7 +120,10 @@ class PriceTable:
         canon = canonical_model(model)
         if canon is None:
             return None
-        return self.canonical_index.get(canon)
+        key = self.canonical_index.get(canon)
+        if key is None and self.gpt_index and canon.startswith("gpt-"):
+            key = self.gpt_index.get(_gpt_price_key(canon))
+        return key
 
     def rate(self, model: str | None) -> dict[str, float] | None:
         """The $/Mtok rates for `model`, or None when the model is unpriced."""
@@ -128,8 +140,10 @@ class PriceTable:
         key = self._resolve(model)
         return self.source.get(key) if key is not None else None
 
-def load_prices(path: str | Path | None = None) -> PriceTable:
+def load_prices(path: str | Path | None = None, *, gpt_versions: bool = True) -> PriceTable:
     """Load a price table from TOML (the packaged table by default).
+
+    Saved frontiers from before the GPT version alias index pass `gpt_versions=False` to replay their own prices.
 
     Validation is deliberately strict: a table with no `as_of`, a model
     entry missing a rate, or an unknown model-table key is a data bug, and
@@ -178,10 +192,13 @@ def load_prices(path: str | Path | None = None) -> PriceTable:
     # expected in practice, but a silent overwrite would be harder to notice
     # than a documented "first wins" rule).
     canonical_index: dict[str, str] = {}
+    gpt_index: dict[str, str] = {}
     for model in rates:
         canon = canonical_model(model)
         if canon is not None and canon not in canonical_index:
             canonical_index[canon] = model
+            if gpt_versions and canon.startswith("gpt-"):
+                gpt_index.setdefault(_gpt_price_key(canon), model)
 
     return PriceTable(
         as_of=as_of,
@@ -190,6 +207,7 @@ def load_prices(path: str | Path | None = None) -> PriceTable:
         source=source,
         path=str(p),
         canonical_index=canonical_index,
+        gpt_index=gpt_index,
     )
 
 
@@ -435,7 +453,7 @@ def price_all(records: list[dict], table: PriceTable) -> tuple[list[dict], dict]
         priced_record["usd_breakdown"] = result["usd_breakdown"]
         out.append(priced_record)
 
-        if result["priced"] and str(result["model"] or "").lower().startswith("gpt-5.6"):
+        if result["priced"] and _gpt_price_key(str(result["model"] or "").strip().lower()).startswith("gpt-5.6"):
             n_gpt56_priced += 1
 
         if result["todo"]:

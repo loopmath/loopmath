@@ -28,6 +28,32 @@ from loopmath.price import (
 TODAY = datetime.date(2026, 8, 31)
 
 
+@pytest.mark.parametrize("model", ["gpt-5.4", "gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra",
+                                   "gpt-6.1-sol", "gpt-6.2-astra"])
+def test_price_lookup_accepts_benchmark_gpt_versions(model):
+    from loopmath.ingest.base import canonical_model
+
+    table = load_prices()
+    benchmark = model.replace(".", "-")
+    assert canonical_model(benchmark) == benchmark
+    assert table.rate(benchmark) == table.rate(model) and table.rate(model) is not None
+    assert table.source_for(benchmark) == table.source_for(model)
+    assert table.is_todo(benchmark) == table.is_todo(model)
+    assert table.rate(benchmark + "-unknown") is None
+
+
+def test_custom_gpt_names_keep_exact_and_canonical_precedence(tmp_path):
+    path = tmp_path / "prices.toml"
+    rows = [('gpt-6-1-sol', 1), ('gpt-6.1-sol', 2), ('gpt-5-4-mini', 3), ('gpt-5-2026-09-01', 4)]
+    path.write_text('as_of = "2026-09-01"\n' + ''.join(
+        f'["{model}"]\ninput={rate}\noutput=2\ncache_write=0\ncache_read=1\n' for model, rate in rows))
+    table = load_prices(path)
+    assert table.rate("gpt-6-1-sol")["input"] == table.rate(" GPT-6-1-SOL ")["input"] == 1
+    assert table.rate("gpt-6.1-sol")["input"] == table.rate(" GPT-6.1-SOL ")["input"] == 2
+    assert table.rate("gpt-5.4-mini")["input"] == 3
+    assert table.rate("gpt-5.2026-09-01") is None
+
+
 def test_validator_templates_declare_and_share_every_global_dependency():
     def loaded_globals(code):
         names = {
@@ -496,7 +522,7 @@ def test_warning_lines_gpt56_caveat_present_when_priced():
             "tokens": {"in": 100, "cache_read": 100, "cache_write": 0, "out": 100},
         },
         {
-            "model": "gpt-5.6-terra",
+            "model": "gpt-5-6-terra",
             "tokens": {"in": 100, "cache_read": 100, "cache_write": 0, "out": 100},
         },
     ]

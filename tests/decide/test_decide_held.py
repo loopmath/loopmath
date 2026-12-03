@@ -138,17 +138,18 @@ def test_a_gain_that_is_not_there_on_the_held_back_tasks_is_not_adopted():
 
 
 def test_the_next_one_that_qualifies_is_tried_when_the_first_does_not_pass():
-    truth = four(best=0.8)
+    truth = four(best=0.8, run_sd=0.0, cost_sd=0.0, judges={"j1": builders.Reader()})
     arms = {**truth.arms, "c": builders.replace(truth.arms["c"], tasks=dict.fromkeys(HELD, -0.6)),
             "d": builders.replace(truth.arms["d"], quality=0.78)}
-    tried = []
-    for seed in range(3):
-        one = loop(builders.replace(truth, arms=arms), plan({"runs": 200}), seed)
-        got = one.play()
-        tried.append([tuple(dict.fromkeys(r["arm"] for r in a["runs"])) for a in got if a["runs"] and
-                      a["runs"][0]["purpose"] == "held_back"])
-        assert (got[-1]["stop"]["candidate"] != "c") or got[-1]["stop"]["verdict"] != "adopt"
-    assert any(("d", ) in t or ("a", "d") in t for t in tried)
+    # Both candidates qualify on the same measured search tasks. Buying more search evidence is worth less
+    # than its price, so the remaining budget can test both of them on held-back tasks.
+    one = loop(builders.replace(truth, arms=arms), plan({"runs": 200}, usd_per_point=0.01))
+    one.make([{"id": f"r-{arm}-{task}-{rep}", "arm": arm, "task_id": task, "pair": f"{task}#{rep}"}
+              for rep in (1, 2) for task in TASKS for arm in arms])
+    got = one.play()
+    assert purposes(got) == ["held_back", "held_back"]
+    assert [{r["arm"] for r in a["runs"]} for a in got[:-1]] == [{"a", "c"}, {"d"}]
+    assert (got[-1]["stop"]["verdict"], got[-1]["stop"]["candidate"]) == ("adopt", "d")
 
 
 def test_with_no_base_the_best_and_the_next_one_run_and_the_claim_names_both():

@@ -88,7 +88,7 @@ def test_what_a_model_costs_is_todays(tmp_path):
 
 
 def test_the_rates_the_benchmark_dollars_go_with_are_todays():
-    """`PAID_AT` is fixed and has every model with benchmark dollars, so a price of it that changes moves the anchor."""
+    """The benchmark tariffs are fixed, so a change to a current rate can scale its measured anchor."""
     import pandas as pd
 
     from loopmath import frontier
@@ -120,6 +120,35 @@ def test_a_benchmark_of_an_unknown_day_gives_way_to_the_price_of_its_model(tmp_p
         plan.append(filled(arms, table, skip=("x", "y")).plan_price(["x", "y"]))
     assert plan[1][0] == pytest.approx(2 * plan[0][0]) and plan[1][1] == plan[0][1]
     assert "gpt-5-6-sol" not in parts.PAID_AT and plan[0][0] > 0
+
+
+def test_shipped_gpt_aliases_use_current_prices_and_the_unmeasured_transfer_width(tmp_path):
+    from loopmath.price import load_prices
+
+    models = ["gpt-5-5", "gpt-5-6-luna", "gpt-5-6-sol", "gpt-5-6-terra", "gpt-6-1-sol", "gpt-5-4"]
+    arms = {m: Arm(.5, None, {"model": m, "effort": "max"}, base=i == 0) for i, m in enumerate(models)}
+    arms["unknown"] = Arm(.5, None, {"model": "no-such-model"})
+    old = filled(arms, load_prices(gpt_versions=False), skip=arms)
+    table = load_prices()
+    current = filled(arms, table, skip=arms)
+    assert [bool(old._measured[old.keys.index(k)]) for k in models] == [True] * 5 + [False]
+    assert old.plan_price(["gpt-6-1-sol"]) == pytest.approx([1.9199409225609758])  # TB 4.0, codex, max effort
+    assert not any(current._measured)
+    source = parts._benchmarks()
+    level = parts._usual_level(source[source.cost > 0])
+    dotted_names = ["gpt-5.5", "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6.1-sol", "gpt-5.4"]
+    for model, dotted in zip(models, dotted_names, strict=True):
+        rate = table.rate(dotted)
+        assert current.plan_price([model], fallback=False)[0] == pytest.approx((rate["input"] + rate["output"]) * level)
+    transfer = current._belief().cost.components["transfer"]
+    assert np.sqrt(transfer.diagonal()[[current.keys.index(m) for m in models]]) == pytest.approx([1.2] * 6)
+    old_transfer = old._belief().cost.components["transfer"].diagonal()
+    assert np.sqrt(old_transfer[[old.keys.index(m) for m in models[:-1]]]) == pytest.approx([.6] * 5)
+    doubled = price_table(tmp_path, {"gpt-6.1-sol": (4.0, 20.0)})
+    single = {"gpt-6-1-sol": replace(arms["gpt-6-1-sol"], base=True), "unknown": arms["unknown"]}
+    assert filled(single, doubled, skip=single).plan_price(["gpt-6-1-sol"]) == pytest.approx([24 * level])
+    assert current.plan_price(["unknown"], fallback=False) == [None]
+    assert current.plan_price(["unknown"])[0] == pytest.approx(np.mean(current.plan_price(models)))
 
 
 def test_with_no_price_table_no_model_has_a_price():

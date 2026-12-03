@@ -17,8 +17,9 @@ once its outcomes are in, read from the success model's lookahead. One decision:
                  dollar (second runs only when fewer tasks are open), scored by the closed-form block gain.
        balanced  per setting, blocks of 1, 8 and 64 runs on its least-run open tasks, and one run on every open
                  task (a round), each scored on that fixed allocation by the closed-form block gain.
-  5. Choice: among candidates with a positive gain, the largest gain per planned dollar; ties go to the lower
-     planned cost, then the lower setting, then the shorter block, then the lower task (chosen) or the order
+  5. Choice: among candidates with a positive gain, the largest gain per planned dollar. Scores within 1e-9
+     relative to the best tie. Ties go to the lower planned cost, then the lower setting, then the shorter
+     block, then the lower task (chosen) or the order
      1, 8, 64, round (balanced). With no positive gain, the largest gain.
   6. Tasks that run. chosen: a block runs its ranked tasks; a single run keeps its task except with chance
      `explore` (default 0.1), when the task is drawn at equal chance from the setting's open tasks (a probe for the
@@ -26,8 +27,7 @@ once its outcomes are in, read from the success model's lookahead. One decision:
      is drawn again with ties among least-run tasks broken at random, one generator per setting; every run is a
      probe.
 
-Ported from the design study behind this strategy, with its three fixes (blocks, no penalty, optimistic price) and
-the pair cap, arithmetic unchanged.
+Saved frontiers from the original port keep their exact comparisons and full-precision task ranking.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ CHOSEN_BLOCKS = (8, 64)                   # with the single runs: k = 1, 8, 64
 BALANCED_BLOCKS = (1, 8, 64)              # plus the round
 RUN_BUDGETS = (0.0145, 26.5, 36)          # USD per run, log-spaced, rounded to 6 decimals; equal weights
 POLICY_DEFAULTS = dict(tasks="chosen", pair_cap=4, q0=0.2, explore=0.1, refit_every=20)
+SCORE_RTOL = 1e-9
 
 
 def budget_grid(lo: float, hi: float, n: int) -> list[float]:
@@ -77,7 +78,21 @@ def round_tasks(s, remaining, g=None):
     return [(int(t), 1.0 / (m - i), m - i) for i, t in enumerate(g.permutation(open_))]
 
 
-def choose_flat(gain, cost, keys):
+def best_scores(value, rtol=SCORE_RTOL):
+    """Indices within a relative tolerance of the maximum. Zero and infinite maxima tie only exactly."""
+    best = value.max()
+    if np.isnan(best):
+        # As in the original balanced lexsort, missing scores sort after all numeric scores.
+        numeric = value[~np.isnan(value)]
+        if not len(numeric):
+            return np.arange(len(value))
+        best = numeric.max()
+    if not np.isfinite(best):
+        return np.flatnonzero(value == best)
+    return np.flatnonzero(value >= best - rtol * abs(best))
+
+
+def choose_flat(gain, cost, keys, *, rtol=SCORE_RTOL):
     """(index, branch) over flat candidate arrays; keys are the tie keys after the planned cost."""
     priced = np.isfinite(cost) & (cost > 0)
     pos = priced & (gain > 0.0)
@@ -85,12 +100,12 @@ def choose_flat(gain, cost, keys):
         value, branch = np.where(pos, gain / np.where(pos, cost, 1.0), -np.inf), "positive"
     else:
         value, branch = np.asarray(gain, float).copy(), "nonpositive"
-    idx = np.flatnonzero(value == value.max())
+    idx = best_scores(value, rtol)
     c = np.where(priced[idx], cost[idx], np.inf)
     return int(idx[np.lexsort(tuple(k[idx] for k in reversed(keys)) + (c,))[0]]), branch
 
 
-def choose_ranked(gain, cost, s, length, rank):
+def choose_ranked(gain, cost, s, length, rank, *, rtol=SCORE_RTOL):
     """(index, branch) for the balanced rule: the same choice, ties by cost, setting, length, kind."""
     pos = gain > 0
     if pos.any():
@@ -101,7 +116,8 @@ def choose_ranked(gain, cost, s, length, rank):
         idx = np.arange(len(gain))
         key = gain
         branch = "nonpositive"
-    order = np.lexsort((rank[idx], length[idx], s[idx], cost[idx], -key))
+    idx = idx[best_scores(key, rtol)]
+    order = np.lexsort((rank[idx], length[idx], s[idx], cost[idx]))
     return int(idx[order[0]]), branch
 
 
@@ -110,7 +126,7 @@ class AdaptiveBlocks:
     (s, t, p_task, explore, support, why), empty when no pair is open. `streams` holds the generators:
     "explore" (chosen rule) and "tasks", a function of the setting (balanced rule)."""
 
-    def __init__(self, B, w, *, tasks="chosen", pair_cap=4, q0=0.2, explore=0.1, kappa=0.0):
+    def __init__(self, B, w, *, tasks="chosen", pair_cap=4, q0=0.2, explore=0.1, kappa=0.0, fixed_ties=True):
         if tasks not in TASK_RULES:
             raise ValueError("tasks is chosen or balanced")
         if isinstance(pair_cap, bool) or not isinstance(pair_cap, int) or pair_cap < 1:
@@ -120,6 +136,7 @@ class AdaptiveBlocks:
         self.B, self.w = np.asarray(B, float), np.asarray(w, float)
         self.tasks, self.pair_cap = tasks, int(pair_cap)
         self.q0, self.e, self.kappa = float(q0), float(explore), float(kappa)
+        self.rtol = SCORE_RTOL if fixed_ties else 0.0
 
     # ---- shared parts
 
@@ -193,6 +210,10 @@ class AdaptiveBlocks:
             else:
                 ok = np.isfinite(cost[s, avail]) & (cost[s, avail] > 0) & np.isfinite(own[s, avail])
                 per = np.where(ok, own[s, avail] / np.where(ok, cost[s, avail], 1.0), -np.inf)
+                if self.rtol:
+                    # Round to 36 mantissa bits to reduce rank changes from last-bit noise at the block boundary.
+                    mantissa, exponent = np.frexp(per)
+                    per = np.ldexp(np.rint(np.ldexp(mantissa, 36)), exponent - 36)
                 ranked = avail[np.argsort(-per, kind="stable")]
                 make = lambda L, ranked=ranked, s=s: self._fill(ranked, remaining[s], L)
             seen = set()
@@ -230,7 +251,7 @@ class AdaptiveBlocks:
         cL = np.concatenate([np.ones(len(ps), dtype=int), np.array([len(b[1]) for b in blk], dtype=int)])
         cg = np.concatenate([gains[ps, pt], np.array([b[2] for b in blk])])
         cc = np.concatenate([cost[ps, pt], np.array([b[3] for b in blk])])
-        i, branch = choose_flat(cg, cc, (cs, cL, ct))
+        i, branch = choose_flat(cg, cc, (cs, cL, ct), rtol=self.rtol)
         s, t, g, c = int(cs[i]), int(ct[i]), float(cg[i]), float(cc[i])
         score = float(g / c) if np.isfinite(c) and c > 0 else None
         why = dict(rule="flag" if flagged[s] else "single", branch=branch, t_rule=t, gain=g, score=score, flag=flag)
@@ -278,7 +299,7 @@ class AdaptiveBlocks:
         cost = np.array([c_pair[s, tasks].sum() for s, _, tasks in cands])
         rank = np.array([len(BALANCED_BLOCKS) if k == "round" else BALANCED_BLOCKS.index(k) for _, k, _ in cands])
         i, branch = choose_ranked(gain, cost, np.array([c[0] for c in cands]),
-                                  np.array([len(c[2]) for c in cands]), rank)
+                                  np.array([len(c[2]) for c in cands]), rank, rtol=self.rtol)
         s, kind, _ = cands[i]
         g = g_tasks(s)
         plan = round_tasks(s, remaining, g) if kind == "round" else balanced_tasks(s, kind, belief.n, remaining, g)

@@ -7,6 +7,13 @@
 - `record check` adds `notes`: one for each candidate, part and setting where stages ran another model or effort than the run's config names for their piece or role (`<piece>.model`, `<piece>.effort`, `<role>.model`, `<role>.effort`), compared by canonical name with no provider prefix or release date, and only when the part is a name, with how many runs and the first. Notes are not problems: `ok` and the exit code are as before.
 - `experiment define` says to use `best_under_cost` with no `cost_cap_usd` when a goal asks for `best_quality`. The runner guide adds when a run is `failed` and when it is `done` with a low score, how to list a simulated user, the goal kinds, and the loop round's command for a study. The run log spec no longer describes 0.4's `rows check` and `rows next` as commands of 0.5.
 
+### Planning and prices
+
+- When choosing among positive gains whose scores tie or differ by at most one part in a billion relative to the best score, `next` and new adaptive frontiers use a fixed order. Lower planned cost comes first. For equal costs, native planning uses the setting, block length, composition and seeded task order. Adaptive frontiers use the setting, block length and task order.
+- When a new frontier has neither a benchmark cost nor a price for a setting, it uses the setting's `cost_hint` if supplied. Otherwise it uses the geometric mean of the positive costs it could resolve for other settings. With no resolved costs it starts at $1 per run.
+- GPT names such as `gpt-5-4` find the corresponding dotted price wherever loopmath prices tokens or plans a run. Previously unpriced token records can now acquire dollar amounts. Native plans for `gpt-5-5`, `gpt-5-6-luna`, `gpt-5-6-sol`, `gpt-5-6-terra` and `gpt-6-1-sol` use the current price with wider uncertainty. The historical benchmark tariffs for these five are unconfirmed, and the estimate depends on the other candidates.
+- Saved 0.5.0 and 0.5.1 frontiers keep their original planning rules when resumed. Opening a new 0.5.2 frontier in 0.5.1 silently applies 0.5.1's rules.
+
 ## 0.5.1 (2026-12-01)
 
 - Use `program` for a scripted judge in score lines, experiment definitions and `judges.json`. Inputs, including `loopmath score add`, also accept `command`. The log records `program` and exported studies use `command`.

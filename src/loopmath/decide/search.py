@@ -17,9 +17,9 @@ from ..contracts import goals
 from ..contracts import state as st
 from ..contracts.canon import digest
 from ..contracts.interfaces import NotBuilt
-from ..frontier.blocks import CHOSEN_BLOCKS, POLICY_DEFAULTS, choose_flat
+from ..frontier.blocks import CHOSEN_BLOCKS, POLICY_DEFAULTS, best_scores, choose_flat
 from . import joined
-from .strategy import PLAN, Begun, Block, Offer, Seen, mark, missing
+from .strategy import PLAN, Begun, Block, Offer, Seen, mark, missing, task_of
 from .thin import BATCH
 from .worth import LAST, Worth
 
@@ -66,17 +66,34 @@ class Prices:
         return min(self.seen.names, key=lambda n: math.inf if self.each[n] is None else self.each[n])
 
 
-def choose(gains: list[float], prices: list[float | None]) -> int | None:
+def choose(gains: list[float], prices: list[float | None], keys: tuple[np.ndarray, ...] | None = None) -> int | None:
     """The block that brings the most for each dollar. One that costs nothing and brings something comes first. With no
     price at all it is the one that brings the most. None when none brings anything."""
     gain = np.asarray(gains, float)
     cost = np.array([np.nan if p is None else p for p in prices], float)
     if not (gain > 0).any():
         return None
+    if keys is None:
+        keys = (np.arange(len(gain)),)
     free = (cost == 0) & (gain > 0)
     if free.any():
-        return int(np.where(free, gain, -np.inf).argmax())
-    return choose_flat(gain, cost, (np.arange(len(gain)),))[0]
+        tied = best_scores(np.where(free, gain, -np.inf))
+        return int(min(tied, key=lambda i: tuple(k[i] for k in keys)))
+    return choose_flat(gain, cost, keys)[0]
+
+
+def _tie_ranks(seen: Seen, blocks: list[Block]) -> np.ndarray:
+    """Each offer's rank by setting, number of runs, composition, then seeded task order."""
+    setting = {name: i for i, name in enumerate(seen.names)}
+    task = {name: i for i, name in enumerate(seen.row)}
+
+    def order(block: Block) -> tuple:
+        arms = tuple(setting[name] for name in block.arms)
+        return (min(arms), len(arms) * len(block.pairs), len(arms), arms,
+                tuple(task[task_of(pair)] for pair in block.pairs), block.pairs)
+
+    ordered = sorted(range(len(blocks)), key=lambda i: order(blocks[i]))
+    return np.argsort(ordered)  # inverse permutation: rank indexed by the original offer
 
 
 class Search:
@@ -147,15 +164,18 @@ class Search:
         if usd is None or prices.other is None:
             if floor:
                 return floor[0], None
-            at = choose([worth.gain(seen.pairs(b.keys)) for b in wide], [prices.of(b.names) for b in wide])
+            at = choose([worth.gain(seen.pairs(b.keys)) for b in wide], [prices.of(b.names) for b in wide],
+                        (_tie_ranks(seen, wide),))
             return wide[at or 0], None
         tried = [*floor, *wide]
         gains = [worth.gain(seen.pairs(b.keys)) for b in tried]
         costs = [prices.of(b.names) or 0.0 for b in tried]
         good = [i for i in range(len(tried)) if usd * gains[i] > costs[i]]
+        ranks = _tie_ranks(seen, tried)
         while good:  # the best one is valued again, with more draws
             first = good[0] < len(floor)
-            at = good.pop(0 if first else choose([gains[i] for i in good], [costs[i] for i in good]) or 0)
+            at = good.pop(0 if first else choose([gains[i] for i in good], [costs[i] for i in good],
+                                                 (ranks[good],)) or 0)
             gains[at] = worth.gain(seen.pairs(tried[at].keys), LAST)
             if usd * gains[at] > costs[at]:
                 return tried[at], None
