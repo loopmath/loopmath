@@ -268,20 +268,34 @@ its connector is grey. By default only artifacts with at least one consumer are 
 
 Until these are addressed, the counts in `meta` show the gap rather than hiding it.
 
-- **Files written through Bash are invisible.** Only the Write, Edit, MultiEdit,
-  NotebookEdit and Read tools produce writes and reads. A plan written with `cat > f
-  <<'EOF'` or a review produced by `codex exec -o f` is not an artifact, which is why the
-  swarms' plan and review documents show as 0 artifacts.
-- **Codex sessions have no writes or reads yet**, so an artifact edge never ends at a
-  codex node and a read a codex session makes of a Claude-written file is not seen.
-- **Launches through scripts and backgrounded commands are missed.** The join needs the
-  CLI name in the Bash command text and a session starting inside the call's interval (or
-  within 5 s before to 120 s after its start, same workspace only). `nohup tools/review.sh
-  &` launches codex from inside the script and returns at once, so it does not match;
-  those sessions are counted in `unlaunched_codex`.
-- **Cross-workspace launches must name the workspace** in the command (`cd
-  ~/work/swarm-a && codex exec ...`); without it, a session that starts in one workspace
-  could be attached to a launch made seconds earlier from another.
+- **Files written through Bash are inferred, not confirmed.** Redirects, heredocs, `tee`,
+  `cp`, `mv` and `codex exec -o f` are read from the text of the Bash command, so these
+  writes are `heuristic`: the command names the file, but nothing checks that it was
+  written. Other ways to write, such as `sed -i`, `touch` or `codex exec
+  --output-last-message f`, are not recognised, and a script the command runs is not
+  searched for writes. A git commit can recover such a file, also as `heuristic`, when
+  exactly one session of the workspace was running at the commit time, or exactly one of
+  several was running `git commit`.
+- **Codex writes and reads are only partly confirmed.** A patch edit is `verified` when its
+  result confirms it, and `heuristic` with `unconfirmed` when the result is missing or does
+  not confirm it. Writes and reads in shell commands are always `heuristic`.
+- **Some launches are missed.** Every launch edge is `heuristic`. The CLI name is looked
+  for in two places: the text of the Bash command, and the text of a script the command
+  runs. The script is read from disk when the graph is built, so an edited script is
+  judged by its current contents and a deleted one is missed. It must lie under the
+  session's worktree or, without one, `~/Workspace/<workspace>`, and a script called by
+  that script is not followed. Within a workspace, the session must start 0–120 s after
+  the call starts (600 s when backgrounded), or while a foreground call is running or up
+  to 2 s after it returns. As a last resort, a foreground call of 20 s or more that names
+  no CLI can claim a codex session that starts in that same interval. Launches made by a
+  codex session are not joined. Codex sessions with no launcher found are counted in
+  `unlaunched_codex`, or in `codex_unscanned_launcher` when they report running as `codex
+  exec` in the workspace.
+- **Cross-workspace launches have stricter rules.** The command must contain the name of
+  the session's workspace (`cd ~/work/swarm-a && codex exec ...`) and run in the
+  foreground, and the session must start while the call is running or up to 2 s after it
+  returns. A backgrounded launch into another workspace is not joined. The name is matched
+  as plain text, so a mention in a prompt also counts.
 - **The external launcher node is thinner than the others.** It is built from the
   launcher's record only, so it carries no `wall_s`, `tokens` or `usd` (they are `None`
   and counted in `nodes_missing_wall_s`, `nodes_missing_tokens` and
